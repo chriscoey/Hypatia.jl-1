@@ -95,7 +95,7 @@ mutable struct Solver{T <: Real}
     rescale::Bool
     init_use_indirect::Bool
     init_tol_qr::T
-    tol_inconsistent::T
+    tol_inconsistent::T # relative to 1 + norm(b, Inf) or 1 + norm(c, Inf)
     stepper::Stepper{T}
     syssolver::SystemSolver{T}
     use_dense_model::Bool # make the model use dense A and G data instead of sparse

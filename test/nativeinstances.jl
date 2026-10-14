@@ -147,6 +147,77 @@ function consistent1(T; options...)
     @test r.status == Solvers.Optimal
 end
 
+function consistent2(T; options...)
+    # min cost flow: the node balance rows are dependent
+    tol = test_tol(T)
+    Random.seed!(1)
+    num_nodes = 10
+    arcs = [(i, j) for i in 1:num_nodes for j in 1:num_nodes if i != j]
+    A = zeros(T, num_nodes, length(arcs))
+    for (k, (i, j)) in enumerate(arcs)
+        A[i, k] = 1
+        A[j, k] = -1
+    end
+    b = randn(T, num_nodes)
+    b[end] = -sum(b[1:(end - 1)])
+    c = rand(T, length(arcs))
+    G = Matrix{T}(-I, length(arcs), length(arcs))
+    h = zeros(T, length(arcs))
+    cones = Cone{T}[Cones.Nonnegative{T}(length(arcs))]
+
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+
+    # scaling the supplies by a scales the solution by a
+    a = T(1e6)
+    solver = r.solver
+    Solvers.load(solver, Hypatia.Models.Model{T}(c, A, a * b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.Optimal
+    @test Solvers.get_primal_obj(solver) ≈ a * r.primal_obj rtol = tol
+    @test A * Solvers.get_x(solver) ≈ a * b rtol = tol
+
+    # a small imbalance is still detected when the supplies are small
+    b[1] += T(1e-3)
+    Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b / a, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.PrimalInconsistent
+end
+
+function consistent3(T; options...)
+    # a duplicated column makes the dual equalities dependent
+    tol = test_tol(T)
+    Random.seed!(1)
+    (n, q) = (10, 15)
+    B = randn(T, q, n)
+    B = hcat(B, B[:, 1])
+    G = vcat(B, -B)
+    c = randn(T, n)
+    c = vcat(c, c[1])
+    A = zeros(T, 0, n + 1)
+    b = T[]
+    h = ones(T, 2 * q)
+    cones = Cone{T}[Cones.Nonnegative{T}(2 * q)]
+
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+
+    # scaling the costs by a scales the optimal value and the dual solution by a
+    a = T(1e6)
+    solver = r.solver
+    Solvers.load(solver, Hypatia.Models.Model{T}(a * c, A, b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.Optimal
+    @test Solvers.get_primal_obj(solver) ≈ a * r.primal_obj rtol = tol
+    @test G' * Solvers.get_z(solver) ≈ -a * c rtol = tol
+
+    # a small cost difference is still detected when the costs are small
+    c[end] += T(1e-3)
+    Solvers.load(solver, Hypatia.Models.Model{T}(c / a, A, b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.DualInconsistent
+end
+
 function inconsistent1(T; options...)
     Random.seed!(1)
     (n, p, q) = (30, 15, 30)
