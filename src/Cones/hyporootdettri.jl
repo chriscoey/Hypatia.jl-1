@@ -207,6 +207,7 @@ function hess_prod!(
         end
         rdiv!(w_aux, FU')
         ldiv!(FU, w_aux)
+        hermitianpart!(w_aux)
         @views smat_to_svec!(prod[2:end, j], w_aux, cone.rt2)
     end
 
@@ -278,6 +279,7 @@ function inv_hess_prod!(
         prod[1, j] = ζ * p * ζ + ϕ * (c3 + c2)
         mul!(w_aux2, w_aux, W)
         mul!(w_aux, W, w_aux2)
+        hermitianpart!(w_aux)
         @views prod_w = prod[2:end, j]
         smat_to_svec!(prod_w, w_aux, cone.rt2)
         axpby!(c4, w, θi, prod_w)
@@ -321,6 +323,7 @@ function dder3(cone::HypoRootdetTri{T}, dir::AbstractVector{T}) where {T <: Real
     end
     rdiv!(w_aux, FU')
     ldiv!(FU, w_aux)
+    hermitianpart!(w_aux)
     @views smat_to_svec!(dder3[2:end], w_aux, cone.rt2)
 
     return dder3

@@ -140,6 +140,9 @@ function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::PosSemi
         copytri!(cone.mat4, 'U', true)
         rdiv!(cone.mat4, cone.fact_mat)
         ldiv!(cone.fact_mat, cone.mat4)
+        # the product is Hermitian; reading one triangle of the computed product
+        # loses accuracy near the boundary
+        hermitianpart!(cone.mat4)
         smat_to_svec!(view(prod, :, i), cone.mat4, cone.rt2)
     end
 
@@ -153,6 +156,7 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Pos
         svec_to_smat!(cone.mat4, view(arr, :, i), cone.rt2)
         mul!(cone.mat3, Hermitian(cone.mat4, :U), cone.mat)
         mul!(cone.mat4, Hermitian(cone.mat, :U), cone.mat3)
+        hermitianpart!(cone.mat4)
         smat_to_svec!(view(prod, :, i), cone.mat4, cone.rt2)
     end
 

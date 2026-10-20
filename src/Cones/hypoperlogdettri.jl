@@ -223,6 +223,7 @@ function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPer
         end
         rdiv!(w_aux, FU')
         ldiv!(FU, w_aux)
+        hermitianpart!(w_aux)
         @views smat_to_svec!(prod[3:end, j], w_aux, cone.rt2)
     end
 
@@ -300,6 +301,7 @@ function inv_hess_prod!(
 
         mul!(w_aux2, w_aux, W)
         mul!(w_aux, W, w_aux2)
+        hermitianpart!(w_aux)
         @views prod_w = prod[3:end, j]
         smat_to_svec!(prod_w, w_aux, cone.rt2)
         axpby!(c3, w, ζζvi, prod_w)
@@ -350,6 +352,7 @@ function dder3(cone::HypoPerLogdetTri, dir::AbstractVector)
     end
     rdiv!(w_aux, FU')
     ldiv!(FU, w_aux)
+    hermitianpart!(w_aux)
     @views smat_to_svec!(dder3[3:end], w_aux, cone.rt2)
 
     return dder3

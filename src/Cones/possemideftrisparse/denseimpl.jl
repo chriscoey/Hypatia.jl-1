@@ -156,6 +156,7 @@ function hess_prod_slow!(
         copytri!(Λ, 'L', true)
         ldiv!(cache.fact_mat, Λ)
         rdiv!(Λ, cache.fact_mat)
+        hermitianpart!(Λ)
         smat_to_svec_sparse!(prod[:, j], Λ, cone)
     end
 
