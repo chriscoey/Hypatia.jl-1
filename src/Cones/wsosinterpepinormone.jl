@@ -40,6 +40,8 @@ mutable struct WSOSInterpEpiNormOne{T <: Real} <: Cone{T}
     inv_hess::Symmetric{T, Matrix{T}}
     hess_fact_mat::Symmetric{T, Matrix{T}}
     hess_fact::Factorization{T}
+    use_hess_prod_slow::Bool
+    use_hess_prod_slow_updated::Bool
 
     # the barrier is, summed over the Ps, R - 2 times logdet(Λ(x₁)) minus the sum over
     # r > 1 of logdet(Λ(x₁ + xᵣ)) + logdet(Λ(x₁ - xᵣ)), where Λ(y) = P' * Diagonal(y) * P;
@@ -114,7 +116,10 @@ function reset_data(cone::WSOSInterpEpiNormOne)
                 cone.hess_updated =
                     cone.inv_hess_updated =
                         cone.hess_fact_updated =
-                            cone.hess_prod_updated = cone.inv_hess_prod_updated = false
+                            cone.hess_prod_updated =
+                                cone.inv_hess_prod_updated =
+                                    cone.use_hess_prod_slow =
+                                        cone.use_hess_prod_slow_updated = false
     )
 end
 
@@ -269,6 +274,32 @@ function hess_prod!(
         end
     end
 
+    return prod
+end
+
+function hess_prod_slow!(
+    prod::AbstractVecOrMat,
+    arr::AbstractVecOrMat,
+    cone::WSOSInterpEpiNormOne,
+)
+    cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
+    @assert cone.hess_updated
+    cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
+
+    @assert cone.grad_updated
+    U = cone.U
+    R = cone.R
+    prod .= 0
+    @inbounds for k in eachindex(cone.Ps)
+        LUk = cone.tempLU[k]
+        ΛLiP = cone.ΛLiP[k]
+        @views for c in 1:size(arr, 2), j in 1:(2 * R - 1)
+            inner_partial_lambda!(LUk, cone.tempLL[k], ΛLiP[j], arr[:, c], j, U)
+            for u in 1:U
+                add_inner!(prod[:, c], dot(ΛLiP[j][:, u], LUk[:, u]), u, j, U, R)
+            end
+        end
+    end
     return prod
 end
 
