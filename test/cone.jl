@@ -690,13 +690,18 @@ function test_oracles(C::Type{<:Cones.HypoGeoMean})
     end
 end
 
-function test_barrier(C::Type{<:Cones.HypoGeoMean})
+function test_barrier(C::Type{Cones.HypoGeoMean{T}}) where {T}
     function barrier(s)
         (u, w) = (s[1], s[2:end])
         sumlogw = sum(log, w)
         return -log(exp(sumlogw / length(w)) - u) - sumlogw
     end
-    return test_barrier(C(3), barrier)
+    test_barrier(C(3), barrier)
+    # near the boundary
+    w0 = T[1, 2, 3, 4]
+    u0 = T(exp(sum(log, big.(w0)) / 4) * (1 - big(1e-12)))
+    @test dder3_error(C(5), barrier, vcat(u0, w0)) < 1e-6
+    return
 end
 
 show_time_alloc(C::Type{<:Cones.HypoGeoMean}) = show_time_alloc(C(9))
