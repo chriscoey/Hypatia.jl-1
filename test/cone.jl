@@ -674,6 +674,7 @@ function test_barrier(C::Type{Cones.HypoPowerMean{T}}) where {T}
     u0 = T(exp(sum(β .* log.(big.(w0)))) * (1 - big(1e-12)))
     cone = C(α)
     @test maximum(inv_hess_errors(cone, s -> barrier(s, β), vcat(u0, w0))) < 1e-6
+    @test dder3_error(cone, s -> barrier(s, β), vcat(u0, w0)) < 1e-6
     @test Cones.check_numerics(cone)
     return
 end

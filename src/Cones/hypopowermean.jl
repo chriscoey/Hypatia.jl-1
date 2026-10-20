@@ -261,15 +261,16 @@ function dder3(cone::HypoPowerMean{T}, dir::AbstractVector{T}) where {T <: Real}
     ζiϕ = ϕ / ζ
 
     @. rwi = r / w
-    c0 = dot(rwi, α)
-    c6 = sum(abs2(rwi_i) * α_i for (rwi_i, α_i) in zip(rwi, α))
+    # deviations of rwi from its α-mean, so that its variance is not formed by cancellation
+    dev = cone.tempw2
+    c0 = weighted_center!(dev, rwi, α)
+    c6 = sum(α_i * abs2(dev_i) for (α_i, dev_i) in zip(α, dev))
     ζiχ = (p - ϕ * c0) / ζ
-    c1 = ζiχ^2 + ζiϕ * (c6 - abs2(c0)) / 2
-    c7 = ζiϕ * (c1 - c6 / 2 + c0 * (ζiχ + c0 / 2))
-    c8 = -ζiϕ * (ζiχ + c0)
+    c1 = ζiχ^2 + ζiϕ * c6 / 2
+    c7 = ζiχ^2 + cone.point[1] / ζ * c6 / 2
 
     dder3[1] = -c1 / ζ
-    @. dder3[2:end] = (α * (c7 + rwi * (c8 + ζiϕ * rwi)) + abs2(rwi)) / w
+    @. dder3[2:end] = (α * ζiϕ * (c7 + dev * (rwi - ζiχ)) + abs2(rwi)) / w
 
     return dder3
 end
