@@ -259,9 +259,7 @@ function inv_hess_prod!(
     ϕ = cone.ϕ
     di = cone.di
     η = cone.η
-    θ = 1 + η
-    θi = inv(θ)
-    c1 = η / θ
+    θi = inv(1 + η)
     w_aux = cone.mat2
 
     @inbounds for j in 1:size(arr, 2)
@@ -270,11 +268,12 @@ function inv_hess_prod!(
         svec_to_smat!(w_aux, r, cone.rt2)
         copytri!(w_aux, 'U', true)
 
-        c2 = di * dot(w, r)
-        c3 = ϕ * p * di
-        c4 = c3 + c1 * c2
+        # ϕ p + ⟨w, r⟩ cancels near the hypograph boundary; compute it once, for
+        # both parts, so its rounding error lies along (ϕ, w), which H weighs little
+        c2 = dot(w, r)
+        c3 = di * (ϕ * p + c2)
 
-        prod[1, j] = ζ * p * ζ + ϕ * (c3 + c2)
+        prod[1, j] = ζ * p * ζ + ϕ * c3
         rmul!(w_aux, FU')
         lmul!(FU, w_aux)
         rmul!(w_aux, FU)
@@ -282,7 +281,7 @@ function inv_hess_prod!(
         hermitianpart!(w_aux)
         @views prod_w = prod[2:end, j]
         smat_to_svec!(prod_w, w_aux, cone.rt2)
-        axpby!(c4, w, θi, prod_w)
+        axpby!(c3 - θi * di * c2, w, θi, prod_w)
     end
 
     return prod
