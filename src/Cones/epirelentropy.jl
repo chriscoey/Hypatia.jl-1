@@ -340,28 +340,16 @@ function dder3(cone::EpiRelEntropy, dir::AbstractVector)
     wdw = cone.temp1
     vdv = cone.temp2
 
-    i2z = inv(2 * z)
     @. wdw = w_dir / w
     @. vdv = v_dir / v
     const0 = (u_dir + dot(w, vdv)) / z + dot(tau, w_dir)
+    # the second derivative of z is -∑ w * (wdw - vdv)²
     const1 =
-        abs2(const0) +
-        sum(w[i] * abs2(vdv[i]) + w_dir[i] * (wdw[i] - 2 * vdv[i]) for i in eachindex(w)) /
-        (2 * z)
+        abs2(const0) + sum(w[i] * abs2(wdw[i] - vdv[i]) for i in eachindex(w)) / (2 * z)
     dder3[1] = const1 / z
 
-    # v
-    v_dder3 .= const1
-    @. v_dder3 += (const0 + vdv) * vdv - i2z * wdw * w_dir
-    @. v_dder3 *= w
-    @. v_dder3 += (z * vdv - w_dir) * vdv + (-const0 + i2z * w_dir) * w_dir
-    @. v_dder3 /= v
-    @. v_dder3 /= z
-
-    # w
-    @. w_dder3 = const1 * tau
-    @. w_dder3 += ((const0 - w * vdv / z) / z + (inv(w) + i2z) * wdw) * wdw
-    @. w_dder3 += (-const0 + w_dir / z - vdv / 2) / z * vdv
+    @. v_dder3 = (w * (const1 - (const0 + vdv) * (wdw - vdv)) / z + abs2(vdv)) / v
+    @. w_dder3 = const1 * tau + (const0 + (wdw + vdv) / 2) / z * (wdw - vdv) + abs2(wdw) / w
 
     return dder3
 end
