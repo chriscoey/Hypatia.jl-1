@@ -439,3 +439,18 @@ function spectral_kron_element!(
     end
     return skr
 end
+
+# overwrite dev with the deviations of x from its α-weighted mean, for weights α summing
+# to one, and return the mean; the second pass makes the α-weighted mean of dev vanish to
+# the accuracy of dev rather than of the mean, for callers that scale dev by a large factor
+function weighted_center!(
+    dev::AbstractVector{T},
+    x::AbstractVector{T},
+    α::AbstractVector{T},
+) where {T <: Real}
+    mean = dot(α, x)
+    @. dev = x - mean
+    dev_mean = dot(α, dev)
+    @. dev -= dev_mean
+    return mean + dev_mean
+end
