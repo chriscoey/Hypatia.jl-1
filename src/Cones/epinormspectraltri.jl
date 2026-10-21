@@ -41,14 +41,14 @@ mutable struct EpiNormSpectralTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
 
     s::Vector{T}
     V::Matrix{R}
+    xmi::Vector{T}
+    xpi::Vector{T}
+    cu::T
+    Hkern::Matrix{T}
     mu::Vector{T}
     zeta::Vector{T}
-    Vrzi::Matrix{R}
-    Vmrzi::Matrix{R}
-    cu::T
     Zu::T
     sumzi::Vector{T}
-    umzzzi::Matrix{T}
     zumziz::Matrix{T}
 
     w1::Matrix{R}
@@ -89,10 +89,11 @@ function setup_extra_data!(
 ) where {T <: Real, R <: RealOrComplex{T}}
     d = cone.d
     cone.V = zeros(R, d, d)
-    cone.zeta = zeros(T, d)
+    cone.xmi = zeros(T, d)
+    cone.xpi = zeros(T, d)
+    cone.Hkern = zeros(T, d, d)
     cone.mu = zeros(T, d)
-    cone.Vrzi = zeros(R, d, d)
-    cone.Vmrzi = zeros(R, d, d)
+    cone.zeta = zeros(T, d)
     cone.sumzi = zeros(T, d)
     cone.zumziz = zeros(T, d, d)
     cone.w1 = zeros(R, d, d)
@@ -173,20 +174,23 @@ function update_grad(cone::EpiNormSpectralTri{T}) where {T}
     u = cone.point[1]
     V = cone.V
     s = cone.s
-    mu = cone.mu
-    zeta = cone.zeta
+    xmi = cone.xmi
+    xpi = cone.xpi
     s1 = cone.s1
     w1 = cone.w1
     w2 = cone.w2
     g = cone.grad
 
-    @. mu = s / u
-    @. zeta = T(0.5) * (u - mu * s)
+    # the barrier is -logdet(u*I - W) - logdet(u*I + W) + (d - 1) * log(u);
+    # xmi and xpi are the eigenvalues of inv(u*I - W) and inv(u*I + W)
+    @. xmi = inv(u - s)
+    @. xpi = inv(u + s)
     cone.cu = (cone.d - 1) / u
 
-    g[1] = cone.cu - sum(inv, zeta)
+    g[1] = cone.cu - sum(xmi) - sum(xpi)
 
-    @. s1 = mu / zeta
+    # xmi - xpi without cancellation
+    @. s1 = 2 * s * xmi * xpi
     mul!(w1, V, Diagonal(s1))
     mul!(w2, w1, V')
     @views smat_to_svec!(g[2:end], w2, cone.rt2)
@@ -198,14 +202,11 @@ end
 function update_hess_aux(cone::EpiNormSpectralTri{T}) where {T}
     @assert !cone.hess_aux_updated
     @assert cone.grad_updated
-    s1 = cone.s1
-    s2 = cone.s2
+    xmi = cone.xmi
+    xpi = cone.xpi
 
-    @. s1 = sqrt(cone.zeta)
-    @. s2 = cone.mu / s1
-    @. cone.Vmrzi = s2 * cone.V'
-    @. s2 = inv(s1)
-    @. cone.Vrzi = s2 * cone.V'
+    # in the eigenbasis of W, the Hessian's (w, w) block scales entry (i, j) by Hkern[i, j]
+    @. cone.Hkern = xmi * xmi' + xpi * xpi'
 
     return cone.hess_aux_updated = true
 end
@@ -213,40 +214,26 @@ end
 function update_hess(cone::EpiNormSpectralTri{T}) where {T}
     cone.hess_aux_updated || update_hess_aux(cone)
     isdefined(cone, :hess) || alloc_hess!(cone)
-    d = cone.d
-    isdefined(cone, :umzzzi) || (cone.umzzzi = zeros(T, d, d))
     u = cone.point[1]
-    mu = cone.mu
-    zeta = cone.zeta
-    umzzzi = cone.umzzzi
+    V = cone.V
     s1 = cone.s1
     w1 = cone.w1
     w2 = cone.w2
     H = cone.hess.data
-    ui = inv(u)
 
-    # u, w
-    @. s1 = -inv(zeta)
-    mul!(w2, Diagonal(s1), cone.Vmrzi)
-    mul!(w1, cone.Vrzi', w2)
-    @views smat_to_svec!(H[1, 2:end], w1, cone.rt2)
+    # u, u
+    H[1, 1] = tr(cone.Hkern) - cone.cu / u
+
+    # u, w: from the same squares as Hkern's diagonal, so the arrow part stays consistent
+    @. s1 = abs2(cone.xpi) - abs2(cone.xmi)
+    mul!(w1, V, Diagonal(s1))
+    mul!(w2, w1, V')
+    @views smat_to_svec!(H[1, 2:end], w2, cone.rt2)
 
     # w, w
     # TODO or write faster symmetric spectral kron
-    @inbounds for j in 1:(cone.d)
-        z_j = zeta[j]
-        zi_j = inv(z_j)
-        mzi_j = mu[j] / z_j
-        for i in 1:(j - 1)
-            umzzzi[i, j] = umzzzi[j, i] = T(0.5) * (zi_j + mzi_j * mu[i]) / zeta[i]
-        end
-        umzzzi[j, j] = (zi_j - ui) / z_j
-    end
     @views Hww = H[2:end, 2:end]
-    eig_dot_kron!(Hww, umzzzi, cone.V, w1, w2, cone.w3, cone.rt2)
-
-    # u, u
-    H[1, 1] = tr(umzzzi) - cone.cu / u
+    eig_dot_kron!(Hww, cone.Hkern, V, w1, w2, cone.w3, cone.rt2)
 
     cone.hess_updated = true
     return cone.hess
@@ -258,30 +245,37 @@ function hess_prod!(
     cone::EpiNormSpectralTri{T},
 ) where {T}
     cone.hess_aux_updated || update_hess_aux(cone)
-    d = cone.d
     u = cone.point[1]
-    zeta = cone.zeta
-    Vrzi = cone.Vrzi
-    Vmrzi = cone.Vmrzi
+    V = cone.V
+    xmi = cone.xmi
+    xpi = cone.xpi
+    hdiag = cone.s1
     sim = r = w1 = cone.w1
     w2 = cone.w2
-    S1 = cone.w3
-    @views S1diag = S1[diagind(S1)]
+    @views simdiag = sim[diagind(sim)]
 
     @inbounds for j in 1:size(prod, 2)
         p = arr[1, j]
         @views svec_to_smat!(r, arr[2:end, j], cone.rt2)
 
-        pui = p / u
-        mul!(w2, Vrzi, Hermitian(r, :U))
-        mul!(sim, w2, Vmrzi')
-        @. S1 = T(0.5) * (sim + sim')
-        @. S1diag -= p / zeta
+        # in the eigenbasis of W, each logdet term's Hessian X^-1 D X^-1, D = p*I ∓ S;
+        # forming p ∓ S[i, i] before scaling keeps the u and diagonal parts consistent
+        mul!(w2, Hermitian(r, :U), V)
+        mul!(sim, V', w2)
+        c1 = -cone.cu * p / u
+        for i in 1:(cone.d)
+            sii = real(sim[i, i])
+            a = abs2(xpi[i]) * (p + sii)
+            b = abs2(xmi[i]) * (p - sii)
+            c1 += a + b
+            hdiag[i] = a - b
+        end
+        prod[1, j] = c1
 
-        prod[1, j] = -sum((pui + real(S1[i, i])) / zeta[i] for i in 1:d) - cone.cu * pui
-
-        mul!(w2, Hermitian(S1, :U), Vmrzi, true, inv(u))
-        mul!(w1, Vrzi', w2)
+        sim .*= cone.Hkern
+        @. simdiag = hdiag
+        mul!(w2, V, Hermitian(sim, :U))
+        mul!(w1, w2, V')
         @views smat_to_svec!(prod[2:end, j], w1, cone.rt2)
     end
 
@@ -293,9 +287,12 @@ function update_inv_hess_aux(cone::EpiNormSpectralTri{T}) where {T}
     @assert cone.grad_updated
     u = cone.point[1]
     s = cone.s
+    mu = cone.mu
     zeta = cone.zeta
     zumziz = cone.zumziz
 
+    @. mu = s / u
+    @. zeta = T(0.5) * (u - mu * s)
     cone.Zu = -cone.cu + sum(inv, u - z_i for z_i in zeta)
 
     @. cone.sumzi = s / (u - zeta)
@@ -396,13 +393,13 @@ function dder3(cone::EpiNormSpectralTri{T}, dir::AbstractVector{T}) where {T}
     # use each logdet term's dder3 X^-1 D X^-1 D X^-1 in the eigenbasis of W
     mul!(w2, Hermitian(r, :U), V)
     mul!(sim, V', w2)
-    @. rtm = inv(sqrt(u - cone.s))
-    @. rtp = inv(sqrt(u + cone.s))
-    @. Ym = -abs2(rtm) * sim * rtm'
-    @. Yp = abs2(rtp) * sim * rtp'
+    @. rtm = sqrt(cone.xmi)
+    @. rtp = sqrt(cone.xpi)
+    @. Ym = -cone.xmi * sim * rtm'
+    @. Yp = cone.xpi * sim * rtp'
     @inbounds for i in 1:(cone.d)
-        Ym[i, i] += p * abs2(rtm[i]) * rtm[i]
-        Yp[i, i] += p * abs2(rtp[i]) * rtp[i]
+        Ym[i, i] += p * cone.xmi[i] * rtm[i]
+        Yp[i, i] += p * cone.xpi[i] * rtp[i]
     end
 
     dder3[1] = sum(abs2, Ym) + sum(abs2, Yp) - cone.cu * abs2(p / u)
