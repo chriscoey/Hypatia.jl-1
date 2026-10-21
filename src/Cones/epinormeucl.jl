@@ -205,26 +205,44 @@ function inv_sqrt_hess_prod!(
     return prod
 end
 
-function dder3(cone::EpiNormEucl, dir::AbstractVector)
+function dder3(cone::EpiNormEucl{T}, dir::AbstractVector{T}) where {T}
     @assert cone.grad_updated
-    dim = cone.dim
+    u = cone.point[1]
+    @views w = cone.point[2:end]
+    @views r = dir[2:end]
     dder3 = cone.dder3
-    point = cone.point
-    u = point[1]
-    u_dir = dir[1]
-    @views w = point[2:end]
-    @views w_dir = dir[2:end]
+    @views rperp = dder3[2:end]
 
-    jdotpd = u * u_dir - dot(w, w_dir)
-    hess_prod!(dder3, dir, cone)
-    dotdHd = -dot(dir, dder3)
-    dotpHd = dot(point, dder3)
-    dder3 .*= jdotpd
-    @. @views dder3[2:end] += dotdHd * w + dotpHd * w_dir
-    dder3[1] += -dotdHd * u - dotpHd * u_dir
-    dder3 ./= 2 * cone.dist
+    # Jordan frame: eigenvalues u ± norm(w) along (1, ±w / norm(w));
+    # at w = 0 any split of r is exact, so use the frame vector 0
+    nw = norm(w)
+    inw = (iszero(nw) ? nw : inv(nw))
+    rpar = inw * dot(w, r)
+    @. rperp = r - rpar * inw * w
+    # project once more, else rperp's rounding error along w is amplified
+    c = inw * dot(w, rperp)
+    @. rperp -= c * inw * w
+    l1 = u + nw
+    (c_u, c_w, c_perp) =
+        soc_frame_dder3(dir[1], rpar + c, sum(abs2, rperp), l1, 2 * cone.dist / l1)
+    dder3[1] = c_u
+    @. rperp = c_w * inw * w + c_perp * rperp
 
     return dder3
+end
+
+# dder3 of the second-order cone barrier -log(l1 * l2) in its Jordan frame, where
+# l1 and l2 are the eigenvalues, p ± rpar are the direction's components along the
+# two idempotents, and rperp2 is the squared norm of its remaining part rperp;
+# returns the dder3 coefficients of (1, 0), (0, frame vector) and (0, rperp)
+function soc_frame_dder3(p::T, rpar::T, rperp2::T, l1::T, l2::T) where {T <: Real}
+    l12 = l1 * l2
+    a1 = (p + rpar) / l1
+    a2 = (p - rpar) / l2
+    g2 = rperp2 / l12
+    c1 = (abs2(a1) + g2) / l1
+    c2 = (abs2(a2) + g2) / l2
+    return (c1 + c2, c1 - c2, 2 * (a1 + a2) / l12)
 end
 
 pretty_name(cone::EpiNormEucl) = "Euclidean norm"

@@ -254,27 +254,35 @@ function inv_sqrt_hess_prod!(
     return prod
 end
 
-function dder3(cone::EpiPerSquare, dir::AbstractVector)
+function dder3(cone::EpiPerSquare{T}, dir::AbstractVector{T}) where {T}
     @assert cone.grad_updated
-    dim = cone.dim
-    dder3 = cone.dder3
+    rt2 = sqrt(T(2))
     point = cone.point
-    u = point[1]
-    v = point[2]
-    u_dir = dir[1]
-    v_dir = dir[2]
     @views w = point[3:end]
-    @views w_dir = dir[3:end]
+    @views r = dir[3:end]
+    dder3 = cone.dder3
+    @views rperp = dder3[3:end]
 
-    jdotpd = u * v_dir + v * u_dir - dot(w, w_dir)
-    hess_prod!(dder3, dir, cone)
-    dotdHd = -dot(dir, dder3)
-    dotpHd = dot(point, dder3)
-    dder3 .*= jdotpd
-    @. @views dder3[3:end] += dotdHd * w + dotpHd * w_dir
-    dder3[1] += -dotdHd * v - dotpHd * v_dir
-    dder3[2] += -dotdHd * u - dotpHd * u_dir
-    dder3 ./= 2 * cone.dist
+    # with t = (u + v) / rt2 and s = (u - v) / rt2, (t, s, w) is in the second-order
+    # cone, with eigenvalues t ± norm((s, w)); use its dder3 as for EpiNormEucl
+    s = (point[1] - point[2]) / rt2
+    r_s = (dir[1] - dir[2]) / rt2
+    ny = hypot(s, norm(w))
+    iny = (iszero(ny) ? ny : inv(ny))
+    rpar = iny * (s * r_s + dot(w, r))
+    rperp_s = r_s - rpar * iny * s
+    @. rperp = r - rpar * iny * w
+    c = iny * (s * rperp_s + dot(w, rperp))
+    rperp_s -= c * iny * s
+    @. rperp -= c * iny * w
+    l1 = (point[1] + point[2]) / rt2 + ny
+    rperp2 = abs2(rperp_s) + sum(abs2, rperp)
+    (c_t, c_y, c_perp) =
+        soc_frame_dder3((dir[1] + dir[2]) / rt2, rpar + c, rperp2, l1, 2 * cone.dist / l1)
+    c_s = c_y * iny * s + c_perp * rperp_s
+    dder3[1] = (c_t + c_s) / rt2
+    dder3[2] = (c_t - c_s) / rt2
+    @. rperp = c_y * iny * w + c_perp * rperp
 
     return dder3
 end
