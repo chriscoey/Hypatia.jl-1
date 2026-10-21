@@ -378,39 +378,39 @@ function inv_hess_prod!(
 end
 
 function dder3(cone::EpiNormSpectralTri{T}, dir::AbstractVector{T}) where {T}
-    cone.hess_aux_updated || update_hess_aux(cone)
+    @assert cone.grad_updated
     u = cone.point[1]
-    zeta = cone.zeta
-    Vrzi = cone.Vrzi
-    Vmrzi = cone.Vmrzi
-    r = w1 = cone.w1
-    simU = w2 = cone.w2
-    sim = S2 = cone.w3
-    S1 = cone.w4
-    @views S1diag = S1[diagind(S1)]
-    @views S2diag = S2[diagind(S2)]
+    V = cone.V
+    r = sim = cone.w1
+    w2 = cone.w2
+    Ym = cone.w3
+    Yp = cone.w4
+    rtm = cone.s1
+    rtp = cone.s2
     dder3 = cone.dder3
 
     p = dir[1]
     @views svec_to_smat!(r, dir[2:end], cone.rt2)
 
-    pui = p / u
-    mul!(simU, Vrzi, Hermitian(r, :U))
-    mul!(sim, simU, Vmrzi')
-    @. S1 = T(-0.5) * (sim + sim')
-    @. S1diag += p / zeta
+    # the barrier is -logdet(u*I - W) - logdet(u*I + W) + (d - 1) * log(u);
+    # use each logdet term's dder3 X^-1 D X^-1 D X^-1 in the eigenbasis of W
+    mul!(w2, Hermitian(r, :U), V)
+    mul!(sim, V', w2)
+    @. rtm = inv(sqrt(u - cone.s))
+    @. rtp = inv(sqrt(u + cone.s))
+    @. Ym = -abs2(rtm) * sim * rtm'
+    @. Yp = abs2(rtp) * sim * rtp'
+    @inbounds for i in 1:(cone.d)
+        Ym[i, i] += p * abs2(rtm[i]) * rtm[i]
+        Yp[i, i] += p * abs2(rtp[i]) * rtp[i]
+    end
 
-    mul!(S2, simU, simU', T(-0.5) / u, false)
-    @. S2diag += T(0.5) * p / zeta * pui
-    mul!(S2, Hermitian(S1, :U), S1, -1, true)
+    dder3[1] = sum(abs2, Ym) + sum(abs2, Yp) - cone.cu * abs2(p / u)
 
-    @inbounds dder3[1] =
-        -sum((real(S1[i, i]) * pui + real(S2[i, i])) / zeta[i] for i in 1:(cone.d)) -
-        cone.cu * abs2(pui)
-
-    mul!(w1, Hermitian(S2, :U), Vmrzi)
-    mul!(w1, Hermitian(S1, :U), simU, inv(u), true)
-    mul!(w2, Vrzi', w1)
+    mul!(w2, Yp, Yp')
+    mul!(w2, Ym, Ym', -1, true)
+    mul!(Ym, V, Hermitian(w2, :U))
+    mul!(w2, Ym, V')
     @views smat_to_svec!(dder3[2:end], w2, cone.rt2)
 
     return dder3
