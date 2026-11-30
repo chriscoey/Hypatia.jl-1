@@ -80,6 +80,7 @@ function search_alpha(
     searcher = stepper.searcher
 
     while sched <= length(searcher.alpha_sched)
+        nt_count!(:trial)
         alpha = searcher.alpha_sched[sched]
         # update ztsk only in stepper.temp
         update_stepper_points(alpha, point, stepper, true)

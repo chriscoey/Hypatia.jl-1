@@ -220,6 +220,7 @@ function update_lhs_fact(
     solver::Solver{T},
 ) where {T <: Real}
     model = solver.model
+    nt_count!(:factor)
     lhs = syssolver.lhs_sub.data
     cones = model.cones
     use_sqrt_hess_cones = syssolver.use_sqrt_hess_cones

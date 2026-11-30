@@ -52,6 +52,7 @@ function get_directions(
 
         for i in 1:max_ref_steps
             # compute refined direction
+            nt_count!(:refine)
             solve_system(syssolver, solver, dir, res)
             axpby!(true, dir_temp, -1, dir.vec)
 

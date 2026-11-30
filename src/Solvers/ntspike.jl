@@ -22,7 +22,12 @@ const NT_RES0 = Float64[] # relative residual of each first (unrefined) solve
 const NT_ITER = Ref(0)
 const NT_RES0_EARLY = Ref(0.0) # max relative first-solve residual in iterations <= 10
 
+# Counts refer to attempted outer steps, including a failed final line search.
+const NT_COUNTS = Dict{Symbol, Int}()
+nt_count!(key, n = 1) = (NT_COUNTS[key] = get(NT_COUNTS, key, 0) + n)
+
 function nt_reset_stats()
+    empty!(NT_COUNTS)
     NT_FALLBACKS[] = 0
     NT_SECANT_ERR[] = 0.0
     empty!(NT_RES0)

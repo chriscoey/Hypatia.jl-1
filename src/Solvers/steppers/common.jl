@@ -51,6 +51,7 @@ function update_rhs_predadj(
 
         @. prim_k_scal = irtrtmu * prim_dir_k
         Cones.hess_prod_slow!(H_prim_dir_k, prim_dir_k, cone_k)
+        nt_count!(:standard_d3)
         dder3_k = Cones.dder3(cone_k, prim_k_scal)
 
         # only use third order deriv if it nearly satisfies an identity
@@ -118,6 +119,7 @@ function update_rhs_centadj(
 
         @. prim_k_scal = irtrtmu * prim_dir_k
         Cones.hess_prod_slow!(H_prim_dir_k_scal, prim_k_scal, cone_k)
+        nt_count!(:standard_d3)
         dder3_k = Cones.dder3(cone_k, prim_k_scal)
 
         # only use third order deriv if it nearly satisfies an identity
