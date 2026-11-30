@@ -14,6 +14,8 @@ NT_VARIANT[]:
   use the polarized corrector at p=s/sqrt(mu) (4,7), exact w (5), or w2 (6).
   6 and 7 impose the secant by a BFGS update. Failed setups use master's block.
 8 uses V5 plus the inverse mixed-Jacobian normalization that recovers V3.
+20 lifted NT for LMI and real WSOS with a carried Gram state (combined QRChol).
+21 ports V6 to the same target and orientations (combined QRChol).
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
@@ -267,6 +269,7 @@ function nt_corr(sc::NTPSD{T}, ds, dz) where {T}
 end
 
 include("ntmixed.jl")
+include("ntlift.jl")
 
 # ---- refresh per iteration ----
 
@@ -280,18 +283,27 @@ end
 function nt_update!(solver::Solver{T}) where {T}
     empty!(NT_SCAL)
     NT_ITER[] += 1
+    NT_VARIANT[] == LIFT_VARIANT && LIFT_REPAIR[] == :relative && empty!(LIFT_RIGHT_INV)
     NT_VARIANT[] >= 2 || return
     @assert solver.syssolver isa QRCholDenseSystemSolver
     point = solver.point
     for (k, cone_k) in enumerate(solver.model.cones)
-        Cones.use_dual_barrier(cone_k) && continue
+        lift_experiment = NT_VARIANT[] in (LIFT_VARIANT, LIFT_GENERIC)
+        target = cone_k isa LiftCone && lift_experiment
+        Cones.use_dual_barrier(cone_k) && !target && continue
         s = point.primal_views[k]
         z = point.dual_views[k]
-        mixed = NT_VARIANT[] >= 4 && cone_k isa NTMixedCone
-        if mixed
+        mixed = (!lift_experiment && NT_VARIANT[] >= 4 && cone_k isa NTMixedCone) ||
+            (target && NT_VARIANT[] == LIFT_GENERIC)
+        if target && NT_VARIANT[] == LIFT_VARIANT
+            sc = lift_scale(cone_k,s,z,solver.mu)
+            balanced = [herm(b.D' * Diagonal(b.lam) * b.D) for b in sc.blocks]
+            nt_secant!(lift_adj(cone_k,balanced), z, :balanced_secant)
+        elseif mixed
             nt_count!(:target_blocks)
-            scaling = NT_REFERENCE_BITS[] > 0 && NT_VARIANT[] != 4 ? nt_reference_scaling : nt_mixed_scaling
-            sc = scaling(cone_k, s, z, solver.mu, NT_VARIANT[])
+            scaling = !target && NT_REFERENCE_BITS[] > 0 && NT_VARIANT[] != 4 ?
+                nt_reference_scaling : nt_mixed_scaling
+            sc = scaling(cone_k, s, z, solver.mu, target ? 6 : NT_VARIANT[])
         else
             sc = nt_scaling(cone_k, s, z)
         end
@@ -306,7 +318,7 @@ function nt_update!(solver::Solver{T}) where {T}
             continue
         end
         Ws = nt_prod!(zeros(T, length(s)), collect(s), sc)
-        nt_secant!(Ws, z, mixed ? :mixed_secant : :symmetric_secant)
+        nt_secant!(Ws, z, sc isa LiftScale ? :lift_secant : mixed ? :mixed_secant : :symmetric_secant)
         mixed && nt_secant!(Ws, z, :accepted_secant)
         NT_SCAL[cone_k] = sc
     end

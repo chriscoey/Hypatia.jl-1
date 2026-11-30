@@ -74,20 +74,24 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(dir_cent.vec, dir.vec)
+    NT_VARIANT[] == LIFT_VARIANT && lift_capture!(solver, dir, :cent)
     if NT_TOA[]
         solver.time_uprhs += @elapsed update_rhs_centadj(solver, rhs, dir)
         solver.time_getdir += @elapsed get_directions(stepper, solver)
         copyto!(dir_centadj.vec, dir.vec)
+        NT_VARIANT[] == LIFT_VARIANT && lift_capture!(solver, dir, :centadj)
     end
 
     # calculate affine/prediction direction and adjustment
     solver.time_uprhs += @elapsed update_rhs_pred(solver, rhs)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(dir_pred.vec, dir.vec)
+    NT_VARIANT[] == LIFT_VARIANT && lift_capture!(solver, dir, :pred)
     if NT_TOA[]
         solver.time_uprhs += @elapsed update_rhs_predadj(solver, rhs, dir)
         solver.time_getdir += @elapsed get_directions(stepper, solver)
         copyto!(dir_predadj.vec, dir.vec)
+        NT_VARIANT[] == LIFT_VARIANT && lift_capture!(solver, dir, :predadj)
     end
 
     # search with combined directions and adjustments

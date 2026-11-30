@@ -40,7 +40,8 @@ function update_rhs_predadj(
         if NT_VARIANT[] >= 3
             sc = nt_get(cone_k)
             if sc !== nothing
-                rhs.s_views[k] .= nt_corr(sc, dir.primal_views[k], dir.dual_views[k])
+                rhs.s_views[k] .= sc isa LiftScale ? lift_corrector(sc, :predadj) :
+                    nt_corr(sc, dir.primal_views[k], dir.dual_views[k])
                 continue
             end
         end
@@ -108,7 +109,8 @@ function update_rhs_centadj(
         if NT_VARIANT[] >= 3
             sc = nt_get(cone_k)
             if sc !== nothing
-                rhs.s_views[k] .= nt_corr(sc, dir.primal_views[k], dir.dual_views[k])
+                rhs.s_views[k] .= sc isa LiftScale ? lift_corrector(sc, :centadj) :
+                    nt_corr(sc, dir.primal_views[k], dir.dual_views[k])
                 continue
             end
         end

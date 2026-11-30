@@ -502,6 +502,13 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
     point.tau[] = one(T)
     point.kap[] = one(T)
 
+    if NT_VARIANT[] == LIFT_VARIANT
+        @assert solver.stepper isa CombinedStepper && solver.syssolver isa QRCholDenseSystemSolver
+        empty!(LIFT_RIGHT_INV)
+        empty!(LIFT_STATE)
+        empty!(LIFT_SEARCH)
+        empty!(LIFT_TRACE)
+    end
     calc_mu(solver)
     if isnan(solver.mu) || abs(one(T) - solver.mu) > sqrt(eps(T))
         @warn(

@@ -79,6 +79,8 @@ function search_alpha(
 ) where {T <: Real}
     searcher = stepper.searcher
 
+    outer_alpha = zero(T)
+    vetoes = 0
     while sched <= length(searcher.alpha_sched)
         nt_count!(:trial)
         alpha = searcher.alpha_sched[sched]
@@ -87,12 +89,22 @@ function search_alpha(
 
         # NOTE updates cone points and grad
         if check_cone_points(model, stepper)
+            if NT_VARIANT[] == LIFT_VARIANT
+                iszero(outer_alpha) && (outer_alpha = alpha)
+                if !lift_accept!(model, stepper, alpha)
+                    sched += 1
+                    vetoes += 1
+                    continue
+                end
+                push!(LIFT_SEARCH,(iter=NT_ITER[],outer=outer_alpha,accepted=alpha,vetoes=vetoes))
+            end
             searcher.prev_sched = sched
             return alpha
         end
         sched += 1
     end
 
+    NT_VARIANT[] == LIFT_VARIANT && push!(LIFT_SEARCH,(iter=NT_ITER[],outer=outer_alpha,accepted=zero(T),vetoes=vetoes))
     searcher.prev_sched = sched
     return zero(T)
 end

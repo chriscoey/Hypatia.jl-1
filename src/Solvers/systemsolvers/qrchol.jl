@@ -34,7 +34,12 @@ function setup_rhs3(
         if Cones.use_dual_barrier(cone_k)
             z_temp_k = sol.z_views[k]
             @. z_temp_k = -rhs_z_k - rhs_s_k
-            Cones.inv_hess_prod!(rhs_sub_z_k, z_temp_k, cone_k)
+            sc = nt_get(cone_k)
+            if sc === nothing
+                Cones.inv_hess_prod!(rhs_sub_z_k, z_temp_k, cone_k)
+            else
+                nt_invprod!(rhs_sub_z_k, z_temp_k, sc)
+            end
         else
             sc = nt_get(cone_k)
             if sc === nothing
@@ -102,7 +107,9 @@ function block_hess_prod!(
     cone_k::Cones.Cone{T},
 ) where {T <: Real}
     sc = nt_get(cone_k)
-    if sc !== nothing
+    if sc !== nothing && Cones.use_dual_barrier(cone_k)
+        nt_invprod!(prod_k, arr_k, sc)
+    elseif sc !== nothing
         nt_prod!(prod_k, arr_k, sc)
     elseif Cones.use_dual_barrier(cone_k)
         Cones.inv_hess_prod!(prod_k, arr_k, cone_k)
@@ -244,7 +251,9 @@ function update_lhs_fact(
             q_k = size(arr_k, 1)
             @views prod_k = HGQ2[idx:(idx + q_k - 1), :]
             sc = nt_get(cone_k)
-            if sc !== nothing
+            if sc !== nothing && Cones.use_dual_barrier(cone_k)
+                nt_invsqrt!(prod_k, arr_k, sc)
+            elseif sc !== nothing
                 nt_sqrt_prod!(prod_k, arr_k, sc)
             elseif Cones.use_dual_barrier(cone_k)
                 Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
