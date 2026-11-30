@@ -290,7 +290,8 @@ function nt_update!(solver::Solver{T}) where {T}
         mixed = NT_VARIANT[] >= 4 && cone_k isa NTMixedCone
         if mixed
             nt_count!(:target_blocks)
-            sc = nt_mixed_scaling(cone_k, s, z, solver.mu, NT_VARIANT[])
+            scaling = NT_REFERENCE_BITS[] > 0 && NT_VARIANT[] != 4 ? nt_reference_scaling : nt_mixed_scaling
+            sc = scaling(cone_k, s, z, solver.mu, NT_VARIANT[])
         else
             sc = nt_scaling(cone_k, s, z)
         end

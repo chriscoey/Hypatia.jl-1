@@ -1,6 +1,7 @@
 # Dense primal-oracle experiments for the QRChol spike. The master cone stays
 # loaded at p = s/sqrt(mu) for the centering RHS and the usual proximity test.
-const NTMixedCone = Union{Cones.HypoPerLog, Cones.GeneralizedPower, Cones.HypoGeoMean, Cones.EpiRelEntropy}
+const NTMixedCone = Union{Cones.HypoPerLog, Cones.GeneralizedPower, Cones.HypoGeoMean,
+    Cones.EpiRelEntropy, Cones.EpiTrRelEntropyTri{Float64,Float64}}
 
 struct NTPrimalMixed{T,C}
     oracle::C
@@ -138,4 +139,38 @@ function nt_mixed_scaling(cone, s, z, mu, variant)
     jac = variant == 8 ? nt_jacobian(oracle, W, p - oracle.point) : nothing
     !isnothing(jac) && !issuccess(jac) && return nothing
     return NTMixed(oracle, W, fact, jac, rtmu)
+end
+
+
+# Diagnostic for loss of definiteness or Newton stagnation in the dense
+# Float64 blocks. Factor locally with more precision. Keep the global KKT
+# factorization and all its triangular solves in the solver's precision.
+const NT_REFERENCE_BITS = Ref(0)
+struct NTReferenceBlock{S,T}
+    block::S
+    R::UpperTriangular{T,Matrix{T}}
+end
+nt_sqrt_prod!(prod, arr, sc::NTReferenceBlock) = mul!(prod, sc.R, arr)
+nt_prod!(prod, arr, sc::NTReferenceBlock) = mul!(prod, sc.R', sc.R * arr)
+function nt_corr(sc::NTReferenceBlock, ds, dz)
+    return setprecision(BigFloat, NT_REFERENCE_BITS[]) do
+        eltype(ds).(nt_corr(sc.block, BigFloat.(ds), BigFloat.(dz)))
+    end
+end
+
+nt_bigcone(c::Cones.HypoPerLog) = Cones.HypoPerLog{BigFloat}(c.dim)
+nt_bigcone(c::Cones.GeneralizedPower) = Cones.GeneralizedPower{BigFloat}(BigFloat.(c.α), c.n)
+nt_bigcone(c::Cones.HypoGeoMean) = Cones.HypoGeoMean{BigFloat}(c.dim)
+nt_bigcone(c::Cones.EpiRelEntropy) = Cones.EpiRelEntropy{BigFloat}(c.dim)
+nt_bigcone(c::Cones.EpiTrRelEntropyTri) = Cones.EpiTrRelEntropyTri{BigFloat,BigFloat}(c.dim)
+
+function nt_reference_scaling(cone, s, z, mu, variant)
+    return setprecision(BigFloat, NT_REFERENCE_BITS[]) do
+        oracle = nt_bigcone(cone)
+        Cones.setup_data!(oracle)
+        sc = nt_mixed_scaling(oracle, BigFloat.(s), BigFloat.(z), BigFloat(mu), variant)
+        isnothing(sc) && return nothing
+        R = UpperTriangular(Matrix{eltype(s)}(sc.fact.U))
+        return NTReferenceBlock(sc, R)
+    end
 end

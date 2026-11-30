@@ -230,7 +230,8 @@ function update_lhs_fact(
 
     nmp = size(lhs, 1)
     @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] = Cones.use_sqrt_hess_oracles(nmp, cones[k])
+        use_sqrt_hess_cones[k] = nt_get(cones[k]) isa NTReferenceBlock ||
+            Cones.use_sqrt_hess_oracles(nmp, cones[k])
     end
 
     # sqrt cones
