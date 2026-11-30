@@ -1,0 +1,133 @@
+# Dense primal-oracle experiments for the QRChol spike. The master cone stays
+# loaded at p = s/sqrt(mu) for the centering RHS and the usual proximity test.
+const NTMixedCone = Union{Cones.HypoPerLog, Cones.GeneralizedPower, Cones.HypoGeoMean, Cones.EpiRelEntropy}
+
+struct NTPrimalMixed{T,C}
+    oracle::C
+    rtmu::T
+end
+nt_prod!(prod, arr, sc::NTPrimalMixed) = Cones.hess_prod!(prod, arr, sc.oracle)
+nt_sqrt_prod!(prod, arr, sc::NTPrimalMixed) = Cones.sqrt_hess_prod!(prod, arr, sc.oracle)
+function nt_corr(sc::NTPrimalMixed, ds, dz)
+    b = Cones.inv_hess_prod!(similar(dz), dz, sc.oracle)
+    return nt_mixed_q(sc.oracle, ds, b, :corr_d3) / (-sc.rtmu)
+end
+
+struct NTMixed{T,C,F}
+    oracle::C
+    W::Symmetric{T,Matrix{T}}
+    fact::F
+    rtmu::T
+end
+nt_prod!(prod, arr, sc::NTMixed) = mul!(prod, sc.W, arr)
+nt_sqrt_prod!(prod, arr, sc::NTMixed) = mul!(prod, sc.fact.U, arr)
+
+# Q = -D³F/2. Balance the two directions before polarization. Each oracle
+# call overwrites its previous output, so the first value needs a copy.
+function nt_mixed_q(cone, a, b, counter)
+    na, nb = norm(a, Inf), norm(b, Inf)
+    (iszero(na) || iszero(nb)) && return zero(a)
+    a1, b1 = a / na, b / nb
+    nt_count!(counter, 2)
+    plus = copy(Cones.dder3(cone, a1 + b1))
+    minus = Cones.dder3(cone, a1 - b1)
+    return (plus - minus) * (na * nb / 4)
+end
+
+function nt_corr(sc::NTMixed, ds, dz)
+    b = sc.fact \ dz
+    return nt_mixed_q(sc.oracle, ds, b, :corr_d3) / (-sc.rtmu)
+end
+
+function nt_load_w!(oracle, w)
+    all(isfinite, w) || return false
+    Cones.load_point(oracle, w)
+    Cones.reset_data(oracle)
+    Cones.is_feas(oracle) || return false
+    Cones.grad(oracle)
+    return true
+end
+
+function nt_hessian(oracle)
+    nt_count!(:hess)
+    return Symmetric(Matrix(Cones.hess(oracle)))
+end
+
+# Solve H(w)p = q, where p=s/sqrt(mu), q=z/sqrt(mu). Use H(w)w=-g(w)
+# to evaluate the residual, and Q_w[w,d]=H(w)d in its Jacobian.
+function nt_newton_w!(oracle, p, q)
+    w = copy(p)
+    nt_count!(:newton_calls)
+    for i in 0:20
+        d = p - w
+        residual = Cones.hess_prod!(similar(p), d, oracle)
+        residual .-= Cones.grad(oracle) + q
+        err = norm(residual) / norm(q)
+        if err <= 1e-10
+            nt_count!(:converged_steps, i)
+            NT_COUNTS[:max_converged_steps] = max(get(NT_COUNTS, :max_converged_steps, 0), i)
+            return true
+        end
+        i == 20 && break
+        H = nt_hessian(oracle)
+        B = Matrix(H)
+        e = zero(p)
+        for j in eachindex(e)
+            e[j] = 1
+            B[:, j] .+= nt_mixed_q(oracle, d, e, :setup_d3)
+            e[j] = 0
+        end
+        # B = -0.5 * Jacobian. LU also permits indefinite Jacobians.
+        fact = lu(Symmetric((B + B') / 2); check = false)
+        issuccess(fact) || break
+        step = fact \ (residual / 2)
+        nt_count!(:newton_steps)
+        accepted = false
+        for k in 0:19
+            candidate = w + exp2(-k) * step
+            if nt_load_w!(oracle, candidate)
+                trial = Cones.hess_prod!(similar(p), p - candidate, oracle)
+                trial .-= Cones.grad(oracle) + q
+                if norm(trial) < norm(residual)
+                    w = candidate
+                    accepted = true
+                    break
+                end
+            end
+            nt_count!(:backtrack)
+        end
+        accepted || break
+    end
+    nt_count!(:newton_fail)
+    return false
+end
+
+function nt_mixed_scaling(cone, s, z, mu, variant)
+    rtmu = sqrt(mu)
+    # Hypatia already loaded the live barrier at p. Reuse every master product in V4.
+    variant == 4 && return NTPrimalMixed(cone, rtmu)
+    p, q = s / rtmu, z / rtmu
+    oracle = deepcopy(cone)
+    nt_load_w!(oracle, p) || return nothing
+    if variant == 5
+        nt_newton_w!(oracle, p, q) || return nothing
+    elseif variant == 6
+        # Homogeneity gives d_N/sqrt(mu) and d_C/sqrt(mu) directly at p.
+        dn = p - Cones.inv_hess_prod!(similar(p), q, oracle)
+        nt_count!(:setup_d3)
+        dc = Cones.inv_hess_prod!(similar(p), copy(Cones.dder3(oracle, dn)), oracle)
+        nt_load_w!(oracle, p + dn / 2 + 3 * dc / 8) || return nothing
+    end
+    W = nt_hessian(oracle)
+    if variant == 6 || variant == 7
+        # At p, H(p)p = -g(p) can be evaluated without cancellation (V7).
+        v = variant == 7 ? -Cones.grad(oracle) : W * p
+        denom = variant == 7 ? Cones.get_nu(oracle) : dot(p, v)
+        denom > 0 || return nothing
+        W = Symmetric(W + q * q' / dot(q, p) - v * v' / denom)
+    end
+    all(isfinite, W) || return nothing
+    fact = cholesky(W; check = false)
+    issuccess(fact) || return nothing
+    return NTMixed(oracle, W, fact, rtmu)
+end

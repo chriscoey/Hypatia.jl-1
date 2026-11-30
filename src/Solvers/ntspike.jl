@@ -10,6 +10,9 @@ NT_VARIANT[]:
   (adjustment RHS for cones stays as master: mu*H(s)*ds + dder3)
 3 variant 2 plus NT-consistent (Jordan/Mehrotra) second-order terms for those
   cones in both adjustment directions: -R'(lam \ ((R ds) o (R^-T dz)))
+4..7 keep V3 on supported symmetric blocks. On primal NTMixedCone blocks,
+  use the polarized corrector at p=s/sqrt(mu) (4,7), exact w (5), or w2 (6).
+  6 and 7 impose the secant by a BFGS update. Failed setups use master's block.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
@@ -28,6 +31,7 @@ nt_count!(key, n = 1) = (NT_COUNTS[key] = get(NT_COUNTS, key, 0) + n)
 
 function nt_reset_stats()
     empty!(NT_COUNTS)
+    empty!(NT_BLOCK_ERR)
     NT_FALLBACKS[] = 0
     NT_SECANT_ERR[] = 0.0
     empty!(NT_RES0)
@@ -261,7 +265,16 @@ function nt_corr(sc::NTPSD{T}, ds, dz) where {T}
     return Cones.smat_to_svec!(zeros(T, length(ds)), E, sc.rt2)
 end
 
+include("ntmixed.jl")
+
 # ---- refresh per iteration ----
+
+const NT_BLOCK_ERR = Dict{Symbol,Float64}()
+function nt_secant!(Ws, z, key)
+    err = Float64(norm(Ws - z) / norm(z))
+    NT_SECANT_ERR[] = max(NT_SECANT_ERR[], err)
+    NT_BLOCK_ERR[key] = max(get(NT_BLOCK_ERR, key, 0.0), err)
+end
 
 function nt_update!(solver::Solver{T}) where {T}
     empty!(NT_SCAL)
@@ -273,15 +286,26 @@ function nt_update!(solver::Solver{T}) where {T}
         Cones.use_dual_barrier(cone_k) && continue
         s = point.primal_views[k]
         z = point.dual_views[k]
-        sc = nt_scaling(cone_k, s, z)
+        mixed = NT_VARIANT[] >= 4 && cone_k isa NTMixedCone
+        if mixed
+            nt_count!(:target_blocks)
+            sc = nt_mixed_scaling(cone_k, s, z, solver.mu, NT_VARIANT[])
+        else
+            sc = nt_scaling(cone_k, s, z)
+        end
         if sc === nothing
-            if cone_k isa Union{Cones.Nonnegative, Cones.EpiNormEucl, Cones.EpiPerSquare, Cones.PosSemidefTri}
+            if mixed
+                nt_count!(:dense_fallback)
+                Ws = Cones.hess_prod!(zeros(T, length(s)), s, cone_k)
+                nt_secant!(Ws, z, :mixed_secant)
+            elseif cone_k isa Union{Cones.Nonnegative, Cones.EpiNormEucl, Cones.EpiPerSquare, Cones.PosSemidefTri}
                 NT_FALLBACKS[] += 1
             end
             continue
         end
         Ws = nt_prod!(zeros(T, length(s)), collect(s), sc)
-        NT_SECANT_ERR[] = max(NT_SECANT_ERR[], Float64(norm(Ws - z) / norm(z)))
+        nt_secant!(Ws, z, mixed ? :mixed_secant : :symmetric_secant)
+        mixed && nt_secant!(Ws, z, :accepted_secant)
         NT_SCAL[cone_k] = sc
     end
     return
