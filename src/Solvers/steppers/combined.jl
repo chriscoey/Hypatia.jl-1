@@ -74,34 +74,44 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(dir_cent.vec, dir.vec)
-    solver.time_uprhs += @elapsed update_rhs_centadj(solver, rhs, dir)
-    solver.time_getdir += @elapsed get_directions(stepper, solver)
-    copyto!(dir_centadj.vec, dir.vec)
+    if NT_TOA[]
+        solver.time_uprhs += @elapsed update_rhs_centadj(solver, rhs, dir)
+        solver.time_getdir += @elapsed get_directions(stepper, solver)
+        copyto!(dir_centadj.vec, dir.vec)
+    end
 
     # calculate affine/prediction direction and adjustment
     solver.time_uprhs += @elapsed update_rhs_pred(solver, rhs)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(dir_pred.vec, dir.vec)
-    solver.time_uprhs += @elapsed update_rhs_predadj(solver, rhs, dir)
-    solver.time_getdir += @elapsed get_directions(stepper, solver)
-    copyto!(dir_predadj.vec, dir.vec)
+    if NT_TOA[]
+        solver.time_uprhs += @elapsed update_rhs_predadj(solver, rhs, dir)
+        solver.time_getdir += @elapsed get_directions(stepper, solver)
+        copyto!(dir_predadj.vec, dir.vec)
+    end
 
     # search with combined directions and adjustments
-    stepper.unadj_only = stepper.cent_only = false
+    stepper.unadj_only = !NT_TOA[]
+    stepper.cent_only = false
     solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
 
     if iszero(alpha)
         # recover
-        solver.verbose && println("trying combined without adjustment")
-        stepper.unadj_only = true
-        solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
+        if NT_TOA[]
+            solver.verbose && println("trying combined without adjustment")
+            stepper.unadj_only = true
+            solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
+        end
 
-        if iszero(alpha)
+        if iszero(alpha) && NT_TOA[]
             solver.verbose && println("trying centering with adjustment")
             stepper.cent_only = true
             stepper.unadj_only = false
             solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
+        end
 
+        if iszero(alpha)
+            stepper.cent_only = true
             if iszero(alpha)
                 solver.verbose && println("trying centering without adjustment")
                 stepper.unadj_only = true

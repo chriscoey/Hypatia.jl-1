@@ -36,7 +36,12 @@ function setup_rhs3(
             @. z_temp_k = -rhs_z_k - rhs_s_k
             Cones.inv_hess_prod!(rhs_sub_z_k, z_temp_k, cone_k)
         else
-            Cones.hess_prod!(rhs_sub_z_k, rhs_z_k, cone_k)
+            sc = nt_get(cone_k)
+            if sc === nothing
+                Cones.hess_prod!(rhs_sub_z_k, rhs_z_k, cone_k)
+            else
+                nt_prod!(rhs_sub_z_k, rhs_z_k, sc)
+            end
             axpby!(-1, rhs_s_k, -1, rhs_sub_z_k)
         end
     end
@@ -96,7 +101,10 @@ function block_hess_prod!(
     arr_k::AbstractVecOrMat{T},
     cone_k::Cones.Cone{T},
 ) where {T <: Real}
-    if Cones.use_dual_barrier(cone_k)
+    sc = nt_get(cone_k)
+    if sc !== nothing
+        nt_prod!(prod_k, arr_k, sc)
+    elseif Cones.use_dual_barrier(cone_k)
         Cones.inv_hess_prod!(prod_k, arr_k, cone_k)
     else
         Cones.hess_prod!(prod_k, arr_k, cone_k)
@@ -191,6 +199,7 @@ function update_lhs(
     solver::Solver{T},
 ) where {T <: Real}
     model = solver.model
+    nt_update!(solver)
 
     # update LHS and factorization
     isempty(syssolver.Q2div) || update_lhs_fact(syssolver, solver)
@@ -232,7 +241,10 @@ function update_lhs_fact(
             arr_k = GQ2_k[k]
             q_k = size(arr_k, 1)
             @views prod_k = HGQ2[idx:(idx + q_k - 1), :]
-            if Cones.use_dual_barrier(cone_k)
+            sc = nt_get(cone_k)
+            if sc !== nothing
+                nt_sqrt_prod!(prod_k, arr_k, sc)
+            elseif Cones.use_dual_barrier(cone_k)
                 Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
             else
                 Cones.sqrt_hess_prod!(prod_k, arr_k, cone_k)

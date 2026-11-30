@@ -41,6 +41,9 @@ function get_directions(
     apply_lhs(stepper, solver) # modifies res
     res.vec .-= rhs.vec
     res_norm = norm(res.vec, Inf)
+    res0 = Float64(res_norm / (1 + norm(rhs.vec, Inf)))
+    push!(NT_RES0, res0)
+    NT_ITER[] <= 10 && (NT_RES0_EARLY[] = max(NT_RES0_EARLY[], res0))
 
     # use iterative refinement if residual norm exceeds cutoff
     if res_norm > res_norm_cutoff
@@ -114,12 +117,16 @@ function apply_lhs(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
         # (du bar) mu*H_k*z_k + s_k
         # (pr bar) z_k + mu*H_k*s_k
         s_res_k = res.s_views[k]
-        Cones.hess_prod_slow!(s_res_k, dir.primal_views[k], cone_k)
+        sc = nt_get(cone_k)
+        if sc === nothing
+            Cones.hess_prod_slow!(s_res_k, dir.primal_views[k], cone_k)
+        else
+            nt_prod!(s_res_k, dir.primal_views[k], sc)
+        end
         @. s_res_k += dir.dual_views[k]
     end
 
-    tau = solver.point.tau[]
-    res.kap[] = solver.mu / tau * tau_dir / tau + kap_dir
+    res.kap[] = taukap_coef(solver) * tau_dir + kap_dir
 
     return res
 end
@@ -151,8 +158,7 @@ function solve_system(
     mul!(sol.s, model.G, sol.x, -1, true)
 
     # kap = -mu/taubar^2*tau + kaprhs
-    taubar = solver.point.tau[]
-    sol.kap[] = -solver.mu / taubar / taubar * tau + rhs.kap[]
+    sol.kap[] = -taukap_coef(solver) * tau + rhs.kap[]
 
     return sol
 end
@@ -177,8 +183,7 @@ function solve_subsystem4(
     # lift to get tau
     sol_const = syssolver.sol_const
     tau_num = rhs.tau[] + rhs.kap[] + dot_obj(model, sol_sub)
-    taubar = solver.point.tau[]
-    tau_denom = solver.mu / taubar / taubar - dot_obj(model, sol_const)
+    tau_denom = taukap_coef(solver) - dot_obj(model, sol_const)
     sol_tau = tau_num / tau_denom
 
     dim3 = length(sol_sub.vec)

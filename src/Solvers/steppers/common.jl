@@ -37,6 +37,13 @@ function update_rhs_predadj(
     rteps = sqrt(eps(T))
     irtrtmu = inv(sqrt(sqrt(solver.mu)))
     for (k, cone_k) in enumerate(solver.model.cones)
+        if NT_VARIANT[] >= 3
+            sc = nt_get(cone_k)
+            if sc !== nothing
+                rhs.s_views[k] .= nt_corr(sc, dir.primal_views[k], dir.dual_views[k])
+                continue
+            end
+        end
         Cones.use_dder3(cone_k) || continue
         H_prim_dir_k = cone_k.vec1
         prim_k_scal = cone_k.vec2
@@ -57,7 +64,11 @@ function update_rhs_predadj(
 
     taubar = solver.point.tau[]
     tau_dir_tau = dir.tau[] / taubar
-    rhs.kap[] = tau_dir_tau * solver.mu / taubar * (1 + tau_dir_tau)
+    if NT_VARIANT[] >= 1
+        rhs.kap[] = -dir.tau[] * dir.kap[] / taubar
+    else
+        rhs.kap[] = tau_dir_tau * solver.mu / taubar * (1 + tau_dir_tau)
+    end
 
     return rhs
 end
@@ -93,6 +104,13 @@ function update_rhs_centadj(
     rteps = sqrt(eps(T))
     irtrtmu = inv(sqrt(sqrt(solver.mu)))
     for (k, cone_k) in enumerate(solver.model.cones)
+        if NT_VARIANT[] >= 3
+            sc = nt_get(cone_k)
+            if sc !== nothing
+                rhs.s_views[k] .= nt_corr(sc, dir.primal_views[k], dir.dual_views[k])
+                continue
+            end
+        end
         Cones.use_dder3(cone_k) || continue
         H_prim_dir_k_scal = cone_k.vec1
         prim_k_scal = cone_k.vec2
@@ -113,7 +131,11 @@ function update_rhs_centadj(
 
     taubar = solver.point.tau[]
     tau_dir_tau = dir.tau[] / taubar
-    rhs.kap[] = tau_dir_tau * solver.mu / taubar * tau_dir_tau
+    if NT_VARIANT[] >= 1
+        rhs.kap[] = -dir.tau[] * dir.kap[] / taubar
+    else
+        rhs.kap[] = tau_dir_tau * solver.mu / taubar * tau_dir_tau
+    end
 
     return rhs
 end

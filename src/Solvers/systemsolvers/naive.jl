@@ -145,7 +145,7 @@ function update_lhs(syssolver::NaiveSparseSystemSolver, solver::Solver)
         end
     end
     tau = solver.point.tau[]
-    syssolver.lhs.nzval[syssolver.mtt_idx] = solver.mu / tau / tau
+    syssolver.lhs.nzval[syssolver.mtt_idx] = taukap_coef(solver)
 
     solver.time_upfact += @elapsed update_fact(syssolver.fact_cache, syssolver.lhs)
 
@@ -238,7 +238,7 @@ function update_lhs(syssolver::NaiveDenseSystemSolver, solver::Solver)
         copyto!(lhs_H_k, Cones.hess(cone_k))
     end
     tau = solver.point.tau[]
-    syssolver.lhs[end, syssolver.tau_row] = solver.mu / tau / tau
+    syssolver.lhs[end, syssolver.tau_row] = taukap_coef(solver)
 
     solver.time_upfact +=
         @elapsed syssolver.fact = nonsymm_fact_copy!(syssolver.lhs_fact, syssolver.lhs)
