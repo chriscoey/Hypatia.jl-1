@@ -36,62 +36,82 @@ taukap_coef(solver::Solver) =
     (NT_VARIANT[] >= 1 ? solver.point.kap[] / solver.point.tau[] :
      solver.mu / abs2(solver.point.tau[]))
 
-# ---- second-order cone Jordan algebra (x = (x0, x1)) ----
+# ---- second-order cone Jordan algebra, coordinate-free in the cone's own coordinates ----
+# EpiNormEucl: x = (t, x1), identity e = (1, 0), J = 2ee' - I = diag(1, -I)
+# EpiPerSquare (rot): x = (u, v, w), e = (1, 1, 0)/sqrt(2), J = [0 1; 1 0] + (-I)
+# x o y = (x'y) e + (e'x) y + (e'y) x - 2 (e'x)(e'y) e; det(x) = x'Jx computed without
+# cancellation in each cone's own form
 
-jdet(x::AbstractVector) = (x[1] - norm(@view x[2:end])) * (x[1] + norm(@view x[2:end]))
+jdet(rot::Bool, x) = (rot ? 2 * x[1] * x[2] - sum(abs2, @view x[3:end]) :
+    (x[1] - norm(@view x[2:end])) * (x[1] + norm(@view x[2:end])))
 
-function jsqrt(x::AbstractVector{T}) where {T}
-    d = sqrt(jdet(x))
-    a = sqrt((x[1] + d) / 2)
-    y = similar(x, length(x))
-    y[1] = a
-    @views @. y[2:end] = x[2:end] / (2 * a)
+edot(rot::Bool, x::AbstractVector{T}) where {T} = (rot ? (x[1] + x[2]) / sqrt(T(2)) : x[1])
+
+function adde!(rot::Bool, x::AbstractVector{T}, c) where {T}
+    if rot
+        x[1] += c / sqrt(T(2))
+        x[2] += c / sqrt(T(2))
+    else
+        x[1] += c
+    end
+    return x
+end
+
+# columns of a replaced by J a
+function applyJ!(rot::Bool, a::AbstractMatrix)
+    if rot
+        for j in 1:size(a, 2)
+            tmp = a[1, j]
+            a[1, j] = a[2, j]
+            a[2, j] = tmp
+        end
+        @views a[3:end, :] .*= -1
+    else
+        @views a[2:end, :] .*= -1
+    end
+    return a
+end
+applyJ(rot::Bool, x::AbstractVector) = vec(applyJ!(rot, reshape(copy(x), :, 1)))
+
+function jsqrt(rot::Bool, x::AbstractVector{T}, detx::T) where {T}
+    d = sqrt(detx)
+    a = sqrt((edot(rot, x) + d) / 2)
+    y = adde!(rot, collect(x), d)
+    y ./= 2 * a
     return y
 end
 
-function jinv(x::AbstractVector{T}) where {T}
-    d = jdet(x)
-    y = x / d
-    @views y[2:end] .*= -1
-    return y
-end
+jinv(rot::Bool, x::AbstractVector, detx) = applyJ(rot, x) / detx
 
-function jprod(x::AbstractVector{T}, y::AbstractVector{T}) where {T}
-    p = similar(x, length(x))
-    p[1] = dot(x, y)
-    @views @. p[2:end] = x[1] * y[2:end] + y[1] * x[2:end]
+function jprod(rot::Bool, x::AbstractVector{T}, y::AbstractVector{T}) where {T}
+    ex = edot(rot, x)
+    ey = edot(rot, y)
+    p = ex * y + ey * x
+    adde!(rot, p, dot(x, y) - 2 * ex * ey)
     return p
 end
 
 # solve lam o x = c
-function jdiv(lam::AbstractVector{T}, c::AbstractVector{T}) where {T}
-    x = similar(c, length(c))
-    @views x[1] = (lam[1] * c[1] - dot(lam[2:end], c[2:end])) / jdet(lam)
-    @views @. x[2:end] = (c[2:end] - x[1] * lam[2:end]) / lam[1]
+function jdiv(rot::Bool, lam::AbstractVector{T}, c::AbstractVector{T}, detlam::T) where {T}
+    x0 = dot(applyJ(rot, lam), c) / detlam
+    l0 = edot(rot, lam)
+    c0 = edot(rot, c)
+    x = (c - x0 * lam) / l0
+    adde!(rot, x, x0 - (c0 - x0 * l0) / l0)
     return x
 end
 
-# prod = P(x) arr = 2 x x' arr - det(x) J arr (columns of arr)
-function jP!(prod::AbstractMatrix{T}, arr::AbstractMatrix{T}, x::AbstractVector{T}, detx::T) where {T}
+# P(x) arr = 2 x x' arr - det(x) J arr (columns of arr)
+function jP!(rot::Bool, prod::AbstractMatrix{T}, arr::AbstractMatrix{T}, x::AbstractVector{T}, detx::T) where {T}
+    Ja = applyJ!(rot, Matrix(arr))
     xa = arr' * x
     mul!(prod, x, xa')
     prod .*= 2
-    @views @. prod[1, :] -= detx * arr[1, :]
-    @views @. prod[2:end, :] += detx * arr[2:end, :]
+    prod .-= detx .* Ja
     return prod
 end
-jP(x, detx, a::AbstractVector) = vec(jP!(zeros(eltype(a), length(a), 1), reshape(collect(a), :, 1), x, detx))
-
-const RT2INV = inv(sqrt(2.0))
-
-function rot!(a::AbstractVecOrMat)
-    @views for j in 1:size(a, 2)
-        (p, q) = (a[1, j], a[2, j])
-        a[1, j] = (p + q) * RT2INV
-        a[2, j] = (p - q) * RT2INV
-    end
-    return a
-end
+jP(rot::Bool, x, detx, a::AbstractVector) =
+    vec(jP!(rot, zeros(eltype(a), length(a), 1), reshape(collect(a), :, 1), x, detx))
 
 asmat(a::AbstractVector) = reshape(a, :, 1)
 asmat(a::AbstractMatrix) = a
@@ -106,11 +126,12 @@ end
 
 struct NTSOC{T}
     rot::Bool
-    u::Vector{T} # W = P(u) in SOC coordinates
+    u::Vector{T} # W = P(u)
     detu::T
     r::Vector{T} # R = P(r) = W^(1/2)
     detr::T
     lam::Vector{T} # R s = R^-1 z
+    detlam::T
 end
 
 struct NTPSD{T}
@@ -127,25 +148,26 @@ function nt_scaling(cone::Cones.Nonnegative{T}, s, z) where {T}
 end
 
 function nt_soc(rot::Bool, s0::AbstractVector{T}, z0::AbstractVector{T}) where {T}
+    # determinants are propagated multiplicatively from det(s), det(z)
+    # (det(P(x) y) = det(x)^2 det(y)), avoiding cancellation
     s = collect(s0)
     z = collect(z0)
-    if rot
-        rot!(s)
-        rot!(z)
-    end
-    (jdet(s) > 0 && jdet(z) > 0 && s[1] > 0 && z[1] > 0) || return nothing
-    zr = jsqrt(z)
-    detzr = sqrt(jdet(z))
-    a = jP(zr, detzr, s)
-    jdet(a) > 0 || return nothing
-    b = jinv(jsqrt(a))
-    u = jP(zr, detzr, b)
-    detu = jdet(u)
-    (detu > 0 && u[1] > 0) || return nothing
-    r = jsqrt(u)
+    ds = jdet(rot, s)
+    dz = jdet(rot, z)
+    (ds > 0 && dz > 0 && edot(rot, s) > 0 && edot(rot, z) > 0) || return nothing
+    detzr = sqrt(dz)
+    zr = jsqrt(rot, z, dz)
+    a = jP(rot, zr, detzr, s)
+    deta = dz * ds
+    rtdeta = sqrt(deta)
+    b = jinv(rot, jsqrt(rot, a, deta), rtdeta)
+    u = jP(rot, zr, detzr, b)
+    detu = dz / rtdeta
+    edot(rot, u) > 0 || return nothing
     detr = sqrt(detu)
-    lam = jP(r, detr, s)
-    return NTSOC{T}(rot, u, detu, r, detr, lam)
+    r = jsqrt(rot, u, detu)
+    lam = jP(rot, r, detr, s)
+    return NTSOC{T}(rot, u, detu, r, detr, lam, detu * ds)
 end
 
 nt_scaling(cone::Cones.EpiNormEucl, s, z) = nt_soc(false, s, z)
@@ -181,16 +203,12 @@ function nt_sqrt_prod!(prod, arr, sc::NTNonneg)
 end
 
 function nt_soc_apply!(prod, arr, sc::NTSOC, x, detx)
-    a = Matrix(asmat(arr))
-    sc.rot && rot!(a)
-    p = similar(a)
-    jP!(p, a, x, detx)
-    sc.rot && rot!(p)
+    p = jP!(sc.rot, zeros(eltype(x), size(asmat(arr))), Matrix(asmat(arr)), x, detx)
     copyto!(prod, p)
     return prod
 end
 nt_prod!(prod, arr, sc::NTSOC) = nt_soc_apply!(prod, arr, sc, sc.u, sc.detu)
-# R = P(r) Rot (rotation applied after for symmetric form Rot P(r) Rot; R'R is the same)
+# R = P(r), P(r)^2 = P(r^2) = P(u) = W
 nt_sqrt_prod!(prod, arr, sc::NTSOC) = nt_soc_apply!(prod, arr, sc, sc.r, sc.detr)
 
 function nt_psd_apply!(prod, arr, sc::NTPSD{T}, op) where {T}
@@ -216,19 +234,12 @@ function nt_corr(sc::NTNonneg, ds, dz)
 end
 
 function nt_corr(sc::NTSOC{T}, ds0, dz0) where {T}
-    ds = collect(ds0)
-    dz = collect(dz0)
-    if sc.rot
-        rot!(ds)
-        rot!(dz)
-    end
-    a = jP(sc.r, sc.detr, ds)
-    rinv = jinv(sc.r) # P(r)^-1 = P(r^-1), det(r^-1) = 1/det(r)
-    b = jP(rinv, inv(sc.detr), dz)
-    c = jdiv(sc.lam, jprod(a, b))
-    out = -jP(sc.r, sc.detr, c)
-    sc.rot && rot!(out)
-    return out
+    rot = sc.rot
+    a = jP(rot, sc.r, sc.detr, collect(ds0))
+    rinv = jinv(rot, sc.r, sc.detr) # P(r)^-1 = P(r^-1), det(r^-1) = 1/det(r)
+    b = jP(rot, rinv, inv(sc.detr), collect(dz0))
+    c = jdiv(rot, sc.lam, jprod(rot, a, b), sc.detlam)
+    return -jP(rot, sc.r, sc.detr, c)
 end
 
 function nt_corr(sc::NTPSD{T}, ds, dz) where {T}
