@@ -246,16 +246,19 @@ function posdef_fact_copy!(
     mat2::Symmetric{T, Matrix{T}},
     mat::Symmetric{T, Matrix{T}},
     try_shift::Bool = true,
+    on_retry = nothing,
 ) where {T <: Real}
     copyto!(mat2, mat)
     fact = posdef_fact!(mat2)
 
     if !issuccess(fact)
+        isnothing(on_retry) || on_retry()
         # try using symmetric factorization instead
         copyto!(mat2, mat)
         fact = symm_fact!(mat2)
 
         if try_shift && !issuccess(fact)
+            isnothing(on_retry) || on_retry()
             copyto!(mat2, mat)
             increase_diag!(mat2.data)
             fact = symm_fact!(mat2)
