@@ -44,7 +44,7 @@ end
 
 taukap_coef(solver::Solver) =
     (NT_VARIANT[] >= 1 ? solver.point.kap[] / solver.point.tau[] :
-     solver.mu / abs2(solver.point.tau[]))
+     solver.mu / solver.point.tau[] / solver.point.tau[])
 
 # ---- second-order cone Jordan algebra, coordinate-free in the cone's own coordinates ----
 # EpiNormEucl: x = (t, x1), identity e = (1, 0), J = 2ee' - I = diag(1, -I)

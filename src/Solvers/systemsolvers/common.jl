@@ -127,7 +127,13 @@ function apply_lhs(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
         @. s_res_k += dir.dual_views[k]
     end
 
-    res.kap[] = taukap_coef(solver) * tau_dir + kap_dir
+    if iszero(NT_VARIANT[])
+        # Match the master's floating-point order in the refinement residual.
+        tau = solver.point.tau[]
+        res.kap[] = solver.mu / tau * tau_dir / tau + kap_dir
+    else
+        res.kap[] = taukap_coef(solver) * tau_dir + kap_dir
+    end
 
     return res
 end
