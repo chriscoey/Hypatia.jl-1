@@ -14,10 +14,18 @@ NT_VARIANT[]:
   use the polarized corrector at p=s/sqrt(mu) (4,7), exact w (5), or w2 (6).
   6 and 7 impose the secant by a BFGS update. Failed setups use master's block.
 8 uses V5 plus the inverse mixed-Jacobian normalization that recovers V3.
+9 replays V6 using one cone state. Variants 10..16 stop on a block failure.
+10 uses capped V6 and a structured Gram repair. 11/12 use transported N1
+with dense/CG division, 13/14 use u5 with dense/CG division. 15/16 also
+transport centering for N1/u5 with dense division. All retain native NT on
+self-scaled blocks. NT_GEO_GRAM toggles the geometric-mean Gram ablation.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
 const NT_VARIANT = Ref(0)
+const NT_CENTER_GRAD = IdDict{Any,Any}()
+const NT_QR_SQRT = IdDict{Any,Bool}()
+const NT_OBSERVE = Ref{Any}(nothing)
 const NT_TOA = Ref(true)
 const NT_SCAL = IdDict{Any, Any}()
 const NT_FALLBACKS = Ref(0)
@@ -267,6 +275,7 @@ function nt_corr(sc::NTPSD{T}, ds, dz) where {T}
 end
 
 include("ntmixed.jl")
+include("ntround3.jl")
 
 # ---- refresh per iteration ----
 
@@ -279,6 +288,9 @@ end
 
 function nt_update!(solver::Solver{T}) where {T}
     empty!(NT_SCAL)
+    empty!(NT_CENTER_GRAD)
+    empty!(NT_QR_SQRT)
+    isnothing(NT_OBSERVE[]) || NT_OBSERVE[](solver)
     NT_ITER[] += 1
     NT_VARIANT[] >= 2 || return
     @assert solver.syssolver isa QRCholDenseSystemSolver
@@ -291,7 +303,27 @@ function nt_update!(solver::Solver{T}) where {T}
         if mixed
             nt_count!(:target_blocks)
             scaling = NT_REFERENCE_BITS[] > 0 && NT_VARIANT[] != 4 ? nt_reference_scaling : nt_mixed_scaling
-            sc = scaling(cone_k, s, z, solver.mu, NT_VARIANT[])
+            if NT_VARIANT[] >= 10
+                NT_CENTER_GRAD[cone_k] = copy(Cones.grad(cone_k))
+                NT_QR_SQRT[cone_k] = true
+                sc = nt_fixed_scaling(cone_k,s,z,solver.mu,NT_VARIANT[])
+            elseif NT_VARIANT[] == 9
+                # Preserve V6's sqrt/product choice at the accepted point.
+                NT_CENTER_GRAD[cone_k] = copy(Cones.grad(cone_k))
+                original = copy(cone_k.point)
+                sys = solver.syssolver
+                if !isempty(sys.Q2div)
+                    NT_QR_SQRT[cone_k] = Cones.use_sqrt_hess_oracles(length(sys.Q2div), cone_k)
+                end
+                sc = scaling(cone_k, s, z, solver.mu, 9)
+                # Only the historical V6 substitution needs the original point.
+                if isnothing(sc)
+                    nt_load_w!(cone_k, original) || error("accepted point lost")
+                    delete!(NT_QR_SQRT, cone_k)
+                end
+            else
+                sc = scaling(cone_k, s, z, solver.mu, NT_VARIANT[])
+            end
         else
             sc = nt_scaling(cone_k, s, z)
         end

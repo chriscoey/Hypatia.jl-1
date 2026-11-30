@@ -609,7 +609,14 @@ function step_and_check(solver::Solver{T}) where {T <: Real}
         max(solver.x_norm_res, solver.y_norm_res, solver.z_norm_res, solver.tau_feas)
     solver.worst_dir_res = 0
 
-    step(stepper, solver) || return true
+    try
+        step(stepper, solver) || return true
+    catch err
+        err isa NTBlockFailure || rethrow()
+        nt_count!(err.reason)
+        solver.status = NumericalFailure
+        return true
+    end
     calc_mu(solver)
 
     if min(solver.point.tau[], solver.point.kap[], solver.mu) <= 0

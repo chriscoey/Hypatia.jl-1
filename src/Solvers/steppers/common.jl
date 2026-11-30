@@ -84,7 +84,7 @@ function update_rhs_cent(solver::Solver{T}, rhs::Point{T}) where {T <: Real}
     rtmu = sqrt(solver.mu)
     for (k, cone_k) in enumerate(solver.model.cones)
         duals_k = solver.point.dual_views[k]
-        grad_k = Cones.grad(cone_k)
+        grad_k = haskey(NT_CENTER_GRAD, cone_k) ? NT_CENTER_GRAD[cone_k] : Cones.grad(cone_k)
         @. rhs.s_views[k] = -duals_k - rtmu * grad_k
     end
 

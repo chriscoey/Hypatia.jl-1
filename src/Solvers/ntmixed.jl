@@ -1,5 +1,5 @@
-# Dense primal-oracle experiments for the QRChol spike. The master cone stays
-# loaded at p = s/sqrt(mu) for the centering RHS and the usual proximity test.
+# Dense primal-oracle experiments for the QRChol spike. Variants 4–8 leave the live
+# cone at p. The V9 equivalence replay borrows it after caching the gradient.
 const NTMixedCone = Union{Cones.HypoPerLog, Cones.GeneralizedPower, Cones.HypoGeoMean,
     Cones.EpiRelEntropy, Cones.EpiTrRelEntropyTri{Float64,Float64}}
 
@@ -114,11 +114,11 @@ function nt_mixed_scaling(cone, s, z, mu, variant)
     # Hypatia already loaded the live barrier at p. Reuse every master product in V4.
     variant == 4 && return NTPrimalMixed(cone, rtmu)
     p, q = s / rtmu, z / rtmu
-    oracle = deepcopy(cone)
+    oracle = variant == 9 ? cone : deepcopy(cone)
     nt_load_w!(oracle, p) || return nothing
     if variant in (5, 8)
         nt_newton_w!(oracle, p, q) || return nothing
-    elseif variant == 6
+    elseif variant in (6, 9)
         # Homogeneity gives d_N/sqrt(mu) and d_C/sqrt(mu) directly at p.
         dn = p - Cones.inv_hess_prod!(similar(p), q, oracle)
         nt_count!(:setup_d3)
@@ -126,7 +126,7 @@ function nt_mixed_scaling(cone, s, z, mu, variant)
         nt_load_w!(oracle, p + dn / 2 + 3 * dc / 8) || return nothing
     end
     W = nt_hessian(oracle)
-    if variant == 6 || variant == 7
+    if variant in (6, 7, 9)
         # At p, H(p)p = -g(p) can be evaluated without cancellation (V7).
         v = variant == 7 ? -Cones.grad(oracle) : W * p
         denom = variant == 7 ? Cones.get_nu(oracle) : dot(p, v)
