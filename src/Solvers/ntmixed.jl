@@ -13,10 +13,11 @@ function nt_corr(sc::NTPrimalMixed, ds, dz)
     return nt_mixed_q(sc.oracle, ds, b, :corr_d3) / (-sc.rtmu)
 end
 
-struct NTMixed{T,C,F}
+struct NTMixed{T,C,F,J}
     oracle::C
     W::Symmetric{T,Matrix{T}}
     fact::F
+    jac::J
     rtmu::T
 end
 nt_prod!(prod, arr, sc::NTMixed) = mul!(prod, sc.W, arr)
@@ -36,7 +37,8 @@ end
 
 function nt_corr(sc::NTMixed, ds, dz)
     b = sc.fact \ dz
-    return nt_mixed_q(sc.oracle, ds, b, :corr_d3) / (-sc.rtmu)
+    raw = nt_mixed_q(sc.oracle, ds, b, :corr_d3) / (-sc.rtmu)
+    return isnothing(sc.jac) ? raw : sc.W * (sc.jac \ raw)
 end
 
 function nt_load_w!(oracle, w)
@@ -51,6 +53,19 @@ end
 function nt_hessian(oracle)
     nt_count!(:hess)
     return Symmetric(Matrix(Cones.hess(oracle)))
+end
+
+# Factor Q_w[p,.] = H(w) + Q_w[p-w,.]. The same matrix supplies the
+# missing inverse Jordan multiplication on symmetric cones.
+function nt_jacobian(oracle, H, displacement)
+    B = Matrix(H)
+    e = zero(displacement)
+    for j in eachindex(e)
+        e[j] = 1
+        B[:, j] .+= nt_mixed_q(oracle, displacement, e, :setup_d3)
+        e[j] = 0
+    end
+    return lu(Symmetric((B + B') / 2); check = false)
 end
 
 # Solve H(w)p = q, where p=s/sqrt(mu), q=z/sqrt(mu). Use H(w)w=-g(w)
@@ -69,16 +84,7 @@ function nt_newton_w!(oracle, p, q)
             return true
         end
         i == 20 && break
-        H = nt_hessian(oracle)
-        B = Matrix(H)
-        e = zero(p)
-        for j in eachindex(e)
-            e[j] = 1
-            B[:, j] .+= nt_mixed_q(oracle, d, e, :setup_d3)
-            e[j] = 0
-        end
-        # B = -0.5 * Jacobian. LU also permits indefinite Jacobians.
-        fact = lu(Symmetric((B + B') / 2); check = false)
+        fact = nt_jacobian(oracle, nt_hessian(oracle), d)
         issuccess(fact) || break
         step = fact \ (residual / 2)
         nt_count!(:newton_steps)
@@ -109,7 +115,7 @@ function nt_mixed_scaling(cone, s, z, mu, variant)
     p, q = s / rtmu, z / rtmu
     oracle = deepcopy(cone)
     nt_load_w!(oracle, p) || return nothing
-    if variant == 5
+    if variant in (5, 8)
         nt_newton_w!(oracle, p, q) || return nothing
     elseif variant == 6
         # Homogeneity gives d_N/sqrt(mu) and d_C/sqrt(mu) directly at p.
@@ -129,5 +135,7 @@ function nt_mixed_scaling(cone, s, z, mu, variant)
     all(isfinite, W) || return nothing
     fact = cholesky(W; check = false)
     issuccess(fact) || return nothing
-    return NTMixed(oracle, W, fact, rtmu)
+    jac = variant == 8 ? nt_jacobian(oracle, W, p - oracle.point) : nothing
+    !isnothing(jac) && !issuccess(jac) && return nothing
+    return NTMixed(oracle, W, fact, jac, rtmu)
 end

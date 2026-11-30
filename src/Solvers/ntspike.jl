@@ -13,6 +13,7 @@ NT_VARIANT[]:
 4..7 keep V3 on supported symmetric blocks. On primal NTMixedCone blocks,
   use the polarized corrector at p=s/sqrt(mu) (4,7), exact w (5), or w2 (6).
   6 and 7 impose the secant by a BFGS update. Failed setups use master's block.
+8 uses V5 plus the inverse mixed-Jacobian normalization that recovers V3.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
