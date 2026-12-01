@@ -162,11 +162,19 @@ function update_hess(cone::LinMatrixIneq)
     return cone.hess
 end
 
+function hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::LinMatrixIneq)
+    return projected_metric_prod!(out, arr, c)
+end
+
 function hess_prod_slow!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::LinMatrixIneq)
     cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
     @assert cone.hess_updated
     cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
 
+    return factored_metric_prod!(prod, arr, cone)
+end
+
+function factored_metric_prod!(prod, arr, cone::LinMatrixIneq)
     @assert cone.grad_updated
     if cone.is_sparse
         sumAinvAs = cone.sparsesumAinvAs
