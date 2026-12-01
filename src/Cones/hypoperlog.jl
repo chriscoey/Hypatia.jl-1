@@ -66,8 +66,21 @@ function update_feas(cone::HypoPerLog{T}) where {T <: Real}
 
     if v > eps(T) && all(>(eps(T)), w)
         u = cone.point[1]
-        cone.ϕ = sum(log(wi / v) for wi in w)
-        cone.ζ = v * cone.ϕ - u
+        # Form each ratio in a bounded exponent range. Retain the division
+        # residual and the log tail until after subtracting the epigraph value.
+        mv, ev = frexp(v)
+        phi = low = zero(T)
+        for wi in w
+            mw, ew = frexp(wi)
+            ratio = mw / mv
+            h, l = log_parts(ratio)
+            h, l = add_log_scale(h, l + fma(-ratio, mv, mw) / mw, ew - ev)
+            phi, rem = sum_parts(phi, h)
+            low += rem + l
+        end
+        phi, low = sum_parts(phi, low)
+        cone.ϕ = phi
+        cone.ζ = fma(v, phi, -u) + v * low
         cone.is_feas = (cone.ζ > eps(T))
     else
         cone.is_feas = false
@@ -188,31 +201,42 @@ function update_hess(cone::HypoPerLog)
     return cone.hess
 end
 
-function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPerLog)
-    v = cone.point[2]
-    @views w = cone.point[3:end]
-    d = length(w)
-    ζ = cone.ζ
-    σ = cone.ϕ - d
-    vζi1 = (v + ζ) / ζ
-    rwi = cone.tempw
-
-    @inbounds for j in 1:size(arr, 2)
-        p = arr[1, j]
-        q = arr[2, j]
-        @. @views rwi = arr[3:end, j] / w
-
-        qζi = q / ζ
-        c1 = sum(rwi) / ζ
-        # ∇ϕ[r] = v * c1
-        c2 = (v * c1 - p / ζ + σ * qζi) / ζ
-        c3 = c2 * v - qζi
-
-        prod[1, j] = -c2
-        prod[2, j] = c2 * σ - c1 + (qζi * d + q / v) / v
-        @. prod[3:end, j] = (c3 + vζi1 * rwi) / w
+# In relative coordinates eᵢ = dwᵢ/wᵢ − dv/v, homogeneity gives
+# Dζ = (dv/v)ζ + u(dv/v) − du + vΣeᵢ. Center before summing and
+# restore the radial contribution before the final division by ζ.
+function perlog_normal!(e, dir, x, z)
+    u, v = x[1], x[2]
+    a = dir[2] / v
+    al = fma(-a, v, dir[2]) / v
+    s = sl = zero(a)
+    for i in eachindex(e)
+        w = x[i + 2]
+        res = fma(-a, w, dir[i + 2])
+        r = res / w
+        rl = fma(-r, w, res) / w - al
+        e[i] = r + rl
+        s, rem = sum_parts(s, r)
+        sl += rl + rem
     end
+    h, rem = sum_parts(fma(a, u, -dir[1]), v * s)
+    l = rem + fma(v, s, -(v * s)) + al * u + v * sl
+    return (fma(a, z, h) + (l + al * z)) / z
+end
 
+function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPerLog)
+    x, z, e = cone.point, cone.ζ, cone.tempw
+    v = x[2]
+    sigma = cone.ϕ - length(e)
+    @views for j in axes(arr, 2)
+        dir = arr[:, j]
+        a = dir[2] / v
+        k = perlog_normal!(e, dir, x, z)
+        prod[1, j] = -k / z
+        prod[2, j] = fma(sigma, k, -sum(e)) / z + a / v
+        for i in eachindex(e)
+            prod[i + 2, j] = fma(v / z, k + e[i], a + e[i]) / x[i + 2]
+        end
+    end
     return prod
 end
 
@@ -258,30 +282,31 @@ end
 
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPerLog)
     @assert cone.grad_updated
-    v = cone.point[2]
-    @views w = cone.point[3:end]
-    d = length(w)
-    ζ = cone.ζ
-    ϕ = cone.ϕ
-    ζv = ζ + v
-    ζζvi = ζ / ζv
-    c1 = ζv / v + d
-    rw = cone.tempw
-
-    @inbounds for j in 1:size(arr, 2)
-        p = arr[1, j]
-        q = arr[2, j]
-        @. @views rw = arr[3:end, j] * w
-
-        trrw = sum(rw)
-        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + trrw) / c1
-        c3 = (c2 + ζ * v * p) / ζv
-
-        prod[1, j] = ζ * ((v * (d * p * v + trrw) - d * c2) / ζv + ζ * p) + ϕ * c2
-        prod[2, j] = c2
-        @. prod[3:end, j] = (c3 + ζζvi * rw) * w
+    x, z, b = cone.point, cone.ζ, cone.tempw
+    u, v = x[1], x[2]
+    g = v / (v + z)
+    t = z / (v + z)
+    @views for j in axes(arr, 2)
+        dir = arr[:, j]
+        p = dir[1]
+        vp = v * p
+        vpl = fma(v, p, -vp)
+        for i in eachindex(b)
+            b[i] = fma(x[i + 2], dir[i + 2], vp) + vpl
+        end
+        # Eliminate the diagonal block first. Its scalar Schur complement
+        # is 1+d*g; use the homogeneous pairing x'dir in its numerator.
+        h, l = lorentz_dot(x, dir, false, false)
+        q = (fma(z, p - sum(b) / (v + z), h) + l) / (1 + length(b) * g)
+        correction = zero(q)
+        for i in eachindex(b)
+            delta = b[i] - q
+            correction += delta
+            prod[i + 2, j] = fma(t, delta, q) * x[i + 2]
+        end
+        prod[2, j] = v * q
+        prod[1, j] = fma(u, q, z * fma(z, p, q)) + (v * t) * correction
     end
-
     return prod
 end
 
@@ -290,7 +315,6 @@ function dder3(cone::HypoPerLog{T}, dir::AbstractVector{T}) where {T <: Real}
     v = cone.point[2]
     @views w = cone.point[3:end]
     dder3 = cone.dder3
-    p = dir[1]
     q = dir[2]
     ζ = cone.ζ
     d = length(w)
@@ -300,11 +324,10 @@ function dder3(cone::HypoPerLog{T}, dir::AbstractVector{T}) where {T <: Real}
     rwi = cone.tempw
 
     # the second derivative of ζ is -v * ∑ rwi²
-    @. @views rwi = dir[3:end] / w - viq
+    χ = perlog_normal!(rwi, dir, cone.point, ζ)
     tr1 = sum(rwi)
     tr2 = sum(abs2, rwi)
 
-    χ = (-p + cone.ϕ * q + tr1 * v) / ζ
     c1 = viq + χ
     c2 = (abs2(χ) + v * tr2 / (2 * ζ)) / ζ
     c3 = v * c1 / ζ + 2 * viq

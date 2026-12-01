@@ -988,6 +988,33 @@ function test_oracles(C::Type{<:Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     for dW in [6, 10]
         test_oracles(C(1 + 2 * Cones.svec_length(R, dW)), init_tol = 1e-1, init_only = true)
     end
+    if T == R == Float64
+        # Nearly radial H⁻¹ξ at relative distance 1e-12 from the epigraph boundary.
+        x = [0.1778263460406311, 0.25175078866204126, -0.004797529230734315,
+             0.38593156291546005, 0.015008150734471029, -0.006198186476502043,
+             0.5684150167112212]
+        d = [0.021970865869751575, 0.031104379077415593, -0.0005927460031176553,
+             0.04768275004929955, 0.0018542909548208177, -0.0007658004474111627,
+             0.07022900889809275]
+        function at(y)
+            S = eltype(y)
+            cone = Cones.EpiTrRelEntropyTri{S, S}(length(y))
+            Cones.setup_data!(cone)
+            Cones.load_point(cone, y)
+            @test Cones.is_feas(cone)
+            Cones.grad(cone)
+            return cone
+        end
+        setprecision(BigFloat, 256) do
+            xb, db = big.(x), big.(d)
+            h = big"1e-16"
+            fd = (Cones.hess(at(xb - h * db)) * db - Cones.hess(at(xb + h * db)) * db) / (4h)
+            L = cholesky(Cones.hess(at(xb))).L
+            err = Cones.dder3(at(x), d) - fd
+            @test norm(L \ err) < 1e-8 * norm(L \ fd)
+            @test norm(err) < 1e-6 * norm(fd)
+        end
+    end
 end
 
 function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}

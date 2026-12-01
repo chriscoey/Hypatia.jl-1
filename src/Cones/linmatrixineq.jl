@@ -42,13 +42,12 @@ mutable struct LinMatrixIneq{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     inv_hess::Symmetric{T, Matrix{T}}
     hess_fact_mat::Symmetric{T, Matrix{T}}
     hess_fact::Factorization{T}
-    use_hess_prod_slow::Bool
-    use_hess_prod_slow_updated::Bool
 
     densesumA::Matrix{R}
     sparsesumA::SparseMatrixCSC{R, Int}
     densefact::Cholesky{R, Matrix{R}}
     sparsefact::SparseCholFactor{R}
+    column_work::Vector{R}
     densesumAinvAs::Vector{Matrix{R}}
     sparsesumAinvAs::Vector{SparseMatrixCSC{R, Int}}
 
@@ -70,6 +69,7 @@ mutable struct LinMatrixIneq{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
         cone.use_dual_barrier = use_dual
         cone.dim = dim
         cone.side = side
+        cone.column_work = zeros(R, side)
         cone.is_complex = (R <: Complex)
         cone.is_sparse = issparse(first(As))
         if cone.is_sparse
@@ -87,9 +87,7 @@ function reset_data(cone::LinMatrixIneq)
             cone.grad_updated =
                 cone.hess_updated =
                     cone.inv_hess_updated =
-                        cone.hess_fact_updated =
-                            cone.use_hess_prod_slow =
-                                cone.use_hess_prod_slow_updated = false
+                        cone.hess_fact_updated = false
     )
 end
 
@@ -162,31 +160,64 @@ function update_hess(cone::LinMatrixIneq)
     return cone.hess
 end
 
-function hess_prod_slow!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::LinMatrixIneq)
-    cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
-    @assert cone.hess_updated
-    cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
-
+# For Bᵢ = L⁻¹ Aᵢ L⁻ᴴ, contract B(d) = Σ dᵢBᵢ before taking the
+# Frobenius products. Stream its upper triangle one column at a time.
+function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::LinMatrixIneq)
     @assert cone.grad_updated
-    if cone.is_sparse
-        sumAinvAs = cone.sparsesumAinvAs
-        @inbounds for j in 1:size(arr, 2)
-            j_mat = Hermitian(sum(arr[i, j] * sumAinvAs[i] for i in 1:(cone.dim)))
-            for i in 1:(cone.dim)
-                prod[i, j] = real(dot(j_mat, Hermitian(sumAinvAs[i])))
+    Base.mightalias(prod, arr) && (arr = copy(arr))
+    fill!(prod, 0)
+    mats = cone.is_sparse ? cone.sparsesumAinvAs : cone.densesumAinvAs
+    @views for j in axes(arr, 2)
+        lmi_gram_prod!(prod[:, j], arr[:, j], mats, cone.column_work)
+    end
+    return prod
+end
+
+function lmi_gram_prod!(out, dir, mats::Vector{Matrix{R}}, work) where {R}
+    @inbounds for col in eachindex(work)
+        for row in 1:col
+            z = zero(R)
+            for i in eachindex(mats)
+                z = muladd(dir[i], mats[i][row, col], z)
             end
+            work[row] = row == col ? z : 2z
         end
-    else
-        sumAinvAs = cone.densesumAinvAs
-        @inbounds for j in 1:size(arr, 2)
-            j_mat = Hermitian(sum(arr[i, j] * sumAinvAs[i] for i in 1:(cone.dim)))
-            for i in 1:(cone.dim)
-                prod[i, j] = real(dot(j_mat, Hermitian(sumAinvAs[i])))
+        for i in eachindex(mats)
+            s = zero(eltype(out))
+            for row in 1:col
+                s += real(conj(mats[i][row, col]) * work[row])
             end
+            out[i] += s
         end
     end
+    return out
+end
 
-    return prod
+function lmi_gram_prod!(out, dir, mats::Vector{SparseMatrixCSC{R, Int}}, work) where {R}
+    @inbounds for col in eachindex(work)
+        for (i, A) in enumerate(mats)
+            for k in nzrange(A, col)
+                row = rowvals(A)[k]
+                row > col && break
+                work[row] = muladd(dir[i], nonzeros(A)[k], work[row])
+            end
+        end
+        for (i, A) in enumerate(mats)
+            s = zero(eltype(out))
+            for k in nzrange(A, col)
+                row = rowvals(A)[k]
+                row > col && break
+                v = real(conj(nonzeros(A)[k]) * work[row])
+                s += row == col ? v : 2v
+            end
+            out[i] += s
+        end
+        for A in mats, k in nzrange(A, col)
+            row = rowvals(A)[k]
+            row <= col && (work[row] = 0)
+        end
+    end
+    return out
 end
 
 function dder3(cone::LinMatrixIneq, dir::AbstractVector)
