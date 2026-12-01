@@ -401,6 +401,24 @@ function local_norm_errors(
     )
 end
 
+# dual-norm relative error of dder3 for a Hessian-scaled direction, against the third
+# derivative of the barrier in BigFloat
+function dder3_error(cone::Cones.Cone{T}, barrier::Function, point::Vector{T}) where {T}
+    Cones.setup_data!(cone)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    bpoint = big.(point)
+    H = ForwardDiff.hessian(barrier, bpoint)
+    dir = T.(H \ big.(randn(T, length(point))))
+    bdir = big.(dir)
+    hess_dir_dir(s) = dot(bdir, ForwardDiff.hessian(barrier, s), bdir)
+    ref = -ForwardDiff.gradient(hess_dir_dir, bpoint) / 2
+    err = big.(Cones.dder3(cone, dir)) - ref
+    return Float64(sqrt(dot(err, H \ err) / dot(ref, H \ ref)))
+end
+
 # real Ps for WSOS cones, use unit box domain
 function rand_interp(num_vars::Int, halfdeg::Int, T::Type{<:Real})
     Random.seed!(1)
@@ -725,6 +743,7 @@ function test_barrier(C::Type{Cones.GeneralizedPower{T}}) where {T}
     point = vcat(u0, T.(fill(sqrt(z * (1 - big(1e-12)) / dw), dw)))
     cone = C(α, dw)
     @test maximum(inv_hess_errors(cone, s -> barrier(s, β), point)) < 1e-6
+    @test dder3_error(cone, s -> barrier(s, β), point) < 1e-6
     @test Cones.check_numerics(cone)
     return
 end
@@ -756,6 +775,7 @@ function test_barrier(C::Type{Cones.HypoPowerMean{T}}) where {T}
     u0 = T(exp(sum(β .* log.(big.(w0)))) * (1 - big(1e-12)))
     cone = C(α)
     @test maximum(inv_hess_errors(cone, s -> barrier(s, β), vcat(u0, w0))) < 1e-6
+    @test dder3_error(cone, s -> barrier(s, β), vcat(u0, w0)) < 1e-6
     @test Cones.check_numerics(cone)
     return
 end
@@ -771,13 +791,18 @@ function test_oracles(C::Type{<:Cones.HypoGeoMean})
     end
 end
 
-function test_barrier(C::Type{<:Cones.HypoGeoMean})
+function test_barrier(C::Type{Cones.HypoGeoMean{T}}) where {T}
     function barrier(s)
         (u, w) = (s[1], s[2:end])
         sumlogw = sum(log, w)
         return -log(exp(sumlogw / length(w)) - u) - sumlogw
     end
-    return test_barrier(C(3), barrier)
+    test_barrier(C(3), barrier)
+    # near the boundary
+    w0 = T[1, 2, 3, 4]
+    u0 = T(exp(sum(log, big.(w0)) / 4) * (1 - big(1e-12)))
+    @test dder3_error(C(5), barrier, vcat(u0, w0)) < 1e-6
+    return
 end
 
 show_time_alloc(C::Type{<:Cones.HypoGeoMean}) = show_time_alloc(C(9))

@@ -240,19 +240,23 @@ function dder3(cone::HypoGeoMean{T}, dir::AbstractVector{T}) where {T <: Real}
     di = cone.di
     ϕ = cone.ϕ
     η = cone.η
-    θ = 1 + η
     rwi = cone.tempw
+    @views dev = dder3[2:end]
 
     @. rwi = r / w
+    # deviations of rwi from its mean, recentered as in weighted_center! since η scales them
+    c0 = di * sum(rwi)
+    @. dev = rwi - c0
+    c0e = di * sum(dev)
+    @. dev -= c0e
+    c0 += c0e
+    υ = di * sum(abs2, dev) / 2
+    χ = (ϕ * c0 - p) / ζ
+    c1 = abs2(χ)
+    c2 = c1 + cone.point[1] / ζ * υ
 
-    tr1 = sum(rwi)
-    χ = -p / ζ + η * tr1
-    ητ = η * (χ - di * tr1)
-    ηυh = η * (sum(abs2, rwi) - di * abs2(tr1)) / 2
-    c1 = χ * ητ + (η - di) * ηυh
-
-    dder3[1] = (abs2(χ) + ηυh) / -ζ
-    @. dder3[2:end] = (c1 + rwi * (ητ + θ * rwi)) / w
+    dder3[1] = (c1 + ϕ / ζ * υ) / -ζ
+    @. dev = (η * (c2 + dev * (rwi + χ)) + abs2(rwi)) / w
 
     return dder3
 end

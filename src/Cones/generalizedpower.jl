@@ -319,31 +319,29 @@ function dder3(cone::GeneralizedPower, dir::AbstractVector)
     @views u_dir = dir[u_idxs]
     @views w_dir = dir[cone.w_idxs]
     α = cone.α
-    z = cone.z
     zw = cone.zw
-    w2 = cone.w2
-    zwzwi = cone.zwzwi
-    zzwi = 2 * z / zw
-    zwi = 2 / zw
     udu = cone.tempu1
     @. udu = u_dir / u
 
-    wwd = 2 * dot(w, w_dir)
-    c15 = wwd / zw
-    audu = dot(α, udu)
-    sumaudu2 = sum(α_i * abs2(udu_i) for (α_i, udu_i) in zip(α, udu))
-    c1 = 2 * zwzwi * abs2(audu) + sumaudu2
-    c10 = sum(abs2, w_dir) + wwd * c15
+    # write dir as a * point plus a remainder, whose u part ρ has zero α-mean,
+    # so that terms which cancel near the boundary when dir is near the point are not formed
+    ρ = cone.tempu2
+    a = weighted_center!(ρ, udu, α)
+    v = sum(α_i * abs2(ρ_i) for (α_i, ρ_i) in zip(α, ρ))
+    σ = w_dder3
+    @. σ = w_dir - a * w
+    t = dot(w, σ) / zw
+    h = a - t
+    k = h - t
+    c1 = abs2(k) + (cone.w2 * v + sum(abs2, σ)) / zw
+    c2 = 2 * cone.z / zw
+    @. u_dder3 = (c2 * α * (c1 + ρ * (ρ + 2 * h)) + (1 - α) * abs2(udu)) / u
 
-    c13 = zzwi * (w2 * c1 - 2 * wwd * zwzwi * audu + c10) / zw
-    c14 = zzwi * (2 * audu * w2 - wwd) / zw
-    @. u_dder3 = (c13 * α + ((c14 + zwzwi * udu) * α + udu) * udu) / u
+    c3 = 2 / zw
+    c4 = c1 + v
+    @. w_dder3 = c3 * (2 * h * σ - c4 * w)
 
-    c6 = zwi * (z * (4 * audu * c15 - c1) - c10) / zw
-    c7 = zwi * (2 * z * audu - wwd) / zw
-    @. w_dder3 = c7 * w_dir + c6 * w
-
-    return cone.dder3
+    return dder3
 end
 
 function pretty_name(cone::GeneralizedPower)
