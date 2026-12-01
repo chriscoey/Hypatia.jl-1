@@ -454,3 +454,59 @@ function weighted_center!(
     @. dev -= dev_mean
     return mean + dev_mean
 end
+
+# Error-free addition. The low part is used only in the cancelling contraction.
+@inline function sum_parts(a, b)
+    s = a + b
+    t = s - a
+    return s, (a - (s - t)) + (b - t)
+end
+
+# The log is multiplied by a spectral weight before subtraction from the
+# epigraph coordinate. Keep its rounding residual through that subtraction.
+log_parts(x::T) where {T} = (log(x), zero(T))
+function log_parts(x::T) where {T <: Union{Float32, Float64}}
+    m, k = frexp(x)
+    if m < T(0.75)
+        m *= 2
+        k -= 1
+    end
+    # Four square roots reduce |(m-1)/(m+1)| below 0.013. Each
+    # log(m) - 2log(r) is log1p((m-r²)/r²); its argument is O(eps).
+    # FMA recovers that first-order correction even if r rounds to one.
+    correction = zero(T)
+    for shift in 0:3
+        r = sqrt(m)
+        correction += ldexp(fma(-r, r, m) / m, shift)
+        m = r
+    end
+    den, dl = sum_parts(m, one(T))
+    y = (m - 1) / den
+    yl = (fma(-y, den, m - 1) - y * dl) / den
+    y2 = y * y
+    y2l = fma(y, y, -y2) + 2y * yl
+    # log(m) = 2 atanh(y). The omitted tail is below eps(T)^2.
+    s = sl = zero(T)
+    power, pl = y, yl
+    for i in 1:cld(precision(T), 6)
+        odd = T(2i - 1)
+        term = power / odd
+        s, rem = sum_parts(s, term)
+        sl += rem + (fma(-term, odd, power) + pl) / odd
+        next = power * y2
+        pl = fma(power, y2, -next) + pl * y2 + power * y2l
+        power = next
+    end
+    return add_log_scale(32s, 32sl + correction, k)
+end
+
+function add_log_scale(h::T, l, k) where {T}
+    # ln(2) minus its nearest floating-point number in the active format.
+    low = T === Float64 ? T(2.3190468138462996e-17) :
+          T === Float32 ? T(-1.904654323148236e-9) : zero(T)
+    log2hi = log(T(2))
+    e = T(k)
+    p = e * log2hi
+    h, rem = sum_parts(h, p)
+    return sum_parts(h, l + rem + fma(e, log2hi, -p) + e * low)
+end
