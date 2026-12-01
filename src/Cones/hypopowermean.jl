@@ -32,8 +32,7 @@ mutable struct HypoPowerMean{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     ϕ::T
     ζ::T
@@ -119,6 +118,13 @@ function update_grad(cone::HypoPowerMean)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+update_hess_fact(cone::HypoPowerMean) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::HypoPowerMean)
+    @views w = cone.point[2:end]
+    return mean_gram_upper!(U, w, cone.α, cone.ϕ, cone.ζ)
 end
 
 function update_hess(cone::HypoPowerMean)
