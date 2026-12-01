@@ -373,6 +373,7 @@ function solve(solver::Solver{T}) where {T <: Real}
             step_and_check(solver) && break
         end
 
+        NT_DIAG[] && (NT_RAW_STATUS[] = string(solver.status))
         if solver.status in check_near_statuses
             check_converged(solver, true)
         end
@@ -592,6 +593,7 @@ function step_and_check(solver::Solver{T}) where {T <: Real}
                 if solver.verbose
                     println("slow progress in consecutive " * "iterations; terminating")
                 end
+                NT_DIAG[] && (NT_STOP[] = "three_slow/improvement=$improv")
                 solver.status = SlowProgress
                 return true
             else
@@ -613,6 +615,7 @@ function step_and_check(solver::Solver{T}) where {T <: Real}
         step(stepper, solver) || return true
     catch err
         err isa NTBlockFailure || rethrow()
+        NT_DIAG[] && isempty(NT_STOP[]) && (NT_STOP[] = "$(err.reason)/$(NT_STAGE[])")
         nt_count!(err.reason)
         solver.status = NumericalFailure
         return true

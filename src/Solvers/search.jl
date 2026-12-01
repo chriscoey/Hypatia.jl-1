@@ -100,6 +100,8 @@ end
 # fallback starts at first alpha in schedule
 start_sched(stepper::Stepper, searcher::StepSearcher) = 1
 
+nt_reject(why) = (NT_DIAG[] && (NT_LAST_REJECT[] = string(why)); false)
+
 function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {T <: Real}
     searcher = stepper.searcher
     cand = stepper.temp
@@ -110,25 +112,25 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     proxsqr_bound = abs2(searcher.prox_bound)
 
     taukap = cand.tau[] * cand.kap[]
-    (min(cand.tau[], cand.kap[], taukap) < eps(T)) && return false
+    (min(cand.tau[], cand.kap[], taukap) < eps(T)) && return nt_reject(:taukap_floor)
 
     for k in eachindex(cones)
         szk[k] = dot(cand.primal_views[k], cand.dual_views[k])
-        (szk[k] < eps(T)) && return false
+        (szk[k] < eps(T)) && return nt_reject(:block_gap_floor)
     end
     mu = (sum(szk) + taukap) / searcher.nup1
-    (mu < eps(T)) && return false
+    (mu < eps(T)) && return nt_reject(:mu_floor)
 
     taukap_rel = taukap / mu
-    (taukap_rel < min_prox) && return false
+    (taukap_rel < min_prox) && return nt_reject(:taukap_relative)
     taukap_proxsqr = abs2(taukap_rel - 1)
-    (taukap_proxsqr > proxsqr_bound) && return false
+    (taukap_proxsqr > proxsqr_bound) && return nt_reject(:taukap_proximity)
 
     for k in eachindex(cones)
         nu_k = Cones.get_nu(cones[k])
         sz_rel_k = szk[k] / (mu * nu_k)
         if (sz_rel_k < min_prox) || (nu_k * abs2(sz_rel_k - 1) > proxsqr_bound)
-            return false
+            return nt_reject(:block_gap_proximity)
         end
     end
 
@@ -148,25 +150,27 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
         Cones.load_dual_point(cone_k, cand.dual_views[k])
         Cones.reset_data(cone_k)
 
-        in_prox_k = false
-        if Cones.is_feas(cone_k) &&
-           Cones.is_dual_feas(cone_k) &&
-           !(
-               searcher.screen_cones[k] &&
-               aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k, irtmu)) >=
-               proxsqr_bound
-           ) &&
-           Cones.check_numerics(cone_k)
+        why = if !Cones.is_feas(cone_k)
+            :primal_feas
+        elseif !Cones.is_dual_feas(cone_k)
+            :dual_feas
+        elseif searcher.screen_cones[k] &&
+               aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k, irtmu)) >= proxsqr_bound
+            :lower_bound
+        elseif !Cones.check_numerics(cone_k)
+            :oracle_numerics
+        else
             proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
             agg_proxsqr = aggfun(agg_proxsqr, proxsqr_k)
-            in_prox_k = (agg_proxsqr < proxsqr_bound)
-            # if the exact check factorized the Hessian, try the cheaper lower bound first
-            # at later trials
             searcher.screen_cones[k] =
                 hasproperty(cone_k, :hess_fact_updated) && cone_k.hess_fact_updated
+            agg_proxsqr < proxsqr_bound ? :accepted : :exact_proximity
         end
         searcher.cone_times[k] = time() - start_time
-        in_prox_k || return false
+        if why != :accepted
+            NT_DIAG[] && (NT_LAST_REJECT[] = "$(nameof(typeof(cone_k)))/$why")
+            return false
+        end
     end
 
     searcher.prox = sqrt(agg_proxsqr)

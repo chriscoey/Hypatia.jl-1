@@ -118,6 +118,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
                 solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
 
                 if iszero(alpha)
+                    NT_DIAG[] && (NT_STOP[] = "search_exhausted/" * NT_LAST_REJECT[])
                     @warn("cannot step in centering direction")
                     solver.status = NumericalFailure
                     stepper.prev_alpha = alpha

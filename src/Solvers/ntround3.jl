@@ -39,7 +39,17 @@ nt_gram(c) = nt_dense_gram(c)
 function nt_dense_gram(c)
     H = nt_hessian(c)
     f = cholesky(H; check = false)
-    issuccess(f) || nt_breakdown(:base_cholesky)
+    if !issuccess(f)
+        if NT_DIAG[]
+            vals = eigvals(H)
+            NT_STOP[] = "$(nameof(typeof(c)))/$(NT_STAGE[])/potrf[$(f.info)]/eig=$(first(vals)),$(last(vals))"
+            if c isa Cones.EpiTrRelEntropyTri
+                append!(NT_MATRIX_POINT,c.point)
+                NT_STOP[] *= "/slack=$(c.z)/Vmin=$(minimum(c.V_fact.values))/Wmin=$(minimum(c.W_fact.values))"
+            end
+        end
+        nt_breakdown(:base_cholesky)
+    end
     return f.U
 end
 
@@ -100,6 +110,9 @@ struct NTFixedBlock{C,R,T}
     displacement::Vector{T} # R*(p-trial) for the homogeneous Jacobian product
     p::Vector{T}
     divided::Bool
+    q::Vector{T}            # normalized dual, for scalar gap repair
+    global_rtmu::T
+    variant::Int
     jac::Union{Nothing,Cholesky{T,Matrix{T}}}
 end
 nt_J(sc, x) = x + sc.jleft * dot(sc.jright, x)
@@ -138,9 +151,20 @@ function nt_white_A(c, R, disp, alpha, v)
     return (v + nt_white_b(c, R, disp, v, :division_d3)) / alpha
 end
 
+nt_poly_degree(v) = v in (17,18,27,29) ? 2 : v in (19,20) ? 4 : 0
+
 const NT_CG_RTOL = 1e-8
 function nt_divide(sc, b)
     !isnothing(sc.jac) && return sc.jac \ b
+    degree = nt_poly_degree(sc.variant)
+    if degree > 0
+        term, accum = b, copy(b)
+        for _ in 1:degree
+            term = -nt_white_b(sc.cone, sc.root, sc.displacement, term, :division_d3)
+            accum .+= term
+        end
+        return sc.alpha * accum
+    end
     nt_count!(:cg_calls)
     x, r = zero(b), copy(b)
     nr0 = norm(r)
@@ -177,18 +201,40 @@ function nt_corr(sc::NTFixedBlock, ds, dz)
     R = sc.root
     if !sc.divided
         b = gram_solve(R, nt_Jinv(sc, nt_Jtinv(sc, gram_tsolve(R, dz))))
-        return -nt_mixed_q(sc.cone, ds, b, :corr_d3) / sc.rtmu
+        return -nt_mixed_q(sc.cone, ds, b, :corr_d3) / (sc.alpha * sc.global_rtmu)
     end
-    a = nt_J(sc, gram_mul(R, ds)) / sc.alpha
-    b = nt_Jtinv(sc, gram_tsolve(R, dz)) * sc.alpha
+    if sc.variant in (29,30,31)
+        # Untransported input arguments shared by the hybrid and its controls.
+        a = gram_mul(R,ds) / sc.alpha
+        b = nt_Jinv(sc,nt_Jtinv(sc,gram_tsolve(R,dz))) * sc.alpha
+    else
+        a = nt_J(sc, gram_mul(R, ds)) / sc.alpha
+        b = nt_Jtinv(sc, gram_tsolve(R, dz)) * sc.alpha
+    end
     mixed = nt_white_b(sc.cone, R, a, b, :corr_d3)
-    cov = gram_tmul(R, nt_Jt(sc, nt_divide(sc, mixed))) / sc.alpha
+    if sc.variant in (30,31)
+        return -gram_tmul(R,mixed) / (sc.alpha * sc.global_rtmu)
+    end
+    # V28 changes only the numerator transport relative to the scalar ablation.
+    if sc.variant == 28
+        return -gram_tmul(R, nt_Jt(sc,mixed)) / (sc.alpha * sc.global_rtmu)
+    end
+    quotient = nt_divide(sc,mixed)
+    cov = gram_tmul(R, sc.variant == 29 ? quotient : nt_Jt(sc,quotient)) / sc.alpha
+    if nt_poly_degree(sc.variant) > 0
+        nt_repair!(cov, sc, dot(ds,dz))
+    end
     all(isfinite, cov) || nt_breakdown(:nonfinite_correction)
     # Record the identity with cancellation-safe normalization of the dot products.
     gaperr = abs(dot(sc.p, cov) - dot(ds,dz)) /
         max(one(eltype(ds)), norm(sc.p)*norm(cov), norm(ds)*norm(dz))
     NT_BLOCK_ERR[:gap_identity] = max(get(NT_BLOCK_ERR,:gap_identity,0.0), gaperr)
     return -cov / sc.rtmu
+end
+
+function nt_repair!(cov, sc, target)
+    cov .+= ((target - dot(sc.p,cov)) / dot(sc.p,sc.q)) .* sc.q
+    return cov
 end
 
 function nt_cap!(step, R, cap, counter)
@@ -203,43 +249,68 @@ function nt_cap!(step, R, cap, counter)
 end
 
 function nt_fixed_scaling(c, s, z, mu, variant)
-    divided = variant != 10
+    raw = variant in (10,22,23,24,25,26)
+    local_gap = !(variant in (10,22,23,24,29,31))
+    radial = !(variant in (10,22))
+    seed_cap = local_gap && variant != 26
+    gram(c) = nt_r4_use_structured(variant) ? nt_r4_gram(c) : nt_gram(c)
+    NT_STAGE[] = :accepted
     nu = Cones.get_nu(c)
-    m = divided ? dot(s,z) / nu : mu
+    m = local_gap ? dot(s,z) / nu : mu
     m > 0 || nt_breakdown(:pair_gap)
     rtmu = sqrt(m)
     p, q = s / rtmu, z / rtmu
     nt_load_w!(c,p) || nt_breakdown(:original_point)
-    R0 = nt_gram(c)
+    R0 = gram(c)
     g = copy(Cones.grad(c))
     r = q + g
     h = -gram_inv(R0,r)
-    seed_scale = divided ? nt_cap!(h, R0, 1/3, :seed_cap) : one(m)
+    seed_scale = seed_cap ? nt_cap!(h, R0, 1/3, :seed_cap) : one(m)
     nt_count!(:setup_d3)
     cterm = gram_inv(R0, Cones.dder3(c,h))
     k = h / 2 + (3/8) * cterm
-    if variant in (13,14,16)
-        trial = p + k
-        nt_load_w!(c,trial) || nt_breakdown(:intermediate_point)
-        Ru = nt_gram(c)
-        # The capped target is -g(p) + seed_scale*(q+g(p)).
+    if variant in (18,19,21)
+        # No p factor crosses the swap. Use homogeneity for H(u)*p - q_target.
+        d0 = norm(gram_mul(R0,k))
+        d0 < 2/5 || nt_breakdown(:displacement_norm)
+        R0 = nothing
+        u = p + k
+        NT_STAGE[] = :intermediate
+        nt_load_w!(c,u) || nt_breakdown(:intermediate_point)
+        Ru = gram(c)
         residual = (g - Cones.grad(c)) - seed_scale * r +
-            gram_tmul(Ru, gram_mul(Ru, p - trial))
-        e = gram_inv(R0, residual)
-        k += (5/4)*e - (3/4)*gram_inv(R0, gram_tmul(Ru, gram_mul(Ru,e)))
+            gram_tmul(Ru,gram_mul(Ru,p-u))
+        j = gram_inv(Ru,residual) / 2
+        extra = j + gram_solve(Ru,nt_white_b(c,Ru,gram_mul(Ru,k),gram_mul(Ru,j),:setup_d3))
+        nt_cap!(extra,Ru,(2/5-d0)*(1-d0),:final_cap)
+        trial = u + extra
+    else
+        if variant in (13,14,16)
+            trial = p + k
+            nt_load_w!(c,trial) || nt_breakdown(:intermediate_point)
+            Ru = nt_gram(c)
+            # The capped target is -g(p) + seed_scale*(q+g(p)).
+            residual = (g - Cones.grad(c)) - seed_scale * r +
+                gram_tmul(Ru, gram_mul(Ru, p - trial))
+            e = gram_inv(R0, residual)
+            k += (5/4)*e - (3/4)*gram_inv(R0, gram_tmul(Ru, gram_mul(Ru,e)))
+        end
+        nt_cap!(k, R0, 2/5, :final_cap)
+        trial = p + k
     end
-    nt_cap!(k, R0, 2/5, :final_cap)
-    trial = p + k
+    NT_STAGE[] = :final
     nt_load_w!(c,trial) || nt_breakdown(:final_point)
-    R = nt_gram(c)
+    R = gram(c)
     disp = gram_mul(R, p - trial)
     Rp = gram_at(R,trial) + disp
     b = dot(Rp,Rp)
     ell = dot(p,q)
     min(b,ell) > 0 && isfinite(b) || nt_breakdown(:energy)
-    alpha = divided ? sqrt(b/ell) : one(m)
+    alpha = radial ? sqrt(b/ell) : one(m)
     t, v = Rp / alpha, gram_tsolve(R,q) * alpha
-    if divided
+    if variant in (22,23)
+        left, right = zero(p), zero(p)
+    elseif radial
         # Energy normalization is implemented exactly by homogeneity at trial.
         left, right = t, (v - t) / ell
     else
@@ -249,7 +320,7 @@ function nt_fixed_scaling(c, s, z, mu, variant)
     jden = 1 + dot(left,right)
     jden > 0 && isfinite(jden) || nt_breakdown(:transport)
     jac = nothing
-    if variant in (11,13,15,16)
+    if variant in (11,13,15,16,21)
         n = length(p)
         D = Matrix{eltype(p)}(undef,n,n)
         unit = zero(p)
@@ -261,10 +332,11 @@ function nt_fixed_scaling(c, s, z, mu, variant)
         jac = cholesky(Symmetric((D+D')/2);check=false)
         issuccess(jac) || nt_breakdown(:division_cholesky)
     end
-    block = NTFixedBlock(c,R,alpha,rtmu,left,right,jden,disp,p,divided,jac)
-    if variant in (15,16)
+    block = NTFixedBlock(c,R,alpha,rtmu,left,right,jden,disp,p,!raw,q,sqrt(mu),variant,jac)
+    if variant in (15,16,27)
         # Effective gradient for -z + mu*C0 in update_rhs_cent.
         center = gram_tmul(R, nt_Jt(block, nt_divide(block, gram_at(R,trial))))
+        variant == 27 && nt_repair!(center, block, alpha*nu)
         NT_CENTER_GRAD[c] = -(sqrt(mu) / rtmu / alpha) * center
     end
     return block

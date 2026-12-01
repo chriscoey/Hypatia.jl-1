@@ -19,9 +19,25 @@ NT_VARIANT[]:
 with dense/CG division, 13/14 use u5 with dense/CG division. 15/16 also
 transport centering for N1/u5 with dense division. All retain native NT on
 self-scaled blocks. NT_GEO_GRAM toggles the geometric-mean Gram ablation.
+17/20 use repaired polynomial division of degrees 2/4 at N1; 18/19 use
+degrees 2/4 at the forward-only fifth-order trial. 21 is its dense control.
+22..26 and 28 ablate the polish, radial scale, seed, and numerator transport.
+27 transports polynomial centering. 29 applies repaired division to radial
+V6's raw tensor. 30/31 control for the polarization coordinates of 25/24.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
+const NT_DIAG = Ref(false)
+const NT_STOP = Ref("")
+const NT_MATRIX_POINT = Float64[]
+const NT_RAW_STATUS = Ref("")
+const NT_STAGE = Ref(:none)
+const NT_LAST_REJECT = Ref("")
+const NT_NATIVE_MATRIX = Ref(true)
+const NT_STRUCT_POWER = Ref(true)
+nt_r4_candidate(v) = v in (17,18,19,20,21,27,29)
+nt_r4_use_structured(v) = NT_STRUCT_POWER[] && nt_r4_candidate(v)
+nt_r4_gram(c) = nt_gram(c)
 const NT_VARIANT = Ref(0)
 const NT_CENTER_GRAD = IdDict{Any,Any}()
 const NT_QR_SQRT = IdDict{Any,Bool}()
@@ -39,6 +55,10 @@ const NT_COUNTS = Dict{Symbol, Int}()
 nt_count!(key, n = 1) = (NT_COUNTS[key] = get(NT_COUNTS, key, 0) + n)
 
 function nt_reset_stats()
+    NT_STOP[] = ""
+    empty!(NT_MATRIX_POINT)
+    NT_RAW_STATUS[] = ""
+    NT_LAST_REJECT[] = ""
     empty!(NT_COUNTS)
     empty!(NT_BLOCK_ERR)
     NT_FALLBACKS[] = 0
@@ -276,6 +296,7 @@ end
 
 include("ntmixed.jl")
 include("ntround3.jl")
+include("ntpowergram.jl")
 
 # ---- refresh per iteration ----
 
@@ -300,6 +321,9 @@ function nt_update!(solver::Solver{T}) where {T}
         s = point.primal_views[k]
         z = point.dual_views[k]
         mixed = NT_VARIANT[] >= 4 && cone_k isa NTMixedCone
+        if mixed && nt_r4_candidate(NT_VARIANT[]) && NT_NATIVE_MATRIX[] && cone_k isa Cones.EpiTrRelEntropyTri
+            continue
+        end
         if mixed
             nt_count!(:target_blocks)
             scaling = NT_REFERENCE_BITS[] > 0 && NT_VARIANT[] != 4 ? nt_reference_scaling : nt_mixed_scaling
