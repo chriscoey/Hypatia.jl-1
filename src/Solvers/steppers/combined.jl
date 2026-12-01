@@ -94,6 +94,13 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
         NT_VARIANT[] == LIFT_VARIANT && lift_capture!(solver, dir, :predadj)
     end
 
+    # The reconstructed frames belong only to this set of direction solves.
+    if reconstructing()
+        for c in model.cones
+            c isa LiftCone && delete!(NT_SCAL,c)
+        end
+    end
+
     # search with combined directions and adjustments
     stepper.unadj_only = !NT_TOA[]
     stepper.cent_only = false

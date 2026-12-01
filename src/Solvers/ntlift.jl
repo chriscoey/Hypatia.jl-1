@@ -1,10 +1,11 @@
 # Carried Gram matrices for the dense QR/Cholesky and combined-step spike.
-const LiftCone = Union{Cones.LinMatrixIneq, Cones.WSOSInterpNonnegative{T,T} where T}
+const LiftCone = Union{Cones.LinMatrixIneq, Cones.WSOSInterpPosSemidefTri, Cones.WSOSInterpNonnegative{T,T} where T}
 const LIFT_VARIANT = 20
 const LIFT_GENERIC = 21 # V6 on the same cones, including the opposite orientation
 const LIFT_STATE = IdDict{Any,Any}()
 const LIFT_REPAIR = Ref(:relative) # :none, :fixed (initial geometry), or :relative
 const LIFT_RIGHT_INV = IdDict{Any,Any}()
+const LIFT_AUDIT = Ref(true)
 const LIFT_SEARCH = NamedTuple[]
 const LIFT_TRACE = NamedTuple[]
 lift_mats(c::Cones.LinMatrixIneq) = c.is_sparse ? c.sparseAs : c.denseAs
@@ -211,6 +212,7 @@ function lift_accept!(model, stepper, a)
     mu = (sum(stepper.searcher.szk) + cand.tau[]*cand.kap[]) / stepper.searcher.nup1
     for ((k,c,sc),Z,r0) in zip(blocks,candidates,raw)
         LIFT_STATE[c] = Z
+        LIFT_AUDIT[] || continue
         q = cand.dual_views[k]
         err = norm(lift_adj(c,Z) - q) / norm(q)
         S = lift_map(c,cand.primal_views[k])

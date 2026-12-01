@@ -98,6 +98,11 @@ function search_alpha(
                 end
                 push!(LIFT_SEARCH,(iter=NT_ITER[],outer=outer_alpha,accepted=alpha,vetoes=vetoes))
             end
+            if reconstructing() || RECON_OBSERVE[]
+                cand = stepper.temp
+                mu = (sum(searcher.szk)+cand.tau[]*cand.kap[])/searcher.nup1
+                recon_snapshot!(model,cand,mu,NT_ITER[])
+            end
             searcher.prev_sched = sched
             return alpha
         end

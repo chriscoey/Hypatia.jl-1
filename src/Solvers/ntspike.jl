@@ -16,6 +16,7 @@ NT_VARIANT[]:
 8 uses V5 plus the inverse mixed-Jacobian normalization that recovers V3.
 20 lifted NT for LMI and real WSOS with a carried Gram state (combined QRChol).
 21 ports V6 to the same target and orientations (combined QRChol).
+22,23 reconstruct the whitened Gram certificate and use NT or HKM, respectively.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
@@ -270,6 +271,7 @@ end
 
 include("ntmixed.jl")
 include("ntlift.jl")
+include("ntreconstruct.jl")
 
 # ---- refresh per iteration ----
 
@@ -288,14 +290,16 @@ function nt_update!(solver::Solver{T}) where {T}
     @assert solver.syssolver isa QRCholDenseSystemSolver
     point = solver.point
     for (k, cone_k) in enumerate(solver.model.cones)
-        lift_experiment = NT_VARIANT[] in (LIFT_VARIANT, LIFT_GENERIC)
+        lift_experiment = NT_VARIANT[] in (LIFT_VARIANT, LIFT_GENERIC, RECON_NT, RECON_HKM)
         target = cone_k isa LiftCone && lift_experiment
         Cones.use_dual_barrier(cone_k) && !target && continue
         s = point.primal_views[k]
         z = point.dual_views[k]
         mixed = (!lift_experiment && NT_VARIANT[] >= 4 && cone_k isa NTMixedCone) ||
             (target && NT_VARIANT[] == LIFT_GENERIC)
-        if target && NT_VARIANT[] == LIFT_VARIANT
+        if target && reconstructing()
+            sc = recon_scaling(cone_k,solver.mu,NT_VARIANT[]==RECON_HKM)
+        elseif target && NT_VARIANT[] == LIFT_VARIANT
             sc = lift_scale(cone_k,s,z,solver.mu)
             balanced = [herm(b.D' * Diagonal(b.lam) * b.D) for b in sc.blocks]
             nt_secant!(lift_adj(cone_k,balanced), z, :balanced_secant)
@@ -318,7 +322,9 @@ function nt_update!(solver::Solver{T}) where {T}
             continue
         end
         Ws = nt_prod!(zeros(T, length(s)), collect(s), sc)
-        nt_secant!(Ws, z, sc isa LiftScale ? :lift_secant : mixed ? :mixed_secant : :symmetric_secant)
+        key = sc isa ReconScale ? :recon_secant : sc isa LiftScale ? :lift_secant :
+            mixed ? :mixed_secant : :symmetric_secant
+        nt_secant!(Ws, z, key)
         mixed && nt_secant!(Ws, z, :accepted_secant)
         NT_SCAL[cone_k] = sc
     end

@@ -388,6 +388,10 @@ function solve(solver::Solver{T}) where {T <: Real}
         )
     end
 
+    if reconstructing()
+        empty!(RECON_CERT)
+        empty!(NT_SCAL)
+    end
     free_memory(solver.syssolver)
     flush(stdout)
     return
@@ -520,6 +524,11 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
     model = solver.model
     Cones.load_point.(model.cones, point.primal_views)
     Cones.load_dual_point.(model.cones, point.dual_views)
+    if reconstructing() || RECON_OBSERVE[]
+        @assert solver.stepper isa CombinedStepper && solver.syssolver isa QRCholDenseSystemSolver
+        recon_reset!()
+        recon_snapshot!(model,point,solver.mu,0)
+    end
     return
 end
 
@@ -579,6 +588,10 @@ function step_and_check(solver::Solver{T}) where {T <: Real}
         print_iteration(stepper, solver)
     end
 
+    if reconstructing() && !isempty(RECON_FAILURE[])
+        solver.status = NumericalFailure
+        return true
+    end
     check_converged(solver) && return true
 
     if solver.num_iters == solver.iter_limit
@@ -616,7 +629,13 @@ function step_and_check(solver::Solver{T}) where {T <: Real}
         max(solver.x_norm_res, solver.y_norm_res, solver.z_norm_res, solver.tau_feas)
     solver.worst_dir_res = 0
 
-    step(stepper, solver) || return true
+    try
+        step(stepper, solver) || return true
+    catch err
+        err isa ReconMetricFailure || rethrow()
+        solver.status = NumericalFailure
+        return true
+    end
     calc_mu(solver)
 
     if min(solver.point.tau[], solver.point.kap[], solver.mu) <= 0
