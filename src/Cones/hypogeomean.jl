@@ -30,8 +30,7 @@ mutable struct HypoGeoMean{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     di::T
     ϕ::T
@@ -104,6 +103,38 @@ function update_grad(cone::HypoGeoMean)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+# In relative w coordinates the curvature after the slack row is
+# diag(1 + bα) - bαα', b = ϕ/ζ. The final downdate remainder is
+# Σ αᵢ/(1+bαᵢ). Accumulate earlier remainders backwards by addition.
+function mean_gram_upper!(U, w, α, ϕ, ζ)
+    b = ϕ / ζ
+    U[1, 1] = inv(ζ)
+    remaining = zero(b)
+    @inbounds for i in eachindex(w)
+        U[1, i + 1] = -(b * α[i]) / w[i]
+        remaining += α[i] / (1 + b * α[i])
+    end
+    @inbounds for i in reverse(eachindex(w))
+        d = sqrt(1 + b * α[i])
+        a = α[i] / d
+        before = remaining + (b * a) * a
+        U[i + 1, i + 1] = d * sqrt(remaining / before) / w[i]
+        coeff = (a / sqrt(before)) / sqrt(remaining)
+        for j in (i + 1):length(w)
+            U[i + 1, j + 1] = coeff * U[1, j + 1]
+        end
+        remaining = before
+    end
+    return U
+end
+
+update_hess_fact(cone::HypoGeoMean) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::HypoGeoMean)
+    @views w = cone.point[2:end]
+    return mean_gram_upper!(U, w, fill!(cone.tempw, cone.di), cone.ϕ, cone.ζ)
 end
 
 function update_hess(cone::HypoGeoMean)
@@ -240,19 +271,23 @@ function dder3(cone::HypoGeoMean{T}, dir::AbstractVector{T}) where {T <: Real}
     di = cone.di
     ϕ = cone.ϕ
     η = cone.η
-    θ = 1 + η
     rwi = cone.tempw
+    @views dev = dder3[2:end]
 
     @. rwi = r / w
+    # deviations of rwi from its mean, recentered as in weighted_center! since η scales them
+    c0 = di * sum(rwi)
+    @. dev = rwi - c0
+    c0e = di * sum(dev)
+    @. dev -= c0e
+    c0 += c0e
+    υ = di * sum(abs2, dev) / 2
+    χ = (ϕ * c0 - p) / ζ
+    c1 = abs2(χ)
+    c2 = c1 + cone.point[1] / ζ * υ
 
-    tr1 = sum(rwi)
-    χ = -p / ζ + η * tr1
-    ητ = η * (χ - di * tr1)
-    ηυh = η * (sum(abs2, rwi) - di * abs2(tr1)) / 2
-    c1 = χ * ητ + (η - di) * ηυh
-
-    dder3[1] = (abs2(χ) + ηυh) / -ζ
-    @. dder3[2:end] = (c1 + rwi * (ητ + θ * rwi)) / w
+    dder3[1] = (c1 + ϕ / ζ * υ) / -ζ
+    @. dev = (η * (c2 + dev * (rwi + χ)) + abs2(rwi)) / w
 
     return dder3
 end

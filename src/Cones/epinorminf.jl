@@ -42,7 +42,6 @@ mutable struct EpiNormInf{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     zti::Vector{T}
 
     s1::Vector{T}
-    s2::Vector{T}
     w1::Vector{R}
     w2::Vector{R}
 
@@ -79,9 +78,8 @@ function setup_extra_data!(cone::EpiNormInf{T, R}) where {T <: Real, R <: RealOr
     cone.zeta = zeros(T, d)
     cone.wumzi = zeros(R, d)
     cone.s1 = zeros(T, d)
-    cone.s2 = zeros(T, d)
-    cone.w1 = zeros(R, d)
     if cone.is_complex
+        cone.w1 = zeros(R, d)
         cone.w2 = zeros(R, d)
     else
         cone.zti = zeros(T, d)
@@ -362,28 +360,23 @@ function inv_hess_prod!(
     return prod
 end
 
+# the barrier is a sum over i of second-order cone barriers -log(u^2 - abs2(w_i)),
+# plus (d - 1) * log(u); use their dder3 in their Jordan frames
 function dder3(cone::EpiNormInf{T, T}, dir::AbstractVector{T}) where {T}
     @assert cone.grad_updated
     u = cone.point[1]
-    mu = cone.mu
-    zeta = cone.zeta
-    rui = cone.w1
-    s1 = cone.s1
-    s2 = cone.s2
+    w = cone.w
     dder3 = cone.dder3
 
     p = dir[1]
-    @views r = dir[2:end]
-
-    pui = p / u
-    @. rui = r / u
-    @. s1 = (p - mu * r) / zeta
-    @. s2 = 0.5 * (p * pui - rui * r) / zeta - abs2(s1)
-
-    @inbounds c1 = sum((s1[i] * pui + s2[i]) / zeta[i] for i in 1:(cone.d))
-    dder3[1] = -c1 - cone.cu * abs2(pui)
-
-    @. dder3[2:end] = (s1 * rui + s2 * mu) / zeta
+    c1 = -cone.cu * abs2(p / u)
+    @inbounds for i in 1:(cone.d)
+        # eigenvalues u ± w_i along (1, ±1)
+        (c_i, cw_i, _) = soc_frame_dder3(p, dir[1 + i], zero(T), u + w[i], u - w[i])
+        c1 += c_i
+        dder3[1 + i] = cw_i
+    end
+    dder3[1] = c1
 
     return dder3
 end
@@ -391,26 +384,26 @@ end
 function dder3(cone::EpiNormInf{T, Complex{T}}, dir::AbstractVector{T}) where {T}
     @assert cone.grad_updated
     u = cone.point[1]
-    mu = cone.mu
-    zeta = cone.zeta
-    rui = cone.w1
+    w = cone.w
     r = w2 = cone.w2
-    s1 = cone.s1
-    s2 = cone.s2
     dder3 = cone.dder3
 
     p = dir[1]
     @views vec_copyto!(r, dir[2:end])
 
-    pui = p / u
-    @. rui = r / u
-    @. s1 = (p - remul(mu, r)) / zeta
-    @. s2 = 0.5 * (p * pui - remul(rui, r)) / zeta - abs2(s1)
-
-    @inbounds c1 = sum((s1[i] * pui + s2[i]) / zeta[i] for i in 1:(cone.d))
-    dder3[1] = -c1 - cone.cu * abs2(pui)
-
-    @. w2 = (s1 * rui + s2 * mu) / zeta
+    c1 = -cone.cu * abs2(p / u)
+    @inbounds for i in 1:(cone.d)
+        # eigenvalues u ± abs(w_i) along (1, ±sign_i); any unit sign_i is exact at w_i = 0
+        abs_i = abs(w[i])
+        sign_i = (iszero(abs_i) ? one(Complex{T}) : w[i] / abs_i)
+        # r_i's components along sign_i and im * sign_i
+        z = conj(sign_i) * r[i]
+        (c_i, cw_i, cperp_i) =
+            soc_frame_dder3(p, real(z), abs2(imag(z)), u + abs_i, u - abs_i)
+        c1 += c_i
+        w2[i] = sign_i * (cw_i + cperp_i * imag(z) * im)
+    end
+    dder3[1] = c1
     @views vec_copyto!(dder3[2:end], w2)
 
     return dder3

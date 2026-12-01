@@ -335,25 +335,28 @@ function dder3(cone::HypoPerLogdetTri, dir::AbstractVector)
     copytri!(rwi, 'U', true)
     rdiv!(rwi, FU)
     ldiv!(FU', rwi)
+    # the second derivative of ζ is -v * ‖rwi‖²
+    @inbounds for i in diagind(rwi)
+        rwi[i] -= viq
+    end
 
     tr1 = tr(Hermitian(rwi, :U))
     tr2 = sum(abs2, rwi)
 
-    χ = (-p + σ * q + tr1 * v) / ζ
-    c1 = (viq * (2 * tr1 - viq * d) - tr2) / (2 * ζ)
-    c2 = (abs2(χ) - v * c1) / ζ
-    c3 = -q * χ / ζ
-    c4 = (χ * v - q) / ζ
-    c5 = c3 + c2 * v
+    χ = (-p + cone.ϕ * q + tr1 * v) / ζ
+    c1 = viq + χ
+    c2 = (abs2(χ) + v * tr2 / (2 * ζ)) / ζ
+    c3 = v * c1 / ζ + 2 * viq
+    c4 = abs2(viq) + c2 * v
 
     dder3[1] = -c2
-    dder3[2] = c2 * σ + (abs2(viq) - d * c3 - c4 * tr1) / v - tr2 / ζ - c1
+    dder3[2] = c2 * σ + abs2(viq) / v - (tr2 / 2 + tr1 * c1) / ζ
 
     copyto!(w_aux2, I)
-    axpby!(vζi1, rwi, c4, w_aux2)
+    axpby!(vζi1, rwi, c3, w_aux2)
     mul!(w_aux, Hermitian(rwi, :U), w_aux2)
     @inbounds for i in diagind(w_aux)
-        w_aux[i] += c5
+        w_aux[i] += c4
     end
     rdiv!(w_aux, FU')
     ldiv!(FU, w_aux)

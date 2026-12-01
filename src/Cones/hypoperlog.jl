@@ -30,8 +30,7 @@ mutable struct HypoPerLog{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     ϕ::T
     ζ::T
@@ -107,6 +106,49 @@ function update_grad(cone::HypoPerLog)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+# Factor q² + Σ(rᵢ² + tᵢ(rᵢ-q)²), with q = dv/v and rᵢ = dwᵢ/wᵢ.
+# After eliminating q the remaining block is diagonal minus rank one.
+# Its successive pivots use positive suffix sums, including the last pivot.
+function perspective_gram_tail!(U, v, w, t)
+    T = eltype(U)
+    remaining = one(T)
+    @inbounds for i in eachindex(w)
+        remaining += t[i] / (1 + t[i])
+        U[2, i + 2] = -t[i] / w[i]
+    end
+    @inbounds for i in reverse(eachindex(w))
+        b = sqrt(1 + t[i])
+        s = t[i] / b
+        before = remaining + abs2(s)
+        ratio = sqrt(remaining / before)
+        U[i + 2, i + 2] = b * ratio / w[i]
+        coeff = (s / sqrt(before)) / sqrt(remaining)
+        for j in (i + 1):length(w)
+            U[i + 2, j + 2] = coeff * U[2, j + 2]
+        end
+        remaining = before
+    end
+    pivot = sqrt(remaining)
+    U[2, 2] = pivot / v
+    @views U[2, 3:end] ./= pivot
+    return U
+end
+
+update_hess_fact(cone::HypoPerLog) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::HypoPerLog)
+    v = cone.point[2]
+    @views w = cone.point[3:end]
+    ζ = cone.ζ
+    t = v / ζ
+    # First row is -∇ζ / ζ. The remaining rows factor the perspective curvature
+    # and the diagonal log barriers, independently of this large normal row.
+    U[1, 1] = inv(ζ)
+    U[1, 2] = (length(w) - cone.ϕ) / ζ
+    @. @views U[1, 3:end] = -t / w
+    return perspective_gram_tail!(U, v, w, fill!(cone.tempw, t))
 end
 
 function update_hess(cone::HypoPerLog)
@@ -257,20 +299,20 @@ function dder3(cone::HypoPerLog{T}, dir::AbstractVector{T}) where {T <: Real}
     vζi1 = (v + ζ) / ζ
     rwi = cone.tempw
 
-    @. @views rwi = dir[3:end] / w
+    # the second derivative of ζ is -v * ∑ rwi²
+    @. @views rwi = dir[3:end] / w - viq
     tr1 = sum(rwi)
     tr2 = sum(abs2, rwi)
 
-    χ = (-p + σ * q + tr1 * v) / ζ
-    c1 = (viq * (2 * tr1 - viq * d) - tr2) / (2 * ζ)
-    c2 = (abs2(χ) - v * c1) / ζ
-    c3 = -q * χ / ζ
-    c4 = (χ * v - q) / ζ
-    c5 = c3 + c2 * v
+    χ = (-p + cone.ϕ * q + tr1 * v) / ζ
+    c1 = viq + χ
+    c2 = (abs2(χ) + v * tr2 / (2 * ζ)) / ζ
+    c3 = v * c1 / ζ + 2 * viq
+    c4 = abs2(viq) + c2 * v
 
     dder3[1] = -c2
-    dder3[2] = c2 * σ + (abs2(viq) - d * c3 - c4 * tr1) / v - tr2 / ζ - c1
-    @. dder3[3:end] = (c5 + rwi * (c4 + vζi1 * rwi)) / w
+    dder3[2] = c2 * σ + abs2(viq) / v - (tr2 / 2 + tr1 * c1) / ζ
+    @. dder3[3:end] = (c4 + rwi * (c3 + vζi1 * rwi)) / w
 
     return dder3
 end

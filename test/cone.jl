@@ -401,6 +401,24 @@ function local_norm_errors(
     )
 end
 
+# dual-norm relative error of dder3 for a Hessian-scaled direction, against the third
+# derivative of the barrier in BigFloat
+function dder3_error(cone::Cones.Cone{T}, barrier::Function, point::Vector{T}) where {T}
+    Cones.setup_data!(cone)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    bpoint = big.(point)
+    H = ForwardDiff.hessian(barrier, bpoint)
+    dir = T.(H \ big.(randn(T, length(point))))
+    bdir = big.(dir)
+    hess_dir_dir(s) = dot(bdir, ForwardDiff.hessian(barrier, s), bdir)
+    ref = -ForwardDiff.gradient(hess_dir_dir, bpoint) / 2
+    err = big.(Cones.dder3(cone, dir)) - ref
+    return Float64(sqrt(dot(err, H \ err) / dot(ref, H \ ref)))
+end
+
 # real Ps for WSOS cones, use unit box domain
 function rand_interp(num_vars::Int, halfdeg::Int, T::Type{<:Real})
     Random.seed!(1)
@@ -725,6 +743,7 @@ function test_barrier(C::Type{Cones.GeneralizedPower{T}}) where {T}
     point = vcat(u0, T.(fill(sqrt(z * (1 - big(1e-12)) / dw), dw)))
     cone = C(α, dw)
     @test maximum(inv_hess_errors(cone, s -> barrier(s, β), point)) < 1e-6
+    @test dder3_error(cone, s -> barrier(s, β), point) < 1e-6
     @test Cones.check_numerics(cone)
     return
 end
@@ -756,6 +775,7 @@ function test_barrier(C::Type{Cones.HypoPowerMean{T}}) where {T}
     u0 = T(exp(sum(β .* log.(big.(w0)))) * (1 - big(1e-12)))
     cone = C(α)
     @test maximum(inv_hess_errors(cone, s -> barrier(s, β), vcat(u0, w0))) < 1e-6
+    @test dder3_error(cone, s -> barrier(s, β), vcat(u0, w0)) < 1e-6
     @test Cones.check_numerics(cone)
     return
 end
@@ -771,13 +791,18 @@ function test_oracles(C::Type{<:Cones.HypoGeoMean})
     end
 end
 
-function test_barrier(C::Type{<:Cones.HypoGeoMean})
+function test_barrier(C::Type{Cones.HypoGeoMean{T}}) where {T}
     function barrier(s)
         (u, w) = (s[1], s[2:end])
         sumlogw = sum(log, w)
         return -log(exp(sumlogw / length(w)) - u) - sumlogw
     end
-    return test_barrier(C(3), barrier)
+    test_barrier(C(3), barrier)
+    # near the boundary
+    w0 = T[1, 2, 3, 4]
+    u0 = T(exp(sum(log, big.(w0)) / 4) * (1 - big(1e-12)))
+    @test dder3_error(C(5), barrier, vcat(u0, w0)) < 1e-6
+    return
 end
 
 show_time_alloc(C::Type{<:Cones.HypoGeoMean}) = show_time_alloc(C(9))
@@ -821,6 +846,27 @@ function test_oracles(C::Type{<:Cones.HypoPerLog})
     for dw in [15, 40, 100]
         test_oracles(C(2 + dw), init_tol = 1e-1, init_only = true)
     end
+
+    # The normal curvature grows as gap^-2. Test the factor on a tangent
+    # direction even when the explicit Float64 Hessian has lost definiteness.
+    cone = C(3)
+    Cones.setup_data!(cone)
+    T = eltype(cone.point)
+    gap = max(T(1e-9), eps(T)^(T(0.6)))
+    x = T[1 - gap, 1, exp(one(T))]
+    Cones.load_point(cone, x)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.use_sqrt_hess_oracles(3, cone)
+    @test !cone.hess_updated
+    d = T[2, 1, 2x[3]]
+    ref = Cones.HypoPerLog{BigFloat}(3)
+    Cones.setup_data!(ref)
+    Cones.load_point(ref, big.(x))
+    @test Cones.is_feas(ref)
+    Cones.grad(ref)
+    energy = dot(big.(d), Cones.hess(ref) * big.(d))
+    @test sum(abs2, Cones.sqrt_hess_prod!(zero(d), d, cone)) ≈ energy rtol = 20eps(T) / gap
 end
 
 function test_barrier(C::Type{<:Cones.HypoPerLog})
@@ -1075,7 +1121,8 @@ function test_oracles(C::Type{Cones.WSOSInterpEpiNormOne{T}}) where {T}
     end
 
     # Cholesky of a diagonal Hessian block can fail numerically near the boundary;
-    # negate one so the inverse Hessian product takes the fallback factorization
+    # negate the terms of one so the inverse Hessian product takes the fallback
+    # factorization
     cone = C(3, rand_interp(1, 1, T)...)
     Cones.setup_data!(cone)
     point = Cones.set_initial_point!(zeros(T, Cones.dimension(cone)), cone)
@@ -1085,7 +1132,8 @@ function test_oracles(C::Type{Cones.WSOSInterpEpiNormOne{T}}) where {T}
     Cones.grad(cone)
     prod_vec = zero(point)
     Cones.hess_prod!(prod_vec, point, cone)
-    cone.hess_diag_blocks[2] .*= -1
+    cone.hess_blocks[2] .*= -1
+    cone.hess_blocks[3] .*= -1
     Cones.inv_hess_prod!(prod_vec, point, cone)
     @test !isa(cone.hess_diag_facts[1], Cholesky)
     @test Cones.hess_prod!(zero(point), prod_vec, cone) ≈ point

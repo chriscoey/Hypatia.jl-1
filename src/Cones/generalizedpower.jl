@@ -33,8 +33,7 @@ mutable struct GeneralizedPower{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     u_idxs::UnitRange{Int}
     w_idxs::UnitRange{Int}
@@ -124,6 +123,71 @@ function update_grad(cone::GeneralizedPower)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+update_hess_fact(cone::GeneralizedPower) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::GeneralizedPower{T}) where {T}
+    α = cone.α
+    @views u = cone.point[cone.u_idxs]
+    @views w = cone.point[cone.w_idxs]
+    slack = cone.zw
+    t = cone.zwzwi
+    nw = norm(w)
+    tail_scale = sqrt(T(2)) / sqrt(slack)
+    # In relative u coordinates the leading block is D + k αα', where
+    # Dᵢ = 1 + tαᵢ and k = t²-1 = 4z‖w‖²/slack².
+    root_k = 2 * (sqrt(cone.z) / sqrt(slack)) * (nw / sqrt(slack))
+    prefix = one(T)
+    radial = zero(T)
+    @inbounds for i in eachindex(u)
+        d = 1 + t * α[i]
+        root_d = sqrt(d)
+        a = α[i] / root_d
+        next = hypot(prefix, root_k * a)
+        U[i, i] = (next / prefix) * root_d / u[i]
+        coeff = ((root_k * a) / next) * (root_k / prefix)
+        for j in (i + 1):length(u)
+            U[i, j] = coeff * α[j] / u[j]
+        end
+        cross = -2 * ((t + 1) / next) * (a / prefix)
+        @views @. U[i, cone.w_idxs] = cross * (w / slack)
+        radial += α[i] * ((t + α[i]) / d)
+        prefix = next
+    end
+
+    # The Schur complement is (2/slack)(I + (ρ-1) ee'), e = w/‖w‖.
+    # Its radial eigenvalue ratio is ρ = Σ αᵢ(t+αᵢ)/Dᵢ / prefix².
+    # A leading minor is ‖e_remaining‖² + ρ ‖e_eliminated‖²: accumulate
+    # the two parts separately to retain the final pivot near the boundary.
+    @views tail = U[cone.w_idxs, cone.w_idxs]
+    if iszero(nw)
+        fill!(tail, 0)
+        @inbounds for i in eachindex(w)
+            tail[i, i] = tail_scale
+        end
+        return U
+    end
+    root_radial = sqrt(radial) / prefix
+    suffix = zero(T)
+    @inbounds for i in reverse(eachindex(w))
+        tail[i, i] = suffix
+        suffix = hypot(suffix, w[i] / nw)
+    end
+    eliminated = zero(T)
+    pivot = one(T)
+    @inbounds for i in eachindex(w)
+        ei = w[i] / nw
+        eliminated = hypot(eliminated, ei)
+        next = hypot(tail[i, i], root_radial * eliminated)
+        tail[i, i] = (next / pivot) * tail_scale
+        coeff = ((root_radial - 1) * (root_radial + 1)) * (ei / pivot) / next
+        for j in (i + 1):length(w)
+            tail[i, j] = (coeff * (w[j] / nw)) * tail_scale
+        end
+        pivot = next
+    end
+    return U
 end
 
 function update_hess(cone::GeneralizedPower)
@@ -319,31 +383,29 @@ function dder3(cone::GeneralizedPower, dir::AbstractVector)
     @views u_dir = dir[u_idxs]
     @views w_dir = dir[cone.w_idxs]
     α = cone.α
-    z = cone.z
     zw = cone.zw
-    w2 = cone.w2
-    zwzwi = cone.zwzwi
-    zzwi = 2 * z / zw
-    zwi = 2 / zw
     udu = cone.tempu1
     @. udu = u_dir / u
 
-    wwd = 2 * dot(w, w_dir)
-    c15 = wwd / zw
-    audu = dot(α, udu)
-    sumaudu2 = sum(α_i * abs2(udu_i) for (α_i, udu_i) in zip(α, udu))
-    c1 = 2 * zwzwi * abs2(audu) + sumaudu2
-    c10 = sum(abs2, w_dir) + wwd * c15
+    # write dir as a * point plus a remainder, whose u part ρ has zero α-mean,
+    # so that terms which cancel near the boundary when dir is near the point are not formed
+    ρ = cone.tempu2
+    a = weighted_center!(ρ, udu, α)
+    v = sum(α_i * abs2(ρ_i) for (α_i, ρ_i) in zip(α, ρ))
+    σ = w_dder3
+    @. σ = w_dir - a * w
+    t = dot(w, σ) / zw
+    h = a - t
+    k = h - t
+    c1 = abs2(k) + (cone.w2 * v + sum(abs2, σ)) / zw
+    c2 = 2 * cone.z / zw
+    @. u_dder3 = (c2 * α * (c1 + ρ * (ρ + 2 * h)) + (1 - α) * abs2(udu)) / u
 
-    c13 = zzwi * (w2 * c1 - 2 * wwd * zwzwi * audu + c10) / zw
-    c14 = zzwi * (2 * audu * w2 - wwd) / zw
-    @. u_dder3 = (c13 * α + ((c14 + zwzwi * udu) * α + udu) * udu) / u
+    c3 = 2 / zw
+    c4 = c1 + v
+    @. w_dder3 = c3 * (2 * h * σ - c4 * w)
 
-    c6 = zwi * (z * (4 * audu * c15 - c1) - c10) / zw
-    c7 = zwi * (2 * z * audu - wwd) / zw
-    @. w_dder3 = c7 * w_dir + c6 * w
-
-    return cone.dder3
+    return dder3
 end
 
 function pretty_name(cone::GeneralizedPower)

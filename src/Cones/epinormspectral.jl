@@ -452,15 +452,16 @@ function dder3(cone::EpiNormSpectral{T}, dir::AbstractVector{T}) where {T}
     cone.hess_aux_updated || update_hess_aux(cone)
     u = cone.point[1]
     zeta = cone.zeta
+    mu = cone.mu
     Urzi = cone.Urzi
     mrziVt = cone.mrziVt
     r = w1 = cone.w1
-    simU = w2 = cone.w2
-    sim = cone.U1
+    simU = Y = w2 = cone.w2
+    sim = E = cone.U1
     S1 = cone.U2
-    S2 = cone.U3
+    F = cone.U3
     @views S1diag = S1[diagind(S1)]
-    @views S2diag = S2[diagind(S2)]
+    @views Ediag = E[diagind(E)]
     dder3 = cone.dder3
 
     p = dir[1]
@@ -472,16 +473,20 @@ function dder3(cone::EpiNormSpectral{T}, dir::AbstractVector{T}) where {T}
     @. S1 = T(-0.5) * (sim + sim')
     @. S1diag += p / zeta
 
-    mul!(S2, simU, simU', T(-0.5) / u, false)
-    @. S2diag += T(0.5) * p / zeta * pui
-    mul!(S2, Hermitian(S1, :U), S1, -1, true)
+    # dder3 is a fixed linear image of the PSD matrix F = E² + Y * Y' / 2u; computing both its
+    # parts from F, rather than expanding the square, keeps them accurate near the boundary
+    @. Y = simU - p * mrziVt
+    @. E = S1
+    @. Ediag -= pui
+    mul!(F, Y, Y', inv(2 * u), false)
+    mul!(F, Hermitian(E, :U), E, true, true)
+    mul!(w1, Hermitian(S1, :U), Y, inv(u), false)
 
     @inbounds dder3[1] =
-        -sum((real(S1[i, i]) * pui + real(S2[i, i])) / zeta[i] for i in 1:(cone.d1)) -
-        cone.cu * abs2(pui)
+        sum(real(F[i, i]) * (1 + abs2(mu[i])) / (2 * zeta[i]) for i in 1:(cone.d1)) -
+        real(dot(mrziVt, w1)) + (sum(abs2, Y) / (2 * u) + abs2(pui)) / u
 
-    mul!(w1, Hermitian(S2, :U), mrziVt)
-    mul!(w1, Hermitian(S1, :U), simU, inv(u), true)
+    mul!(w1, Hermitian(F, :U), mrziVt, -1, true)
     mul!(w2, Urzi, w1)
     @views vec_copyto!(dder3[2:end], w2)
 
