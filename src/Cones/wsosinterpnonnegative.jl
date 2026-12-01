@@ -39,6 +39,7 @@ mutable struct WSOSInterpNonnegative{T <: Real, R <: RealOrComplex{T}} <: Cone{T
     use_hess_prod_slow::Bool
     use_hess_prod_slow_updated::Bool
 
+    wide_oracle::Union{Nothing, Cone{BigFloat}}
     tempLL::Vector{Matrix{R}}
     tempLL2::Vector{Matrix{R}}
     tempLU::Vector{Matrix{R}}
@@ -67,6 +68,7 @@ mutable struct WSOSInterpNonnegative{T <: Real, R <: RealOrComplex{T}} <: Cone{T
 end
 
 function reset_data(cone::WSOSInterpNonnegative)
+    cone.wide_oracle = nothing
     return (
         cone.feas_updated =
             cone.grad_updated =
@@ -177,6 +179,112 @@ function update_hess(cone::WSOSInterpNonnegative)
     return cone.hess
 end
 
+# H is the Gram matrix of the stacked columns svec(b_j b_j'), with
+# b_j = L⁻¹ P'[:, j] for each interpolation block. When Cholesky of H
+# loses small pivots, keep the unsquared condition number by using QR.
+function update_hess_fact(cone::WSOSInterpNonnegative{T, R}) where {T, R}
+    return interpolation_factor!(cone, T)
+end
+
+function interpolation_factor!(cone, ::Type{T}) where {T}
+    cone.hess_fact_updated && return issuccess(cone.hess_fact)
+    ok = invoke(update_hess_fact, Tuple{Cone{T}}, cone)
+    if ok && cone.hess_fact isa Cholesky
+        U = cone.hess_fact.U
+        pivots = diag(U)
+        minimum(pivots) > sqrt(sqrt(eps(T))) * maximum(pivots) && return true
+    end
+
+    n = cone.dim
+    panel = zeros(T, 2n, n)
+    rows = 0
+    rt2 = sqrt(T(2))
+    for B in cone.ΛFLP
+        for j in axes(B, 1), i in 1:j
+            for component in 1:(i == j || eltype(B) <: Real ? 1 : 2)
+                rows += 1
+                interpolation_gram_row!(view(panel, rows, :), B, i, j, component, rt2, cone)
+                if rows == 2n
+                    upper = qr!(panel).R
+                    copyto!(view(panel, 1:n, :), upper)
+                    rows = n
+                end
+            end
+        end
+    end
+    rows >= n || return ok
+    upper = qr!(view(panel, 1:rows, :)).R
+    data = cone.hess_fact_mat.data
+    for i in 1:n
+        s = sign(upper[i, i])
+        @views @. data[i, i:n] = s * upper[i, i:n]
+    end
+    info = something(findfirst(x -> !(isfinite(x) && x > 0), diag(data)), 0)
+    cone.hess_fact = Cholesky(data, 'U', info)
+    return cone.hess_fact_updated = iszero(info)
+end
+
+function interpolation_gram_row!(row, B, i, j, component, rt2, ::WSOSInterpNonnegative)
+    for k in eachindex(row)
+        z = B[i, k] * conj(B[j, k])
+        row[k] = i == j ? real(z) : rt2 * (component == 1 ? real(z) : imag(z))
+    end
+    return row
+end
+
+function wide_interpolation_cone(c::WSOSInterpNonnegative{Float64, R}) where {R}
+    S = R <: Real ? BigFloat : Complex{BigFloat}
+    return WSOSInterpNonnegative{BigFloat, S}(c.dim, [S.(P) for P in c.Ps])
+end
+
+# An accurate root alone cannot recover a relative O(eps) perturbation of
+# its rows in H⁻¹(Hξ). Reconstruct the interpolation matrices from their
+# represented inputs only when the output is tiny relative to the operator.
+function refine_interpolation!(out, arr, c, inverse)
+    eltype(c.point) == Float64 && precision(BigFloat) >= 128 || return out
+    gain = if inverse
+        c.hess_fact isa Cholesky || return out
+        inv(minimum(abs, diag(c.hess_fact.U)))^2
+    else
+        norm(c.grad, Inf)^2
+    end
+    @views for j in axes(arr, 2)
+        dir = arr[:, j]
+        norm(out[:, j], Inf) > c.dim * sqrt(eps(Float64)) * gain * norm(dir, Inf) && continue
+        if isnothing(c.wide_oracle)
+            wide = wide_interpolation_cone(c)
+            setup_data!(wide)
+            load_point(wide, big.(c.point))
+            is_feas(wide) || return out
+            grad(wide)
+            c.wide_oracle = wide
+        end
+        wide = c.wide_oracle
+        rhs = big.(dir)
+        if inverse
+            update_hess_fact(wide) || continue
+            ldiv!(wide.hess_fact, rhs)
+        else
+            rhs = hess(wide) * rhs
+        end
+        out[:, j] .= rhs
+    end
+    return out
+end
+
+function hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::WSOSInterpNonnegative)
+    Base.mightalias(out, arr) && (arr = copy(arr))
+    mul!(out, hess(c), arr)
+    return refine_interpolation!(out, arr, c, false)
+end
+
+function inv_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::WSOSInterpNonnegative)
+    Base.mightalias(out, arr) && (arr = copy(arr))
+    update_hess_fact(c)
+    ldiv!(out, c.hess_fact, arr)
+    return refine_interpolation!(out, arr, c, true)
+end
+
 function hess_prod_slow!(
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
@@ -199,7 +307,7 @@ function hess_prod_slow!(
             end
         end
     end
-    return prod
+    return refine_interpolation!(prod, arr, cone, false)
 end
 
 function dder3(cone::WSOSInterpNonnegative, dir::AbstractVector)
