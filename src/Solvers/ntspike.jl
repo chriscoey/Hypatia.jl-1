@@ -16,6 +16,8 @@ NT_VARIANT[]:
 8 uses V5 plus the inverse mixed-Jacobian normalization that recovers V3.
 20 lifted NT for LMI and real WSOS with a carried Gram state (combined QRChol).
 21 ports V6 to the same target and orientations (combined QRChol).
+30 uses one-state signed norm scalings. 31/32 extend V6 to these targets
+with strict setup / the historical master-block fallback, respectively.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
@@ -146,11 +148,11 @@ struct NTSOC{T}
     detlam::T
 end
 
-struct NTPSD{T}
+struct NTPSD{T,R}
     side::Int
     rt2::T
-    G::Matrix{T} # G Σ G' = S, G' Z G = Σ
-    Ginv::Matrix{T} # R[D] = Ginv D Ginv'
+    G::Matrix{R} # G Σ G' = S, G' Z G = Σ
+    Ginv::Matrix{R} # R[D] = Ginv D Ginv'
     lam::Vector{T} # Σ
 end
 
@@ -185,10 +187,10 @@ end
 nt_scaling(cone::Cones.EpiNormEucl, s, z) = nt_soc(false, s, z)
 nt_scaling(cone::Cones.EpiPerSquare, s, z) = nt_soc(true, s, z)
 
-function nt_scaling(cone::Cones.PosSemidefTri{T, T}, s, z) where {T <: Real}
+function nt_scaling(cone::Cones.PosSemidefTri{T, R}, s, z) where {T <: Real,R}
     side = cone.side
-    S = Symmetric(Cones.svec_to_smat!(zeros(T, side, side), collect(s), cone.rt2), :U)
-    Z = Symmetric(Cones.svec_to_smat!(zeros(T, side, side), collect(z), cone.rt2), :U)
+    S = Hermitian(Cones.svec_to_smat!(zeros(R, side, side), collect(s), cone.rt2), :U)
+    Z = Hermitian(Cones.svec_to_smat!(zeros(R, side, side), collect(z), cone.rt2), :U)
     cS = cholesky(S; check = false)
     cZ = cholesky(Z; check = false)
     (issuccess(cS) && issuccess(cZ)) || return nothing
@@ -197,7 +199,7 @@ function nt_scaling(cone::Cones.PosSemidefTri{T, T}, s, z) where {T <: Real}
     all(>(0), F.S) || return nothing
     G = (LS * F.V) * Diagonal(inv.(sqrt.(F.S)))
     Ginv = Diagonal(sqrt.(F.S)) * (F.Vt / LS)
-    return NTPSD{T}(side, cone.rt2, G, Ginv, F.S)
+    return NTPSD{T,R}(side, cone.rt2, G, Ginv, F.S)
 end
 
 nt_scaling(cone, s, z) = nothing
@@ -223,14 +225,14 @@ nt_prod!(prod, arr, sc::NTSOC) = nt_soc_apply!(prod, arr, sc, sc.u, sc.detu)
 # R = P(r), P(r)^2 = P(r^2) = P(u) = W
 nt_sqrt_prod!(prod, arr, sc::NTSOC) = nt_soc_apply!(prod, arr, sc, sc.r, sc.detr)
 
-function nt_psd_apply!(prod, arr, sc::NTPSD{T}, op) where {T}
+function nt_psd_apply!(prod, arr, sc::NTPSD{T,R}, op) where {T,R}
     side = sc.side
-    M = zeros(T, side, side)
+    M = zeros(R, side, side)
     pm = asmat(prod)
     am = asmat(arr)
     for j in 1:size(am, 2)
         Cones.svec_to_smat!(M, am[:, j], sc.rt2)
-        D = Symmetric(M, :U)
+        D = Hermitian(M, :U)
         E = op(D)
         E = (E + E') / 2
         Cones.smat_to_svec!(view(pm, :, j), E, sc.rt2)
@@ -254,10 +256,10 @@ function nt_corr(sc::NTSOC{T}, ds0, dz0) where {T}
     return -jP(rot, sc.r, sc.detr, c)
 end
 
-function nt_corr(sc::NTPSD{T}, ds, dz) where {T}
+function nt_corr(sc::NTPSD{T,R}, ds, dz) where {T,R}
     side = sc.side
-    DS = Symmetric(Cones.svec_to_smat!(zeros(T, side, side), collect(ds), sc.rt2), :U)
-    DZ = Symmetric(Cones.svec_to_smat!(zeros(T, side, side), collect(dz), sc.rt2), :U)
+    DS = Hermitian(Cones.svec_to_smat!(zeros(R, side, side), collect(ds), sc.rt2), :U)
+    DZ = Hermitian(Cones.svec_to_smat!(zeros(R, side, side), collect(dz), sc.rt2), :U)
     A = sc.Ginv * DS * sc.Ginv'
     B = sc.G' * DZ * sc.G
     C = (A * B + B * A) / 2
@@ -270,6 +272,7 @@ end
 
 include("ntmixed.jl")
 include("ntlift.jl")
+include("ntreduced.jl")
 
 # ---- refresh per iteration ----
 
@@ -288,13 +291,24 @@ function nt_update!(solver::Solver{T}) where {T}
     @assert solver.syssolver isa QRCholDenseSystemSolver
     point = solver.point
     for (k, cone_k) in enumerate(solver.model.cones)
+        if NT_VARIANT[] in (30,31) && is_reduced_target(cone_k)
+            s, z = point.primal_views[k], point.dual_views[k]
+            sc = NT_VARIANT[] == 30 ? reduced_scale(cone_k,s,z,solver.mu) :
+                nt_mixed_scaling(cone_k,s,z,solver.mu,6)
+            isnothing(sc) && error("V6 could not construct an interior SPD scaling")
+            nt_count!(:reduced_blocks)
+            nt_secant!(nt_prod!(similar(s),s,sc),z,:reduced_secant)
+            NT_SCAL[cone_k] = sc
+            continue
+        end
         lift_experiment = NT_VARIANT[] in (LIFT_VARIANT, LIFT_GENERIC)
-        target = cone_k isa LiftCone && lift_experiment
+        reduced_generic = NT_VARIANT[] == 32 && is_reduced_target(cone_k)
+        target = (cone_k isa LiftCone && lift_experiment) || reduced_generic
         Cones.use_dual_barrier(cone_k) && !target && continue
         s = point.primal_views[k]
         z = point.dual_views[k]
-        mixed = (!lift_experiment && NT_VARIANT[] >= 4 && cone_k isa NTMixedCone) ||
-            (target && NT_VARIANT[] == LIFT_GENERIC)
+        mixed = (!lift_experiment && NT_VARIANT[] in 4:8 && cone_k isa NTMixedCone) ||
+            (target && NT_VARIANT[] == LIFT_GENERIC) || reduced_generic
         if target && NT_VARIANT[] == LIFT_VARIANT
             sc = lift_scale(cone_k,s,z,solver.mu)
             balanced = [herm(b.D' * Diagonal(b.lam) * b.D) for b in sc.blocks]
@@ -320,6 +334,10 @@ function nt_update!(solver::Solver{T}) where {T}
         Ws = nt_prod!(zeros(T, length(s)), collect(s), sc)
         nt_secant!(Ws, z, sc isa LiftScale ? :lift_secant : mixed ? :mixed_secant : :symmetric_secant)
         mixed && nt_secant!(Ws, z, :accepted_secant)
+        if reduced_generic
+            nt_count!(:reduced_blocks)
+            nt_secant!(Ws,z,:reduced_secant)
+        end
         NT_SCAL[cone_k] = sc
     end
     return
