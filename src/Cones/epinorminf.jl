@@ -139,7 +139,13 @@ function update_grad(cone::EpiNormInf{T}) where {T}
     g = cone.grad
 
     @. mu = w / u
-    @. zeta = T(0.5) * (u - remul(mu, w))
+    exponent_u = exponent(u)
+    us = ldexp(u, -exponent_u)
+    for i in eachindex(w)
+        x = (us, ldexp(real(w[i]), -exponent_u), ldexp(imag(w[i]), -exponent_u))
+        hi, lo = lorentz_dot(x, x, false, true)
+        zeta[i] = ldexp((hi + lo) / us, exponent_u - 1)
+    end
     cone.cu = (cone.d - 1) / u
 
     g[1] = cone.cu - sum(inv, zeta)
@@ -194,59 +200,86 @@ function update_hess(cone::EpiNormInf)
     return cone.hess
 end
 
-function hess_prod!(
-    prod::AbstractVecOrMat,
-    arr::AbstractVecOrMat,
-    cone::EpiNormInf{T, T},
-) where {T}
-    @assert cone.grad_updated
-    u = cone.point[1]
-    mu = cone.mu
-    zeta = cone.zeta
-    s1 = cone.s1
-
-    @inbounds for j in 1:size(prod, 2)
-        p = arr[1, j]
-        @views r = arr[2:end, j]
-
-        pui = p / u
-        @. s1 = (p - mu * r) / zeta
-
-        prod[1, j] = sum((s1[i] - pui) / zeta[i] for i in 1:(cone.d)) - cone.cu * pui
-
-        @. prod[2:end, j] = (r / u - s1 * mu) / zeta
+# Each (u, w_i) contributes a two- or three-dimensional Lorentz barrier.
+# Accumulate the arrowhead Schur numerator in two words: a dual weak RHS
+# can cancel almost all of its leading scalar against one active block.
+function infnorm_lorentz_prod!(out, arr, cone, inverse)
+    # Normalize by powers of two before squaring. H has degree -2,
+    # H⁻¹ has degree +2, and both actions are linear in the RHS.
+    exponent_u = exponent(cone.point[1])
+    u = ldexp(cone.point[1], -exponent_u)
+    step = cone.is_complex ? 2 : 1
+    @inbounds for j in axes(arr, 2)
+        _, exponent_dir = frexp(maximum(abs, view(arr, :, j)))
+        p = ldexp(arr[1, j], -exponent_dir)
+        total = inverse ? p : -(cone.d - 1) * (p / u) / u
+        residual = zero(p)
+        for i in eachindex(cone.w)
+            k = 2 + (i - 1) * step
+            wr = ldexp(real(cone.w[i]), -exponent_u)
+            wi = ldexp(imag(cone.w[i]), -exponent_u)
+            rr = ldexp(arr[k, j], -exponent_dir)
+            ri = cone.is_complex ? ldexp(arr[k + 1, j], -exponent_dir) : zero(p)
+            x = (u, wr, wi)
+            if inverse
+                den, dl = lorentz_dot(x, x, false, false)
+                n, nl = lorentz_dot((zero(u), wr, wi), (p, rr, ri), false, false)
+                num = 2u * n
+                high = num / den
+                low = (fma(-high, den, num) + (fma(2u, n, -num) + 2u * nl - high * dl)) / den
+                # Store the block part until the scalar Schur solve is complete.
+                for t in 1:step
+                    r, w = t == 1 ? (rr, wr) : (ri, wi)
+                    ur = u * r
+                    out[k + t - 1, j] = ldexp(cone.zeta[i], -exponent_u) * (fma(-high, w, ur) +
+                                                          (fma(u, r, -ur) - low * w))
+                end
+            else
+                den, dl = lorentz_dot(x, x, false, true)
+                den /= 2
+                dl /= 2
+                n, nl = lorentz_dot(x, (p, rr, ri), false, true)
+                high = zero(p)
+                low = zero(p)
+                for t in 0:step
+                    a, b = t == 0 ? (u, p) : t == 1 ? (-wr, -rr) : (-wi, -ri)
+                    na = n * a
+                    y = (fma(-den, b, na) + (fma(n, a, -na) + fma(nl, a, -dl * b))) / den / den
+                    if t == 0
+                        high = y
+                    else
+                        out[k + t - 1, j] = y
+                    end
+                end
+            end
+            s = total + high
+            d = s - total
+            residual += (total - (s - d)) + (high - d) + low
+            total = s
+        end
+        total += residual
+        if inverse
+            total = u * total / ldexp(cone.Zu, exponent_u)
+            for i in eachindex(cone.w)
+                k = 2 + (i - 1) * step
+                out[k, j] = muladd(total, real(cone.wumzi[i]), out[k, j])
+                if cone.is_complex
+                    out[k + 1, j] = muladd(total, imag(cone.wumzi[i]), out[k + 1, j])
+                end
+            end
+        end
+        out[1, j] = total
+        power = inverse ? exponent_dir + 2exponent_u : exponent_dir - 2exponent_u
+        for i in axes(arr, 1)
+            out[i, j] = ldexp(out[i, j], power)
+        end
     end
-
-    return prod
+    return out
 end
 
-function hess_prod!(
-    prod::AbstractVecOrMat,
-    arr::AbstractVecOrMat,
-    cone::EpiNormInf{T, Complex{T}},
-) where {T}
+function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiNormInf)
     @assert cone.grad_updated
-    u = cone.point[1]
-    mu = cone.mu
-    zeta = cone.zeta
-    r = cone.w1
-    w2 = cone.w2
-    s1 = cone.s1
-
-    @inbounds for j in 1:size(prod, 2)
-        p = arr[1, j]
-        @views vec_copyto!(r, arr[2:end, j])
-
-        pui = p / u
-        @. s1 = (p - remul(mu, r)) / zeta
-
-        prod[1, j] = sum((s1[i] - pui) / zeta[i] for i in 1:(cone.d)) - cone.cu * pui
-
-        @. w2 = (r / u - s1 * mu) / zeta
-        @views vec_copyto!(prod[2:end, j], w2)
-    end
-
-    return prod
+    return infnorm_lorentz_prod!(prod, arr, cone, false)
 end
 
 function update_inv_hess_aux(cone::EpiNormInf)
@@ -263,7 +296,7 @@ function update_inv_hess_aux(cone::EpiNormInf)
     @. wumzi = w / umz
 
     if !cone.is_complex
-        @. cone.zti = u - wumzi * w
+        @. cone.zti = u * (cone.zeta / umz)
     end
 
     return cone.inv_hess_aux_updated = true
@@ -309,55 +342,9 @@ function update_inv_hess(cone::EpiNormInf)
     return cone.inv_hess
 end
 
-function inv_hess_prod!(
-    prod::AbstractVecOrMat,
-    arr::AbstractVecOrMat,
-    cone::EpiNormInf{T, T},
-) where {T}
+function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiNormInf)
     cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
-    u = cone.point[1]
-    wumzi = cone.wumzi
-
-    @inbounds for j in 1:size(prod, 2)
-        p = arr[1, j]
-        @views r = arr[2:end, j]
-
-        c1 = u * (p + dot(wumzi, r)) / cone.Zu
-        prod[1, j] = c1
-
-        @. prod[2:end, j] = c1 * wumzi + cone.zeta * r * cone.zti
-    end
-
-    return prod
-end
-
-function inv_hess_prod!(
-    prod::AbstractVecOrMat,
-    arr::AbstractVecOrMat,
-    cone::EpiNormInf{T, Complex{T}},
-) where {T}
-    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
-    u = cone.point[1]
-    w = cone.w
-    wumzi = cone.wumzi
-    s1 = cone.s1
-    r = cone.w1
-    w2 = cone.w2
-
-    @inbounds for j in 1:size(prod, 2)
-        p = arr[1, j]
-        @views vec_copyto!(r, arr[2:end, j])
-
-        @. s1 = remul(wumzi, r)
-
-        c1 = u * (p + sum(s1)) / cone.Zu
-        prod[1, j] = c1
-
-        @. w2 = c1 * wumzi + cone.zeta * (u * r - s1 * w)
-        @views vec_copyto!(prod[2:end, j], w2)
-    end
-
-    return prod
+    return infnorm_lorentz_prod!(prod, arr, cone, true)
 end
 
 # the barrier is a sum over i of second-order cone barriers -log(u^2 - abs2(w_i)),
