@@ -12,11 +12,13 @@ see stepper/README.md
 
 module LadderBenchmark
 using LinearAlgebra, Random, SHA
-import CSV, DataFrames, Hypatia
+import CSV, DataFrames, DoubleFloats, Hypatia
+const C = Hypatia.Cones
 const S = Hypatia.Solvers
 const root = normpath(joinpath(@__DIR__,"../.."))
 include(joinpath(root,"examples","Examples.jl"))
 const configs = string.([0:7; "fifth"; "transport"; "exact"])
+const reals = Dict("Float64"=>Float64,"Double64"=>DoubleFloats.Double64)
 const cblib_names = split("expdesign_D_8_4 port_12_9_3_a_1 tls4 ck_n25_m10_o1_1 rsyn0805h 2x3_3bars HMCR-n20-m400 classical_20_0 achtziger_stolpe06-6.1flowc LogExpCR-n100-m400")
 function cases()
     jobs = NamedTuple[]
@@ -44,10 +46,35 @@ function build(j)
     sign = Examples.JuMP.objective_sense(model)==Examples.MOI.MAX_SENSE ? -1 : 1
     return Examples.JuMP.unsafe_backend(model).solver.orig_model,sign
 end
+# Rebuild a Float64 native model at precision T from its data; the barriers keep their dual flags.
+rk(T,c) = typeof(c).parameters[2] <: Complex ? Complex{T} : T
+wrap(c) = Base.typename(typeof(c)).wrapper
+promotecone(T,c) = error("no $T promotion for $(typeof(c))")
+promotecone(T,c::Union{C.Nonnegative,C.EpiNormEucl,C.EpiPerSquare}) = wrap(c){T}(c.dim)
+promotecone(T,c::Union{C.EpiRelEntropy,C.HypoGeoMean,C.HypoPerLog,C.DoublyNonnegativeTri}) =
+    wrap(c){T}(c.dim;use_dual=c.use_dual_barrier)
+promotecone(T,c::C.PosSemidefTri) = wrap(c){T,rk(T,c)}(c.dim)
+promotecone(T,c::Union{C.EpiNormInf,C.EpiNormSpectralTri}) = wrap(c){T,rk(T,c)}(c.dim;use_dual=c.use_dual_barrier)
+promotecone(T,c::Union{C.EpiNormSpectral,C.MatrixEpiPerSquare}) =
+    wrap(c){T,rk(T,c)}(c.d1,c.d2;use_dual=c.use_dual_barrier)
+promotecone(T,c::C.GeneralizedPower) = C.GeneralizedPower{T}(T.(c.α),c.n;use_dual=c.use_dual_barrier)
+# The sparse LinMatrixIneq oracles need CHOLMOD, which has no Double64 method, so the dense path is used.
+promotecone(T,c::C.LinMatrixIneq) = C.LinMatrixIneq{T,rk(T,c)}(
+    [Matrix(rk(T,c).(A)) for A in (c.is_sparse ? c.sparseAs : c.denseAs)];use_dual=c.use_dual_barrier)
+promotecone(T,c::C.WSOSInterpNonnegative) =
+    C.WSOSInterpNonnegative{T,rk(T,c)}(c.dim,[rk(T,c).(P) for P in c.Ps];use_dual=!c.use_dual_barrier)
+promotecone(T,c::Union{C.WSOSInterpPosSemidefTri,C.WSOSInterpEpiNormEucl}) =
+    wrap(c){T}(c.R,c.U,[T.(P) for P in c.Ps];use_dual=!c.use_dual_barrier)
+function promotemodel(T,m)
+    T===Float64 && return m
+    cv(A) = A isa UniformScaling ? UniformScaling(T(A.λ)) : T.(A)
+    return Hypatia.Models.Model{T}(T.(m.c),cv(m.A),T.(m.b),cv(m.G),T.(m.h),
+        C.Cone{T}[promotecone(T,c) for c in m.cones];obj_offset=T(m.obj_offset))
+end
 function options(args)
     o = Dict("configs"=>join(configs,","),"tolerances"=>"default,1e-10",
         "output"=>"ladder.csv","shard"=>"1/1","cblib"=>get(ENV,"HYPATIA_CBLIB_DIR",""),
-        "instances"=>"","time-limit"=>"")
+        "instances"=>"","time-limit"=>"","real"=>"Float64")
     flags = Set{String}()
     i = 1
     while i<=length(args)
@@ -63,9 +90,9 @@ function options(args)
     end
     return o,flags
 end
-function stepper(id,profile)
+function stepper(T,id,profile)
     o = S.ladder_rung(id)
-    return S.CombinedStepper{Float64}(;profile_ladder=profile,
+    return S.CombinedStepper{T}(;profile_ladder=profile,
         (k=>getproperty(o,k) for k in fieldnames(typeof(o)))...)
 end
 function digest()
@@ -75,8 +102,16 @@ function digest()
     hashes = [name * ":" * bytes2hex(sha256(read(joinpath(root,name)))) for name in names]
     return bytes2hex(sha256(join(hashes,"\n")))
 end
-function runone(j,id,tol,profile,m,sign,build_error,time_limit="")
-    st=stepper(id,profile)
+# Float64 options are the reference: other precisions get the same tolerance values, not their own eps-based defaults.
+const real_options = (:tol_feas,:tol_rel_opt,:tol_abs_opt,:tol_infeas,:tol_tau_infeas,:tol_illposed,
+    :tol_slow,:near_factor,:init_tol_qr,:tol_inconsistent)
+function newsolver(T,st,custom,opts)
+    ref=S.Solver{Float64}(;custom...,verbose=false,opts...)
+    same=T===Float64 ? opts : merge(opts,(; (f=>T(getproperty(ref,f)) for f in real_options)...))
+    return S.Solver{T}(;custom...,stepper=st,verbose=false,same...)
+end
+function runone(T,j,id,tol,profile,m,sign,build_error,time_limit="")
+    st=stepper(T,id,profile)
     m===nothing && return (;status="BuildError",iterations=missing,solve_s=missing,setup_s=missing,
         corrector_s=missing,division_s=missing,objective=missing,cones="",detail=build_error)
     cones=join(sort!(unique(string(nameof(typeof(c))) for c in m.cones)),"+")
@@ -85,21 +120,21 @@ function runone(j,id,tol,profile,m,sign,build_error,time_limit="")
     # Preserve structural solver options; the two requested tolerance policies take precedence.
     custom=last(j.args) isa NamedTuple ? last(j.args) : (;)
     custom=(; (k=>v for (k,v) in pairs(custom) if !startswith(string(k),"tol_") && k!=:default_tol_relax)...)
-    solver=S.Solver{Float64}(;custom...,stepper=st,verbose=false,opts...)
+    slv=newsolver(T,st,custom,opts)
     start = UInt64(0)
     try
-        S.load(solver,deepcopy(m))
+        S.load(slv,deepcopy(m))
         profile && (start=time_ns())
-        S.solve(solver)
-        status=string(solver.status)
-        obj=sign*S.get_primal_obj(solver)
-        detail=solver.status in (S.NumericalFailure,S.NearOptimal,S.SlowProgress) ? st.ladder_stage : ""
-        return (;status,iterations=solver.num_iters,solve_s=profile ? solver.solve_time : missing,
+        S.solve(slv)
+        status=string(slv.status)
+        obj=sign*Float64(S.get_primal_obj(slv))
+        detail=slv.status in (S.NumericalFailure,S.NearOptimal,S.SlowProgress) ? st.ladder_stage : ""
+        return (;status,iterations=slv.num_iters,solve_s=profile ? slv.solve_time : missing,
             setup_s=profile ? st.setup_time : missing,corrector_s=profile ? st.corrector_time-st.division_time : missing,
             division_s=profile ? st.division_time : missing,objective=obj,cones,detail)
     catch err
         err isa InterruptException && rethrow()
-        return (;status="Error",iterations=solver.num_iters,
+        return (;status="Error",iterations=slv.num_iters,
             solve_s=profile && !iszero(start) ? (time_ns()-start)*1e-9 : missing,
             setup_s=profile ? st.setup_time : missing,
             corrector_s=profile ? st.corrector_time-st.division_time : missing,
@@ -118,6 +153,8 @@ function main(args=ARGS)
     end
     ids=unique(split(o["configs"],",")); all(in(configs),ids) || error("unknown configuration")
     tols=unique(split(o["tolerances"],",")); all(in(["default","1e-10"]),tols) || error("unknown tolerance")
+    haskey(reals,o["real"]) || error("unknown real type")
+    T=reals[o["real"]]
     part,total=parse.(Int,split(o["shard"],"/")); 1<=part<=total || error("invalid shard")
     if !isempty(o["instances"])
         wanted=split(o["instances"],","); all(in(getproperty.(jobs,:id)),wanted) || error("unknown instance")
@@ -139,7 +176,7 @@ function main(args=ARGS)
     mkpath(dirname(file))
     sha=readchomp(`git -C $root rev-parse HEAD`)
     source=digest()
-    key(r)=(r.git_sha,r.source,r.instance,string(r.config),r.tolerance,r.profile)
+    key(r)=(r.git_sha,r.source,r.instance,string(r.config),r.tolerance,r.profile,r.real)
     df=isfile(file) ? CSV.read(file,DataFrames.DataFrame;types=Dict(:config=>String,:tolerance=>String)) : DataFrames.DataFrame()
     for r in eachrow(df)
         (r.git_sha,r.source,r.profile)==(sha,source,profile) ||
@@ -147,17 +184,17 @@ function main(args=ARGS)
     end
     done=Set(key(r) for r in eachrow(df))
     for j in jobs
-        todo=[(v,t) for t in tols for v in ids if !((sha,source,j.id,v,t,profile) in done)]
+        todo=[(v,t) for t in tols for v in ids if !((sha,source,j.id,v,t,profile,o["real"]) in done)]
         isempty(todo) && continue
         m,sign,msg=try
-            model,sgn=Base.invokelatest(build,j);(model,sgn,"")
+            model,sgn=Base.invokelatest(build,j);(promotemodel(T,model),sgn,"")
         catch err
             err isa InterruptException && rethrow()
             (nothing,1,sprint(showerror,err))
         end
         for (v,t) in todo
-            record=(;git_sha=sha,source,instance=j.id,config=String(v),tolerance=String(t),profile,
-                runone(j,v,t,profile,m,sign,msg,o["time-limit"])...)
+            record=(;git_sha=sha,source,instance=j.id,config=String(v),tolerance=String(t),profile,real=o["real"],
+                runone(T,j,v,t,profile,m,sign,msg,o["time-limit"])...)
             push!(df,record;cols=:union,promote=true)
             temp=file*".tmp";CSV.write(temp,df);Base.Filesystem.rename(temp,file)
             push!(done,key(record))

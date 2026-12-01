@@ -27,7 +27,7 @@ done
 wait
 ```
 
-The default config and tolerance lists in shard mode are the full lists above. Each worker writes `results/stepper.i-of-8.csv` by atomic replacement after every row. Pass `--instances JuMP/signomialmin/1,CBLIB/expdesign_D_8_4` to select model IDs printed by `--list`. Sharding strides the selected model list before solving. `--counts-only` skips the phase instrumentation and leaves time fields empty. No-argument invocation retains the historical benchmark below.
+The default config and tolerance lists in shard mode are the full lists above. Each worker writes `results/stepper.i-of-8.csv` by atomic replacement after every row. Pass `--instances JuMP/signomialmin/1,CBLIB/expdesign_D_8_4` to select model IDs printed by `--list`. Sharding strides the selected model list before solving. `--real Float64|Double64` sets the solver precision (default `Float64`) and fills the CSV `real` column. For `Double64` the model is built in Float64, promoted, and solved with the same configuration and the Float64 tolerance values; sparse `LinMatrixIneq` data are made dense because CHOLMOD has no `Double64` method. `--counts-only` skips the phase instrumentation and leaves time fields empty. No-argument invocation retains the historical benchmark below.
 
 | Config | Change from the preceding numbered rung |
 |---|---|
