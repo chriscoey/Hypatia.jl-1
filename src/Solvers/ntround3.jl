@@ -219,7 +219,9 @@ function nt_corr(sc::NTFixedBlock, ds, dz)
     if sc.variant == 28
         return -gram_tmul(R, nt_Jt(sc,mixed)) / (sc.alpha * sc.global_rtmu)
     end
+    started = NT_PROFILE[] ? time_ns() : UInt64(0)
     quotient = nt_divide(sc,mixed)
+    NT_PROFILE[] && (NT_DIV_NS[] += time_ns() - started)
     cov = gram_tmul(R, sc.variant == 29 ? quotient : nt_Jt(sc,quotient)) / sc.alpha
     if nt_poly_degree(sc.variant) > 0
         nt_repair!(cov, sc, dot(ds,dz))

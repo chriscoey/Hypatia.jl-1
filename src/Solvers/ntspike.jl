@@ -27,6 +27,11 @@ V6's raw tensor. 30/31 control for the polarization coordinates of 25/24.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
+# Observations only. The round-5 comparison uses the round-4 directions.
+const NT_PROFILE = Ref(false)
+const NT_SETUP_NS = Ref(UInt64(0))
+const NT_DIV_NS = Ref(UInt64(0))
+const NT_SEARCH_OBSERVE = Ref{Any}(nothing)
 const NT_DIAG = Ref(false)
 const NT_STOP = Ref("")
 const NT_MATRIX_POINT = Float64[]
@@ -55,6 +60,7 @@ const NT_COUNTS = Dict{Symbol, Int}()
 nt_count!(key, n = 1) = (NT_COUNTS[key] = get(NT_COUNTS, key, 0) + n)
 
 function nt_reset_stats()
+    NT_SETUP_NS[] = NT_DIV_NS[] = 0
     NT_STOP[] = ""
     empty!(NT_MATRIX_POINT)
     NT_RAW_STATUS[] = ""

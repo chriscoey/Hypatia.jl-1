@@ -39,7 +39,11 @@ end
 function nt_corr(sc::NTMixed, ds, dz)
     b = sc.fact \ dz
     raw = nt_mixed_q(sc.oracle, ds, b, :corr_d3) / (-sc.rtmu)
-    return isnothing(sc.jac) ? raw : sc.W * (sc.jac \ raw)
+    isnothing(sc.jac) && return raw
+    started = NT_PROFILE[] ? time_ns() : UInt64(0)
+    result = sc.W * (sc.jac \ raw)
+    NT_PROFILE[] && (NT_DIV_NS[] += time_ns() - started)
+    return result
 end
 
 function nt_load_w!(oracle, w)

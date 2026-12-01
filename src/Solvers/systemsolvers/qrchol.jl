@@ -199,7 +199,10 @@ function update_lhs(
     solver::Solver{T},
 ) where {T <: Real}
     model = solver.model
+    timed = NT_PROFILE[] && NT_VARIANT[] >= 2
+    started = timed ? time_ns() : UInt64(0)
     nt_update!(solver)
+    timed && (NT_SETUP_NS[] += time_ns() - started)
 
     # update LHS and factorization
     isempty(syssolver.Q2div) || update_lhs_fact(syssolver, solver)

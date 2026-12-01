@@ -86,7 +86,11 @@ function search_alpha(
         update_stepper_points(alpha, point, stepper, true)
 
         # NOTE updates cone points and grad
-        if check_cone_points(model, stepper)
+        accepted = check_cone_points(model, stepper)
+        if !isnothing(NT_SEARCH_OBSERVE[])
+            NT_SEARCH_OBSERVE[](point,model,stepper,alpha,accepted)
+        end
+        if accepted
             searcher.prev_sched = sched
             return alpha
         end
