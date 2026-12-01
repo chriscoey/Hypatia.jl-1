@@ -128,6 +128,20 @@ function update_hess_aux(cone::EpiPerSepSpectral{<:VectorCSqr})
     return cone.hess_aux_updated = true
 end
 
+update_hess_fact(cone::EpiPerSepSpectral{<:VectorCSqr}) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::EpiPerSepSpectral{<:VectorCSqr})
+    cone.hess_aux_updated || update_hess_aux(cone)
+    cache = get_cache(cone)
+    U[1, 1] = cache.ζi
+    U[1, 2] = -cache.σ * cache.ζi
+    @views @. U[1, 3:end] = -cache.∇h * cache.ζi
+    # h″(wᵢ/v)/(vζ) (dwᵢ - wᵢ dv/v)² in relative coordinates.
+    t = cache.w1
+    @. t = (cache.∇2h * cache.viw) * (cone.w_view / cache.ζ)
+    return perspective_gram_tail!(U, cone.point[2], cone.w_view, t)
+end
+
 function update_hess(cone::EpiPerSepSpectral{<:VectorCSqr})
     cone.hess_aux_updated || update_hess_aux(cone)
     isdefined(cone, :hess) || alloc_hess!(cone)
