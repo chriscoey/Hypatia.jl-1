@@ -846,6 +846,27 @@ function test_oracles(C::Type{<:Cones.HypoPerLog})
     for dw in [15, 40, 100]
         test_oracles(C(2 + dw), init_tol = 1e-1, init_only = true)
     end
+
+    # The normal curvature grows as gap^-2. Test the factor on a tangent
+    # direction even when the explicit Float64 Hessian has lost definiteness.
+    cone = C(3)
+    Cones.setup_data!(cone)
+    T = eltype(cone.point)
+    gap = max(T(1e-9), eps(T)^(T(0.6)))
+    x = T[1 - gap, 1, exp(one(T))]
+    Cones.load_point(cone, x)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.use_sqrt_hess_oracles(3, cone)
+    @test !cone.hess_updated
+    d = T[2, 1, 2x[3]]
+    ref = Cones.HypoPerLog{BigFloat}(3)
+    Cones.setup_data!(ref)
+    Cones.load_point(ref, big.(x))
+    @test Cones.is_feas(ref)
+    Cones.grad(ref)
+    energy = dot(big.(d), Cones.hess(ref) * big.(d))
+    @test sum(abs2, Cones.sqrt_hess_prod!(zero(d), d, cone)) ≈ energy rtol = 20eps(T) / gap
 end
 
 function test_barrier(C::Type{<:Cones.HypoPerLog})
