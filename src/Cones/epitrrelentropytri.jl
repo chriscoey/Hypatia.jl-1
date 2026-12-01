@@ -36,6 +36,7 @@ mutable struct EpiTrRelEntropyTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     inv_hess::Symmetric{T, Matrix{T}}
     hess_fact_mat::Symmetric{T, Matrix{T}}
     hess_fact::Factorization{T}
+    wide_fact::Union{Nothing, Cholesky{BigFloat, Matrix{BigFloat}}}
 
     rt2::T
     vw_dim::Int
@@ -75,6 +76,7 @@ mutable struct EpiTrRelEntropyTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     diff_dot_V_VV::Matrix{R}
     diff_dot_V_VW::Matrix{R}
     diff_dot_W_WW::Matrix{R}
+    centered_dir::Vector{T}
     Vvd::Vector{T}
     Wwd::Vector{T}
     VWwd::Vector{T}
@@ -97,6 +99,7 @@ mutable struct EpiTrRelEntropyTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
 end
 
 function reset_data(cone::EpiTrRelEntropyTri)
+    cone.wide_fact = nothing
     return (
         cone.feas_updated =
             cone.grad_updated =
@@ -146,6 +149,7 @@ function setup_extra_data!(
     cone.diff_dot_V_VV = zeros(R, d, d)
     cone.diff_dot_V_VW = zeros(R, d, d)
     cone.diff_dot_W_WW = zeros(R, d, d)
+    cone.centered_dir = zeros(T, cone.dim)
     cone.Vvd = zeros(T, vw_dim)
     cone.Wwd = zeros(T, vw_dim)
     cone.VWwd = zeros(T, vw_dim)
@@ -170,6 +174,19 @@ function set_initial_point!(
         k += incr * i + 1
     end
     return arr
+end
+
+# Only the scalar slack needs the wider eigenproblems. The eigenvalues of
+# W give tr(W log W), and diag(Qᵥ' W Qᵥ) weights log(λᵥ) in tr(W log V).
+function trace_entropy_slack(c::EpiTrRelEntropyTri{Float64, R}) where {R}
+    S = R <: Real ? BigFloat : Complex{BigFloat}
+    rt2 = sqrt(big(2))
+    mat(idx) = Hermitian(svec_to_smat!(Matrix{S}(undef, c.d, c.d), big.(c.point[idx]), rt2))
+    W = mat(c.W_idxs)
+    w = eigvals(W)
+    v, Q = eigen(mat(c.V_idxs))
+    min(minimum(v), minimum(w)) > 0 || return -Inf
+    return c.point[1] - sum(x -> x * log(x), w) + dot(real.(diag(Q' * W * Q)), log.(v))
 end
 
 function update_feas(
@@ -200,6 +217,10 @@ function update_feas(
             end
             @. cone.WV_log = cone.W_log - cone.V_log
             cone.z = point[1] - dot(WH, Hermitian(cone.WV_log, :U))
+            if T == Float64 && precision(BigFloat) >= 128 &&
+               abs(cone.z) <= sqrt(eps(T)) * max(abs(point[1]), norm(WH), norm(VH))
+                cone.z = trace_entropy_slack(cone)
+            end
             cone.is_feas = (cone.z > 0)
         end
     end
@@ -266,6 +287,49 @@ function update_hess_aux(cone::EpiTrRelEntropyTri)
 
     cone.hess_aux_updated = true
     return cone.hess_aux_updated
+end
+
+# Independently rounded entries can destroy positive curvature on this
+# cone's tangent space. Keep a positive triangular factor when a pivot
+# of the explicit Float64 Hessian is lost in the normal curvature.
+function update_hess_fact(c::EpiTrRelEntropyTri{Float64, R}) where {R}
+    c.hess_fact_updated && return issuccess(c.hess_fact)
+    ok = invoke(update_hess_fact, Tuple{Cone{Float64}}, c)
+    precision(BigFloat) >= 128 || return ok
+    if ok && c.hess_fact isa Cholesky
+        p = diag(c.hess_fact.U)
+        minimum(p) > sqrt(sqrt(eps(Float64))) * maximum(p) && return true
+    end
+    S = R <: Real ? BigFloat : Complex{BigFloat}
+    wide = EpiTrRelEntropyTri{BigFloat, S}(c.dim)
+    setup_data!(wide)
+    load_point(wide, big.(c.point))
+    is_feas(wide) || return ok
+    grad(wide)
+    F = cholesky(hess(wide); check = false)
+    issuccess(F) || return ok
+    c.wide_fact = F
+    data = c.hess_fact_mat.data
+    for j in axes(data, 2), i in 1:j
+        data[i, j] = F.U[i, j]
+    end
+    c.hess_fact = Cholesky(data, 'U', 0)
+    return c.hess_fact_updated = true
+end
+
+function inv_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::EpiTrRelEntropyTri{Float64})
+    Base.mightalias(out, arr) && (arr = copy(arr))
+    update_hess_fact(c)
+    ldiv!(out, c.hess_fact, arr)
+    if !isnothing(c.wide_fact)
+        gain = c.dim * sqrt(eps(Float64)) * norm(c.point, Inf)^2
+        @views for j in axes(arr, 2)
+            if norm(out[:, j], Inf) <= gain * norm(arr[:, j], Inf)
+                out[:, j] .= c.wide_fact \ big.(arr[:, j])
+            end
+        end
+    end
+    return out
 end
 
 function update_hess(cone::EpiTrRelEntropyTri)
@@ -418,9 +482,16 @@ function dder3(
     VWwd = cone.VWwd
     VWvd = cone.VWvd
 
-    u_dir = dir[1]
-    @views v_dir = dir[V_idxs]
-    @views w_dir = dir[W_idxs]
+    # z is homogeneous of degree one. For dir = a*x + e, z″[dir,·] =
+    # z″[e,·] and z‴[dir,dir,·] = z‴[e,e,·] - 2a*z″[e,·].
+    # Center before taking log divided differences or contracting the blocks.
+    i = findmax(abs, cone.point)[2]
+    a = dir[i] / cone.point[i]
+    centered = cone.centered_dir
+    @. centered = muladd(-a, cone.point, dir)
+    u_dir = centered[1]
+    @views v_dir = centered[V_idxs]
+    @views w_dir = centered[W_idxs]
 
     # v, w
     V_dir = svec_to_smat!(mat, v_dir, rt2)
@@ -450,12 +521,12 @@ function dder3(
     spectral_outer!(mat, V_vecs, Hermitian(mat, :U), mat2)
     smat_to_svec!(VWvd, mat, rt2)
 
-    const0 = zi * u_dir + dot(v_dir, dzdV) + dot(w_dir, dzdW)
+    const0 = a + (zi * u_dir + dot(v_dir, dzdV) + dot(w_dir, dzdW))
     const1 =
         abs2(const0) + zi * (-dot(v_dir, VWwd) + (-dot(v_dir, Vvd) + dot(w_dir, Wwd)) / 2)
 
     Vvd .+= VWwd
-    V_part_1a = Vvd .*= -const0
+    V_part_1a = Vvd .*= -(const0 + a)
     W_part_1a = Wwd .-= VWvd
 
     # u
@@ -485,6 +556,9 @@ function dder3(
     @views tempvec = cone.tempvec[1:(cone.d)]
     tempvec .= sqrt.(V_λ)
     @. V_dir_sim /= tempvec'
+    for i in eachindex(tempvec)
+        V_dir_sim[i, i] += a * tempvec[i]
+    end
     ldiv!(Diagonal(V_λ), V_dir_sim)
     V_part_2 = d3WlogVdV
     @. V_part_2 += diff_dot_V_VW + diff_dot_V_VW'
@@ -498,10 +572,13 @@ function dder3(
     # w
     W_part_1 = svec_to_smat!(V_part_1, W_part_1a, rt2)
     spectral_outer!(mat2, V_vecs, Hermitian(diff_dot_V_VV, :U), mat)
-    axpby!(true, mat2, const0, W_part_1)
+    axpby!(true, mat2, const0 + a, W_part_1)
     @views tempvec = cone.tempvec[1:(cone.d)]
     tempvec .= sqrt.(W_λ)
     @. W_dir_sim /= tempvec'
+    for i in eachindex(tempvec)
+        W_dir_sim[i, i] += a * tempvec[i]
+    end
     ldiv!(Diagonal(W_λ), W_dir_sim)
     W_part_2 = diff_dot_W_WW
     mul!(W_part_2, W_dir_sim, W_dir_sim', true, -zi)
