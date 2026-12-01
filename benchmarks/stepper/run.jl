@@ -47,7 +47,7 @@ end
 function options(args)
     o = Dict("configs"=>join(configs,","),"tolerances"=>"default,1e-10",
         "output"=>"ladder.csv","shard"=>"1/1","cblib"=>get(ENV,"HYPATIA_CBLIB_DIR",""),
-        "instances"=>"")
+        "instances"=>"","time-limit"=>"")
     flags = Set{String}()
     i = 1
     while i<=length(args)
@@ -75,12 +75,13 @@ function digest()
     hashes = [name * ":" * bytes2hex(sha256(read(joinpath(root,name)))) for name in names]
     return bytes2hex(sha256(join(hashes,"\n")))
 end
-function runone(j,id,tol,profile,m,sign,build_error)
+function runone(j,id,tol,profile,m,sign,build_error,time_limit="")
     st=stepper(id,profile)
     m===nothing && return (;status="BuildError",iterations=missing,solve_s=missing,setup_s=missing,
         corrector_s=missing,division_s=missing,objective=missing,cones="",detail=build_error)
     cones=join(sort!(unique(string(nameof(typeof(c))) for c in m.cones)),"+")
     opts=tol=="default" ? (;) : (;tol_feas=1e-10,tol_rel_opt=1e-10,tol_abs_opt=1e-10)
+    isempty(time_limit) || (opts=(;opts...,time_limit=parse(Float64,time_limit)))
     # Preserve structural solver options; the two requested tolerance policies take precedence.
     custom=last(j.args) isa NamedTuple ? last(j.args) : (;)
     custom=(; (k=>v for (k,v) in pairs(custom) if !startswith(string(k),"tol_") && k!=:default_tol_relax)...)
@@ -156,7 +157,7 @@ function main(args=ARGS)
         end
         for (v,t) in todo
             record=(;git_sha=sha,source,instance=j.id,config=String(v),tolerance=String(t),profile,
-                runone(j,v,t,profile,m,sign,msg)...)
+                runone(j,v,t,profile,m,sign,msg,o["time-limit"])...)
             push!(df,record;cols=:union,promote=true)
             temp=file*".tmp";CSV.write(temp,df);Base.Filesystem.rename(temp,file)
             push!(done,key(record))
