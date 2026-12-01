@@ -34,10 +34,8 @@ mutable struct WSOSInterpNonnegative{T <: Real, R <: RealOrComplex{T}} <: Cone{T
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
-    use_hess_prod_slow::Bool
-    use_hess_prod_slow_updated::Bool
+    gram_panel::Matrix{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     tempLL::Vector{Matrix{R}}
     tempLL2::Vector{Matrix{R}}
@@ -72,9 +70,7 @@ function reset_data(cone::WSOSInterpNonnegative)
             cone.grad_updated =
                 cone.hess_updated =
                     cone.inv_hess_updated =
-                        cone.hess_fact_updated =
-                            cone.use_hess_prod_slow =
-                                cone.use_hess_prod_slow_updated = false
+                        cone.hess_fact_updated = false
     )
 end
 
@@ -177,14 +173,61 @@ function update_hess(cone::WSOSInterpNonnegative)
     return cone.hess
 end
 
-function hess_prod_slow!(
+update_hess_fact(cone::WSOSInterpNonnegative) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::WSOSInterpNonnegative)
+    return interpolation_gram_upper!(U, cone)
+end
+
+# Stack svec(b_j b_j') over interpolation blocks, where b_j is a column
+# of L⁻¹P'. QR compresses each full panel to its upper triangle before
+# more rows are appended. This forms the square root without squaring
+# the condition number. The factor and panel are reused across points.
+function interpolation_gram_upper!(U, cone)
+    T = eltype(U)
+    n = cone.dim
+    if !isdefined(cone, :gram_panel)
+        cone.gram_panel = Matrix{T}(undef, 2n, n)
+    end
+    panel = cone.gram_panel
+    rt2 = sqrt(T(2))
+    rows = 0
+    for B in cone.ΛFLP
+        for j in axes(B, 1), i in 1:j
+            components = i == j || eltype(B) <: Real ? 1 : 2
+            for component in 1:components
+                if rows == 2n
+                    qr!(panel)
+                    for col in 1:n, r in (col + 1):n
+                        panel[r, col] = 0
+                    end
+                    rows = n
+                end
+                rows += 1
+                interpolation_gram_row!(view(panel, rows, :), B, i, j, component, rt2, cone)
+            end
+        end
+    end
+    qr!(view(panel, 1:rows, :))
+    for j in 1:n, i in 1:j
+        U[i, j] = i <= rows ? flipsign(panel[i, j], panel[i, i]) : zero(T)
+    end
+    return U
+end
+
+function interpolation_gram_row!(row, B, i, j, component, rt2, ::WSOSInterpNonnegative)
+    for k in eachindex(row)
+        z = B[i, k] * conj(B[j, k])
+        row[k] = i == j ? real(z) : rt2 * (component == 1 ? real(z) : imag(z))
+    end
+    return row
+end
+
+function hess_prod!(
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
     cone::WSOSInterpNonnegative,
 )
-    cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
-    @assert cone.hess_updated
-    cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
 
     @assert cone.grad_updated
     prod .= 0
