@@ -29,6 +29,8 @@ mutable struct EpiNormEucl{T <: Real} <: Cone{T}
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
 
+    dist_lo::T
+    compensated::Bool
     dist::T
 
     function EpiNormEucl{T}(dim::Int) where {T <: Real}
@@ -58,6 +60,46 @@ function set_initial_point!(arr::AbstractVector, cone::EpiNormEucl{T}) where {T 
     return arr
 end
 
+# J is the Lorentz signature matrix. The rotated cone exchanges the first
+# two entries before negating the tail. Keep the low word of x'Jd: both
+# the dot product and the final rank-one update cancel on a weak direction.
+@inline function lorentz_coordinate(x, i, rotated)
+    i == 1 && return x[rotated ? 2 : 1]
+    rotated && i == 2 && return x[1]
+    return -x[i]
+end
+
+function lorentz_dot(x, y, rotated, signed)
+    hi = lo = zero(eltype(x))
+    @inbounds for i in 1:length(x)
+        a = signed ? lorentz_coordinate(x, i, rotated) : x[i]
+        p = a * y[i]
+        total = hi + p
+        delta = total - hi
+        lo += ((hi - (total - delta)) + (p - delta)) + fma(a, y[i], -p)
+        hi = total
+    end
+    total = hi + lo
+    return total, (hi - total) + lo
+end
+
+function lorentz_products!(out, arr, cone, rotated, inverse)
+    Base.mightalias(out, arr) && (arr = copy(arr))
+    x, z, zl = cone.point, cone.dist, cone.dist_lo
+    @views for j in axes(arr, 2)
+        d = arr[:, j]
+        r, rl = lorentz_dot(x, d, rotated, !inverse)
+        for i in eachindex(d)
+            a = inverse ? x[i] : lorentz_coordinate(x, i, rotated)
+            b = lorentz_coordinate(d, i, rotated)
+            p = r * a
+            numerator = fma(-z, b, p) + (fma(r, a, -p) + fma(rl, a, -zl * b))
+            out[i, j] = inverse ? numerator : (numerator / z) / z
+        end
+    end
+    return out
+end
+
 # TODO refac with dual feas check
 function update_feas(cone::EpiNormEucl{T}) where {T}
     @assert !cone.feas_updated
@@ -66,6 +108,11 @@ function update_feas(cone::EpiNormEucl{T}) where {T}
     if u > eps(T)
         @views w = cone.point[2:end]
         cone.dist = (abs2(u) - sum(abs2, w)) / 2
+        cone.compensated = T <: Union{Float32, Float64} && abs(cone.dist) <= sqrt(sqrt(eps(T))) * u^2
+        if cone.compensated
+            hi, lo = lorentz_dot(cone.point, cone.point, false, true)
+            cone.dist, cone.dist_lo = hi / 2, lo / 2
+        end
         cone.is_feas = (cone.dist > eps(T))
     else
         cone.is_feas = false
@@ -128,6 +175,7 @@ end
 
 function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiNormEucl)
     @assert cone.is_feas
+    cone.compensated && return lorentz_products!(prod, arr, cone, false, false)
     u = cone.point[1]
     w = @view cone.point[2:end]
 
@@ -145,6 +193,7 @@ end
 
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiNormEucl)
     @assert cone.is_feas
+    cone.compensated && return lorentz_products!(prod, arr, cone, false, true)
 
     @inbounds for j in 1:size(prod, 2)
         @views pa = dot(cone.point, arr[:, j])
