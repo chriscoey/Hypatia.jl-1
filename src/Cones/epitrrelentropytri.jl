@@ -174,86 +174,6 @@ function set_initial_point!(
     return arr
 end
 
-# For a 2×2 Hermitian matrix the traceless part satisfies A² = r² I.
-# Its trace inner product uses the represented svec entries directly,
-# so the two off-diagonal √2 scalings reduce to an exact factor of 1/2.
-function entropy_shape_dot(x, y, h, hl, g, gl)
-    s = h * g
-    low = fma(h, g, -s) + h * gl + hl * g
-    for i in 2:(length(x) - 1)
-        p = x[i] * y[i]
-        s, rem = sum_parts(s, p / 2)
-        low += rem + fma(x[i], y[i], -p) / 2
-    end
-    return sum_parts(s, low)
-end
-
-function entropy_spectrum(entries)
-    a, c = first(entries), last(entries)
-    ea, ec = exponent(a), exponent(c)
-    k = max(ea, ec)
-    x = map(t -> ldexp(t, -k), entries)
-    m, ml = sum_parts(first(x) / 2, last(x) / 2)
-    h, hl = sum_parts(first(x) / 2, -last(x) / 2)
-    rr, rrl = entropy_shape_dot(x, x, h, hl, h, hl)
-    r = sqrt(rr)
-    rl = iszero(r) ? zero(r) : (fma(-r, r, rr) + rrl) / (2r)
-    # λ₋ = det(X)/λ₊ avoids subtracting two nearly equal eigenvalues.
-    # Normalize the determinant by its own product exponent. Scaling both
-    # diagonals by the larger exponent can erase a positive small eigenvalue.
-    aa, cc = ldexp(a, -ea), ldexp(c, -ec)
-    det = aa * cc
-    detl = fma(aa, cc, -det)
-    e = fld(ea + ec, 2)
-    shift = -1 - mod(ea + ec, 2)
-    for i in 2:(length(x) - 1)
-        z = ldexp(entries[i], -e)
-        p = z^2
-        det, rem = sum_parts(det, -ldexp(p, shift))
-        detl += rem - ldexp(fma(z, z, -p), shift)
-    end
-    det, detl = sum_parts(det, detl)
-    det > 0 || return nothing
-    plus, rem = sum_parts(m, r)
-    plus, plusl = sum_parts(plus, ml + rl + rem)
-    minus = det / plus
-    minusl = (fma(-minus, plus, det) + detl - minus * plusl) / plus
-    lp, lpl = log_parts(plus)
-    lm, lml = log_parts(minus)
-    return (; x, k, m, ml, h, hl, r, rl,
-            logplus = (lp, lpl + plusl / plus),
-            logminus = add_log_scale(lm, lml + minusl / minus, ea + ec - 2k))
-end
-
-function entropy_slack_2(u, vx, wx)
-    v, w = entropy_spectrum(vx), entropy_spectrum(wx)
-    (isnothing(v) || isnothing(w)) && return -oftype(u, Inf)
-    # The weights of W in V's spectral projectors are m_W ± <A_W,A_V>/r_V.
-    b, bl = entropy_shape_dot(v.x, w.x, v.h, v.hl, w.h, w.hl)
-    beta = iszero(v.r) ? zero(b) : b / v.r
-    betal = iszero(v.r) ? zero(b) : (fma(-beta, v.r, b) + bl - beta * v.rl) / v.r
-    total = low = zero(u)
-    for sign in (1, -1)
-        for (lambdalog, radius, rl, orientation) in (
-            (sign == 1 ? v.logplus : v.logminus, beta, betal, 1),
-            (sign == 1 ? w.logplus : w.logminus, w.r, w.rl, -1),
-        )
-            weight, rem = sum_parts(w.m, sign * radius)
-            wl = w.ml + sign * rl + rem
-            lg, ll = lambdalog
-            if orientation == 1
-                lg, ll = add_log_scale(lg, ll, v.k - w.k)
-            end
-            p = weight * lg
-            total, rem = sum_parts(total, orientation * p)
-            low += rem + orientation * (fma(weight, lg, -p) + wl * lg + weight * ll)
-        end
-    end
-    k = iszero(u) ? w.k : max(w.k, exponent(abs(u)))
-    z, rem = sum_parts(ldexp(u, -k), ldexp(total, w.k - k))
-    return ldexp(z + (rem + ldexp(low, w.k - k)), k)
-end
-
 function update_feas(
     cone::EpiTrRelEntropyTri{T, R},
 ) where {T <: Real, R <: RealOrComplex{T}}
@@ -281,14 +201,7 @@ function update_feas(
                 spectral_outer!(X_log, vecs, λ_log, cone.mat)
             end
             @. cone.WV_log = cone.W_log - cone.V_log
-            if cone.d == 2
-                n = Val(R <: Real ? 3 : 4)
-                vx = ntuple(i -> point[cone.V_idxs[i]], n)
-                wx = ntuple(i -> point[cone.W_idxs[i]], n)
-                cone.z = entropy_slack_2(point[1], vx, wx)
-            else
-                cone.z = point[1] - dot(WH, Hermitian(cone.WV_log, :U))
-            end
+            cone.z = point[1] - dot(WH, Hermitian(cone.WV_log, :U))
             cone.is_feas = (cone.z > 0)
         end
     end

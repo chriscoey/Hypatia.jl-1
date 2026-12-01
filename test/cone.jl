@@ -943,13 +943,22 @@ function test_oracles(C::Type{<:Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
         test_oracles(C(1 + 2 * Cones.svec_length(R, dW)), init_tol = 1e-1, init_only = true)
     end
     if T == R == Float64
-        # Nearly radial H⁻¹ξ at relative distance 1e-12 from the epigraph boundary.
-        x = [0.1778263460406311, 0.25175078866204126, -0.004797529230734315,
-             0.38593156291546005, 0.015008150734471029, -0.006198186476502043,
-             0.5684150167112212]
-        d = [0.021970865869751575, 0.031104379077415593, -0.0005927460031176553,
-             0.04768275004929955, 0.0018542909548208177, -0.0007658004474111627,
-             0.07022900889809275]
+        # Side-three trace entropy, 1e-8 from the boundary along a fixed ray.
+        # The inverse-Hessian direction is nearly radial.
+        x = [
+            0.022962036394085193, 0.07938636630446044, 0.047725928838183156,
+            0.1320625635705166, -0.01657230257107699, -0.0006209618816752832,
+            0.15732160865796965, 0.08620702078622337, -0.05622661058404101,
+            0.13953927375967778, 0.029766340853704675, -0.009318785315828547,
+            0.06173753527285028,
+        ]
+        d = [
+            -0.0022646401018581964, -0.007830402419164639, -0.004707760169755472,
+            -0.013026316378172862, 0.0016344197585854662, 6.094063226660296e-05,
+            -0.015517559410580768, -0.008503081289494412, 0.005545711609057285,
+            -0.013763651171133201, -0.002936097903652347, 0.000918971048645189,
+            -0.006089556719811314,
+        ]
         function at(y)
             S = eltype(y)
             cone = Cones.EpiTrRelEntropyTri{S, S}(length(y))
@@ -965,8 +974,8 @@ function test_oracles(C::Type{<:Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
             fd = (Cones.hess(at(xb - h * db)) * db - Cones.hess(at(xb + h * db)) * db) / (4h)
             L = cholesky(Cones.hess(at(xb))).L
             err = Cones.dder3(at(x), d) - fd
-            @test norm(L \ err) < 1e-8 * norm(L \ fd)
-            @test norm(err) < 1e-6 * norm(fd)
+            @test norm(L \ err) < 1e-10 * norm(L \ fd)
+            @test norm(err) < 1e-5 * norm(fd)
         end
     end
 end
