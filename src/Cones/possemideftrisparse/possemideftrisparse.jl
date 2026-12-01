@@ -51,8 +51,6 @@ mutable struct PosSemidefTriSparse{I <: PSDSparseImpl, T <: Real, R <: RealOrCom
     inv_hess::Symmetric{T, Matrix{T}}
     hess_fact_mat::Symmetric{T, Matrix{T}}
     hess_fact::Factorization{T}
-    use_hess_prod_slow::Bool
-    use_hess_prod_slow_updated::Bool
 
     # read with get_cache, which asserts the concrete cache type
     cache::PSDSparseCache{T, R}
@@ -100,9 +98,7 @@ function reset_data(cone::PosSemidefTriSparse)
             cone.grad_updated =
                 cone.hess_updated =
                     cone.inv_hess_updated =
-                        cone.hess_fact_updated =
-                            cone.use_hess_prod_slow =
-                                cone.use_hess_prod_slow_updated = false
+                        cone.hess_fact_updated = false
     )
 end
 
