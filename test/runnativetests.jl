@@ -45,6 +45,45 @@ function test_instance_solver(
 end
 
 @testset "native tests" begin
+    @testset "proximity for grouped nonnegative constraints" begin
+        products = (
+            vcat(fill(1.25, 4), fill(0.75, 4)),
+            vcat(fill(1.5, 4), fill(0.5, 4)),
+            [2.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0],
+        )
+        for dims in ([8], [4, 4], ones(Int, 8))
+            cones = [Cones.Nonnegative{Float64}(d) for d in dims]
+            model = Hypatia.Models.Model{Float64}(
+                Float64[],
+                zeros(0, 0),
+                Float64[],
+                zeros(8, 0),
+                ones(8),
+                cones,
+            )
+            foreach(Cones.setup_data!, cones)
+            stepper = Solvers.CombinedStepper{Float64}()
+            cand = stepper.temp = Solvers.Point(model)
+            cand.tau[] = cand.kap[] = 1
+            cand.s .= 1
+            for use_max_prox in (true, false)
+                stepper.searcher = Solvers.StepSearcher{Float64}(model; use_max_prox)
+                for z in products
+                    # Each trial has mu = 1. The second trial has max proximity 0.5,
+                    # even when all four deviations of the same sign share a block.
+                    cand.z .= z
+                    agg = use_max_prox ? maximum : sum
+                    prox = sqrt(agg(abs2, z .- 1))
+                    accepted = Solvers.check_cone_points(model, stepper)
+                    @test accepted == (prox < stepper.searcher.prox_bound)
+                    if accepted
+                        @test stepper.searcher.prox ≈ prox
+                    end
+                end
+            end
+        end
+    end
+
     @testset "default options tests" begin
         println("starting default options tests")
         inst_defaults = vcat(inst_preproc, inst_infeas, inst_cones_many)

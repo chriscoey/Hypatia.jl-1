@@ -124,9 +124,15 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     (taukap_proxsqr > proxsqr_bound) && return false
 
     for k in eachindex(cones)
-        nu_k = Cones.get_nu(cones[k])
+        cone_k = cones[k]
+        nu_k = Cones.get_nu(cone_k)
         sz_rel_k = szk[k] / (mu * nu_k)
-        if (sz_rel_k < min_prox) || (nu_k * abs2(sz_rel_k - 1) > proxsqr_bound)
+        # Projecting onto the barrier point gives the lower bound nu_k * (sz_rel_k - 1)^2
+        # on squared local-norm proximity. For an orthant, sz_rel_k - 1 is the mean of
+        # e_i = s_i*z_i/mu - 1. Cauchy-Schwarz gives nu_k * mean(e)^2 <= sum(e_i^2).
+        # In max mode the sharp bound from the same mean is mean(e)^2 <= max(e_i^2).
+        gap_weight = (use_max_prox && cone_k isa Cones.Nonnegative) ? 1 : nu_k
+        if (sz_rel_k < min_prox) || (gap_weight * abs2(sz_rel_k - 1) > proxsqr_bound)
             return false
         end
     end
