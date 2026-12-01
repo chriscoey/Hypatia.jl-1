@@ -32,6 +32,8 @@ mutable struct EpiPerSquare{T <: Real} <: Cone{T}
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
 
+    dist_lo::T
+    compensated::Bool
     dist::T
     rtdist::T
     denom::T
@@ -78,6 +80,11 @@ function update_feas(cone::EpiPerSquare{T}) where {T}
     if u > eps(T) && v > eps(T)
         @views w = cone.point[3:end]
         cone.dist = u * v - sum(abs2, w) / 2
+        cone.compensated = T <: Union{Float32, Float64} && abs(cone.dist) <= sqrt(sqrt(eps(T))) * u * v
+        if cone.compensated
+            hi, lo = lorentz_dot(cone.point, cone.point, true, true)
+            cone.dist, cone.dist_lo = hi / 2, lo / 2
+        end
         cone.is_feas = (cone.dist > eps(T))
     else
         cone.is_feas = false
@@ -143,6 +150,7 @@ function update_inv_hess(cone::EpiPerSquare)
 end
 
 function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiPerSquare)
+    cone.compensated && return lorentz_products!(prod, arr, cone, true, false)
     u = cone.point[1]
     v = cone.point[2]
     w = @view cone.point[3:end]
@@ -162,6 +170,7 @@ function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiPerS
 end
 
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiPerSquare)
+    cone.compensated && return lorentz_products!(prod, arr, cone, true, true)
     @assert cone.is_feas
 
     @inbounds @views for j in 1:size(prod, 2)
