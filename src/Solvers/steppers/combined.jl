@@ -38,7 +38,8 @@ struct LadderEnergyFailure{T} <: Exception
 end
 Base.showerror(io::IO,e::LadderEnergyFailure) = print(io,"Dikin squared norm = ",e.value)
 function ladder_length(c,x)
-    a = dot(x,lh(c,x))
+    # Use the same accuracy-aware Hessian product as direction refinement.
+    a = dot(x, Cones.hess_prod_slow!(similar(x), x, c))
     a >= 0 && isfinite(a) || throw(LadderEnergyFailure(a))
     return sqrt(a)
 end
