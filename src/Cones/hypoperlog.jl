@@ -35,6 +35,9 @@ mutable struct HypoPerLog{T <: Real} <: Cone{T}
     ϕ::T
     ζ::T
     tempw::Vector{T}
+    ill_scaled::Bool
+    wide_gram::Union{Nothing, UpperTriangular{BigFloat, Matrix{BigFloat}}}
+    log_slack::Union{Nothing, Tuple{BigFloat, BigFloat}}
 
     function HypoPerLog{T}(dim::Int; use_dual::Bool = false) where {T <: Real}
         @assert dim >= 3
@@ -64,10 +67,24 @@ function update_feas(cone::HypoPerLog{T}) where {T <: Real}
     v = cone.point[2]
     @views w = cone.point[3:end]
 
+    cone.log_slack = nothing
+    cone.wide_gram = nothing
+    cone.ill_scaled = false
     if v > eps(T) && all(>(eps(T)), w)
         u = cone.point[1]
         cone.ϕ = sum(log(wi / v) for wi in w)
         cone.ζ = v * cone.ϕ - u
+        # The logarithms and the subtraction can both lose the small slack.
+        # Retain the unrounded normal coefficient for nearly tangent products.
+        cone.ill_scaled = T == Float64 && min(v, minimum(w)) <= sqrt(eps(T)) * max(v, maximum(w))
+        if T == Float64 && precision(BigFloat) >= 128 &&
+           (cone.ill_scaled || abs(cone.ζ) <= sqrt(sqrt(eps(T))) * max(abs(u), v * length(w)))
+            vb = big(v)
+            phi = sum(wi -> log(big(wi) / vb), w)
+            z = vb * phi - u
+            cone.log_slack = (phi, z)
+            cone.ϕ, cone.ζ = phi, z
+        end
         cone.is_feas = (cone.ζ > eps(T))
     else
         cone.is_feas = false
@@ -151,6 +168,44 @@ function hess_gram_upper!(U, cone::HypoPerLog)
     return perspective_gram_tail!(U, v, w, fill!(cone.tempw, t))
 end
 
+# A square root can still lose a tangent RHS in the dot with its first
+# row. Rebuild the same triangular factor from the unrounded scalar slack
+# on demand and keep it for all weak RHS at this point.
+function perlog_root_prod!(out, arr, c, inverse)
+    Base.mightalias(out, arr) && (arr = copy(arr))
+    c.hess_fact_updated || update_hess_fact(c)
+    U = c.hess_fact.U
+    inverse ? ldiv!(out, U', arr) : mul!(out, U, arr)
+    isnothing(c.log_slack) && return out
+    gain = norm(inverse ? c.point : c.grad, Inf)
+    @views for j in axes(arr, 2)
+        dir = arr[:, j]
+        norm(out[:, j], Inf) > c.dim * cbrt(eps(Float64)) * gain * norm(dir, Inf) && continue
+        if isnothing(c.wide_gram)
+            v, w = big(c.point[2]), big.(c.point[3:end])
+            phi, z = c.log_slack
+            t = v / z
+            wide = Matrix{BigFloat}(undef, c.dim, c.dim)
+            wide[1, 1] = inv(z)
+            wide[1, 2] = (length(w) - phi) / z
+            @. wide[1, 3:end] = -t / w
+            perspective_gram_tail!(wide, v, w, fill(t, length(w)))
+            c.wide_gram = UpperTriangular(wide)
+        end
+        rhs = big.(dir)
+        out[:, j] .= inverse ? (c.wide_gram' \ rhs) : c.wide_gram * rhs
+    end
+    return out
+end
+
+function sqrt_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::HypoPerLog)
+    return perlog_root_prod!(out, arr, c, false)
+end
+
+function inv_sqrt_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::HypoPerLog)
+    return perlog_root_prod!(out, arr, c, true)
+end
+
 function update_hess(cone::HypoPerLog)
     @assert cone.grad_updated
     isdefined(cone, :hess) || alloc_hess!(cone)
@@ -188,31 +243,38 @@ function update_hess(cone::HypoPerLog)
     return cone.hess
 end
 
+# Relative perspective coordinates separate the barrier normal from the
+# curvature of log(w/v). Use wider scalar contractions only when a weak
+# direction cancels the normal at a point with a poorly separated slack.
+function perlog_hess_column!(out, p, q, r, v, w, phi, z)
+    sigma = phi - length(w)
+    qv = q / v
+    k = (muladd(sigma, q, -p) + v * sum(r)) / z
+    out[1] = -k / z
+    out[2] = (sigma * k + sum(ri -> qv - ri, r)) / z + qv / v
+    @. out[3:end] = (v / z * (k + (r - qv)) + r) / w
+    return out
+end
+
 function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPerLog)
     v = cone.point[2]
-    @views w = cone.point[3:end]
-    d = length(w)
-    ζ = cone.ζ
-    σ = cone.ϕ - d
-    vζi1 = (v + ζ) / ζ
-    rwi = cone.tempw
-
-    @inbounds for j in 1:size(arr, 2)
-        p = arr[1, j]
-        q = arr[2, j]
-        @. @views rwi = arr[3:end, j] / w
-
-        qζi = q / ζ
-        c1 = sum(rwi) / ζ
-        # ∇ϕ[r] = v * c1
-        c2 = (v * c1 - p / ζ + σ * qζi) / ζ
-        c3 = c2 * v - qζi
-
-        prod[1, j] = -c2
-        prod[2, j] = c2 * σ - c1 + (qζi * d + q / v) / v
-        @. prod[3:end, j] = (c3 + vζi1 * rwi) / w
+    w = @view cone.point[3:end]
+    r = cone.tempw
+    @views for j in axes(arr, 2)
+        p, q = arr[1, j], arr[2, j]
+        @. r = arr[3:end, j] / w
+        if !isnothing(cone.log_slack)
+            sigma = cone.ϕ - length(w)
+            n = muladd(sigma, q, -p) + v * sum(r)
+            scale = abs(p) + abs(sigma * q) + v * sum(abs, r)
+            if cone.ill_scaled || abs(n) <= cbrt(eps(Float64)) * scale
+                rb = big.(arr[3:end, j]) ./ w
+                perlog_hess_column!(prod[:, j], big(p), big(q), rb, big(v), w, cone.log_slack...)
+                continue
+            end
+        end
+        perlog_hess_column!(prod[:, j], p, q, r, v, w, cone.ϕ, cone.ζ)
     end
-
     return prod
 end
 
@@ -275,6 +337,23 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Hyp
 
         trrw = sum(rw)
         c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + trrw) / c1
+        if !isnothing(cone.log_slack)
+            scale = v^2 * (abs(ϕ * p) + abs(q) + sum(abs, rw) / ζv + d * abs(p))
+            if cone.ill_scaled || abs(c2) <= cbrt(eps(Float64)) * scale
+                # Solve the arrowhead Schur complement in relative coordinates.
+                phi, z = cone.log_slack
+                vb, pb = big(v), big(p)
+                t = vb / z
+                b = big.(view(arr, 3:cone.dim, j)) .* w .+ vb * pb
+                gamma = vb / (vb + z)
+                qv = (vb * (q + (phi - d) * pb) + gamma * sum(b)) / (1 + d * gamma)
+                r = (b .+ t * qv) ./ (1 + t)
+                prod[2, j] = vb * qv
+                prod[1, j] = z^2 * pb + vb * ((phi - d) * qv + sum(r))
+                @. prod[3:end, j] = r * w
+                continue
+            end
+        end
         c3 = (c2 + ζ * v * p) / ζv
 
         prod[1, j] = ζ * ((v * (d * p * v + trrw) - d * c2) / ζv + ζ * p) + ϕ * c2
@@ -289,22 +368,29 @@ function dder3(cone::HypoPerLog{T}, dir::AbstractVector{T}) where {T <: Real}
     @assert cone.grad_updated
     v = cone.point[2]
     @views w = cone.point[3:end]
-    dder3 = cone.dder3
-    p = dir[1]
-    q = dir[2]
-    ζ = cone.ζ
-    d = length(w)
-    σ = cone.ϕ - d
+    p, q = dir[1], dir[2]
+    rwi = cone.tempw
+    @. @views rwi = dir[3:end] / w - q / v
+    if !isnothing(cone.log_slack)
+        n = muladd(cone.ϕ, q, -p) + v * sum(rwi)
+        scale = abs(p) + abs(cone.ϕ * q) + v * sum(abs, rwi)
+        if cone.ill_scaled || abs(n) <= cbrt(eps(Float64)) * scale
+            vb, qb = big(v), big(q)
+            rb = big.(view(dir, 3:cone.dim)) ./ w .- qb / vb
+            return perlog_third!(cone.dder3, big(p), qb, rb, vb, w, cone.log_slack...)
+        end
+    end
+    return perlog_third!(cone.dder3, p, q, rwi, v, w, cone.ϕ, cone.ζ)
+end
+
+function perlog_third!(dder3, p, q, rwi, v, w, phi, ζ)
+    σ = phi - length(w)
     viq = q / v
     vζi1 = (v + ζ) / ζ
-    rwi = cone.tempw
-
-    # the second derivative of ζ is -v * ∑ rwi²
-    @. @views rwi = dir[3:end] / w - viq
     tr1 = sum(rwi)
     tr2 = sum(abs2, rwi)
 
-    χ = (-p + cone.ϕ * q + tr1 * v) / ζ
+    χ = (-p + phi * q + tr1 * v) / ζ
     c1 = viq + χ
     c2 = (abs2(χ) + v * tr2 / (2 * ζ)) / ζ
     c3 = v * c1 / ζ + 2 * viq
