@@ -15,6 +15,7 @@ Epigraph of real or complex infinity norm cone of dimension `dim`.
 mutable struct EpiNormInf{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     use_dual_barrier::Bool
     dim::Int
+    near_face::Bool
     d::Int
     is_complex::Bool
 
@@ -140,6 +141,14 @@ function update_grad(cone::EpiNormInf{T}) where {T}
 
     @. mu = w / u
     @. zeta = T(0.5) * (u - remul(mu, w))
+    cone.near_face = T <: Union{Float32, Float64} && minimum(zeta) <= sqrt(sqrt(eps(T))) * u
+    if cone.near_face
+        for i in eachindex(w)
+            x = (u, real(w[i]), imag(w[i]))
+            hi, lo = lorentz_dot(x, x, false, true)
+            zeta[i] = ((hi + lo) / u) / 2
+        end
+    end
     cone.cu = (cone.d - 1) / u
 
     g[1] = cone.cu - sum(inv, zeta)
@@ -194,12 +203,81 @@ function update_hess(cone::EpiNormInf)
     return cone.hess
 end
 
+# Each (u, w_i) contributes a two- or three-dimensional Lorentz barrier.
+# Accumulate the arrowhead Schur numerator in two words: a dual weak RHS
+# can cancel almost all of its leading scalar against one active block.
+function infnorm_face_prod!(out, arr, cone, inverse)
+    u = cone.point[1]
+    step = cone.is_complex ? 2 : 1
+    @inbounds for j in axes(arr, 2)
+        p = arr[1, j]
+        total = inverse ? p : -(cone.d - 1) * (p / u) / u
+        residual = zero(p)
+        for i in eachindex(cone.w)
+            k = 2 + (i - 1) * step
+            wr, wi = reim(cone.w[i])
+            rr = arr[k, j]
+            ri = cone.is_complex ? arr[k + 1, j] : zero(p)
+            x = (u, wr, wi)
+            if inverse
+                den, dl = lorentz_dot(x, x, false, false)
+                n, nl = lorentz_dot((zero(u), wr, wi), (p, rr, ri), false, false)
+                num = 2u * n
+                high = num / den
+                low = (fma(-high, den, num) + (fma(2u, n, -num) + 2u * nl - high * dl)) / den
+                # Store the block part until the scalar Schur solve is complete.
+                for t in 1:step
+                    r, w = t == 1 ? (rr, wr) : (ri, wi)
+                    ur = u * r
+                    out[k + t - 1, j] = cone.zeta[i] * (fma(-high, w, ur) +
+                                                          (fma(u, r, -ur) - low * w))
+                end
+            else
+                den, dl = lorentz_dot(x, x, false, true)
+                den /= 2
+                dl /= 2
+                n, nl = lorentz_dot(x, (p, rr, ri), false, true)
+                high = zero(p)
+                low = zero(p)
+                for t in 0:step
+                    a, b = t == 0 ? (u, p) : t == 1 ? (-wr, -rr) : (-wi, -ri)
+                    na = n * a
+                    y = (fma(-den, b, na) + (fma(n, a, -na) + fma(nl, a, -dl * b))) / den / den
+                    if t == 0
+                        high = y
+                    else
+                        out[k + t - 1, j] = y
+                    end
+                end
+            end
+            s = total + high
+            d = s - total
+            residual += (total - (s - d)) + (high - d) + low
+            total = s
+        end
+        total += residual
+        if inverse
+            total = u * total / cone.Zu
+            for i in eachindex(cone.w)
+                k = 2 + (i - 1) * step
+                out[k, j] = muladd(total, real(cone.wumzi[i]), out[k, j])
+                if cone.is_complex
+                    out[k + 1, j] = muladd(total, imag(cone.wumzi[i]), out[k + 1, j])
+                end
+            end
+        end
+        out[1, j] = total
+    end
+    return out
+end
+
 function hess_prod!(
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
     cone::EpiNormInf{T, T},
 ) where {T}
     @assert cone.grad_updated
+    cone.near_face && return infnorm_face_prod!(prod, arr, cone, false)
     u = cone.point[1]
     mu = cone.mu
     zeta = cone.zeta
@@ -226,6 +304,7 @@ function hess_prod!(
     cone::EpiNormInf{T, Complex{T}},
 ) where {T}
     @assert cone.grad_updated
+    cone.near_face && return infnorm_face_prod!(prod, arr, cone, false)
     u = cone.point[1]
     mu = cone.mu
     zeta = cone.zeta
@@ -263,7 +342,7 @@ function update_inv_hess_aux(cone::EpiNormInf)
     @. wumzi = w / umz
 
     if !cone.is_complex
-        @. cone.zti = u - wumzi * w
+        @. cone.zti = u * (cone.zeta / umz)
     end
 
     return cone.inv_hess_aux_updated = true
@@ -315,6 +394,7 @@ function inv_hess_prod!(
     cone::EpiNormInf{T, T},
 ) where {T}
     cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    cone.near_face && return infnorm_face_prod!(prod, arr, cone, true)
     u = cone.point[1]
     wumzi = cone.wumzi
 
@@ -337,6 +417,7 @@ function inv_hess_prod!(
     cone::EpiNormInf{T, Complex{T}},
 ) where {T}
     cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    cone.near_face && return infnorm_face_prod!(prod, arr, cone, true)
     u = cone.point[1]
     w = cone.w
     wumzi = cone.wumzi
