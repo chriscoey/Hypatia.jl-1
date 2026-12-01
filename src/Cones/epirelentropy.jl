@@ -303,21 +303,26 @@ end
 
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiRelEntropy)
     cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    z = cone.z
+    sigma = cone.sigma
+    tau = cone.tau
+    rv = cone.temp1
+    rw = cone.temp2
 
-    @inbounds @views begin
-        u_arr = arr[1, :]
-        u_prod = prod[1, :]
-        v_arr = arr[cone.v_idxs, :]
-        v_prod = prod[cone.v_idxs, :]
-        w_arr = arr[cone.w_idxs, :]
-        w_prod = prod[cone.w_idxs, :]
-        @. u_prod = cone.Hiuu * u_arr
-        mul!(u_prod, v_arr', cone.Hiuv, true, true)
-        mul!(u_prod, w_arr', cone.Hiuw, true, true)
-        mul!(v_prod, cone.Hiuv, u_arr')
-        mul!(w_prod, cone.Hiuw, u_arr')
-        @. v_prod += cone.Hivv * v_arr + cone.Hivw * w_arr
-        @. w_prod += cone.Hivw * v_arr + cone.Hiww * w_arr
+    # the gradient of z is a = (1, z * sigma, z * tau) and H = a * a' / z² + D with
+    # D[1, :] = 0, so the v and w part is D⁻¹ * (arr - a * arr[1]) and the u part is
+    # z² * arr[1] - a' * prod
+    @inbounds for j in 1:size(arr, 2)
+        p = arr[1, j]
+        @views begin
+            @. rv = arr[cone.v_idxs, j] - z * sigma * p
+            @. rw = arr[cone.w_idxs, j] - z * tau * p
+            v_prod = prod[cone.v_idxs, j]
+            w_prod = prod[cone.w_idxs, j]
+        end
+        @. v_prod = cone.Hivv * rv + cone.Hivw * rw
+        @. w_prod = cone.Hivw * rv + cone.Hiww * rw
+        prod[1, j] = z * (z * p - dot(sigma, v_prod) - dot(tau, w_prod))
     end
 
     return prod
@@ -340,28 +345,16 @@ function dder3(cone::EpiRelEntropy, dir::AbstractVector)
     wdw = cone.temp1
     vdv = cone.temp2
 
-    i2z = inv(2 * z)
     @. wdw = w_dir / w
     @. vdv = v_dir / v
     const0 = (u_dir + dot(w, vdv)) / z + dot(tau, w_dir)
+    # the second derivative of z is -∑ w * (wdw - vdv)²
     const1 =
-        abs2(const0) +
-        sum(w[i] * abs2(vdv[i]) + w_dir[i] * (wdw[i] - 2 * vdv[i]) for i in eachindex(w)) /
-        (2 * z)
+        abs2(const0) + sum(w[i] * abs2(wdw[i] - vdv[i]) for i in eachindex(w)) / (2 * z)
     dder3[1] = const1 / z
 
-    # v
-    v_dder3 .= const1
-    @. v_dder3 += (const0 + vdv) * vdv - i2z * wdw * w_dir
-    @. v_dder3 *= w
-    @. v_dder3 += (z * vdv - w_dir) * vdv + (-const0 + i2z * w_dir) * w_dir
-    @. v_dder3 /= v
-    @. v_dder3 /= z
-
-    # w
-    @. w_dder3 = const1 * tau
-    @. w_dder3 += ((const0 - w * vdv / z) / z + (inv(w) + i2z) * wdw) * wdw
-    @. w_dder3 += (-const0 + w_dir / z - vdv / 2) / z * vdv
+    @. v_dder3 = (w * (const1 - (const0 + vdv) * (wdw - vdv)) / z + abs2(vdv)) / v
+    @. w_dder3 = const1 * tau + (const0 + (wdw + vdv) / 2) / z * (wdw - vdv) + abs2(wdw) / w
 
     return dder3
 end

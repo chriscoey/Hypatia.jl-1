@@ -257,20 +257,20 @@ function dder3(cone::HypoPerLog{T}, dir::AbstractVector{T}) where {T <: Real}
     vζi1 = (v + ζ) / ζ
     rwi = cone.tempw
 
-    @. @views rwi = dir[3:end] / w
+    # the second derivative of ζ is -v * ∑ rwi²
+    @. @views rwi = dir[3:end] / w - viq
     tr1 = sum(rwi)
     tr2 = sum(abs2, rwi)
 
-    χ = (-p + σ * q + tr1 * v) / ζ
-    c1 = (viq * (2 * tr1 - viq * d) - tr2) / (2 * ζ)
-    c2 = (abs2(χ) - v * c1) / ζ
-    c3 = -q * χ / ζ
-    c4 = (χ * v - q) / ζ
-    c5 = c3 + c2 * v
+    χ = (-p + cone.ϕ * q + tr1 * v) / ζ
+    c1 = viq + χ
+    c2 = (abs2(χ) + v * tr2 / (2 * ζ)) / ζ
+    c3 = v * c1 / ζ + 2 * viq
+    c4 = abs2(viq) + c2 * v
 
     dder3[1] = -c2
-    dder3[2] = c2 * σ + (abs2(viq) - d * c3 - c4 * tr1) / v - tr2 / ζ - c1
-    @. dder3[3:end] = (c5 + rwi * (c4 + vζi1 * rwi)) / w
+    dder3[2] = c2 * σ + abs2(viq) / v - (tr2 / 2 + tr1 * c1) / ζ
+    @. dder3[3:end] = (c4 + rwi * (c3 + vζi1 * rwi)) / w
 
     return dder3
 end
