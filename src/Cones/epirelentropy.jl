@@ -34,8 +34,7 @@ mutable struct EpiRelEntropy{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, SparseMatrixCSC{T, Int}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     lwv::Vector{T}
     tau::Vector{T}
@@ -144,6 +143,26 @@ function update_grad(cone::EpiRelEntropy)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+update_hess_fact(cone::EpiRelEntropy) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::EpiRelEntropy)
+    fill!(U, 0)
+    U[1, 1] = inv(cone.z)
+    @views U[1, cone.v_idxs] .= cone.sigma
+    @views U[1, cone.w_idxs] .= cone.tau
+    # After the slack row, each pair contributes q² + r² + t(q-r)²,
+    # where q = dvᵢ/vᵢ, r = dwᵢ/wᵢ and t = wᵢ/z.
+    @inbounds for (j, k) in zip(cone.v_idxs, cone.w_idxs)
+        v, w = cone.point[j], cone.point[k]
+        t = w / cone.z
+        b = sqrt(1 + t)
+        U[j, j] = b / v
+        U[j, k] = -(t / b) / w
+        U[k, k] = sqrt(1 + t / (1 + t)) / w
+    end
+    return U
 end
 
 function update_hess(cone::EpiRelEntropy{T}) where {T}
