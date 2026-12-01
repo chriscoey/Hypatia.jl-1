@@ -13,7 +13,7 @@ dimension `dim` in svec format.
 
     $(FUNCTIONNAME){T, R}(dim::Int, use_dual::Bool = false)
 """
-mutable struct HypoRootdetTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
+mutable struct HypoRootdetTri{T <: Real, R <: RealOrComplex{T}} <: DeterminantCone{T}
     use_dual_barrier::Bool
     dim::Int
     d::Int
@@ -34,8 +34,7 @@ mutable struct HypoRootdetTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::DeterminantGram{T, R}
 
     di::T
     ϕ::T
@@ -145,6 +144,11 @@ function update_grad(cone::HypoRootdetTri)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+function determinant_scales(cone::HypoRootdetTri{T}) where {T}
+    return (1, cone.ζ, one(T), zero(T), cone.ϕ * cone.di, one(T),
+            sqrt(1 + cone.η), one(T), zero(T))
 end
 
 function update_hess(cone::HypoRootdetTri)
