@@ -94,6 +94,26 @@ mutable struct PosSemidefTriSparse{I <: PSDSparseImpl, T <: Real, R <: RealOrCom
     end
 end
 
+# A single weak direction may cancel even when the radial check in
+# update_use_hess_prod_slow passes. Retry that column through the existing
+# sparse factor, preserving the selected backend and its sparsity pattern.
+function projected_metric_prod!(out, arr, c)
+    H = hess(c)
+    mul!(out, H, arr)
+    gain = maximum(i -> abs(H[i, i]), axes(H, 1))
+    threshold = c.dim * sqrt(eps(eltype(out))) * gain
+    @views for j in axes(arr, 2)
+        if norm(out[:, j], Inf) <= threshold * norm(arr[:, j], Inf)
+            factored_metric_prod!(out[:, j], arr[:, j], c)
+        end
+    end
+    return out
+end
+
+function hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::PosSemidefTriSparse)
+    return projected_metric_prod!(out, arr, c)
+end
+
 function reset_data(cone::PosSemidefTriSparse)
     return (
         cone.feas_updated =

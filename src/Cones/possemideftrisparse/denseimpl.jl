@@ -153,6 +153,14 @@ function hess_prod_slow!(
     cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
     @assert cone.hess_updated
     cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
+    return factored_metric_prod!(prod, arr, cone)
+end
+
+function factored_metric_prod!(
+    prod::AbstractVecOrMat,
+    arr::AbstractVecOrMat,
+    cone::PosSemidefTriSparse{PSDSparseDense},
+)
     @assert is_feas(cone)
     cache = get_cache(cone)
 
