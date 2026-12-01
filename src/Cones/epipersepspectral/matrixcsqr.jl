@@ -285,6 +285,7 @@ function hess_prod!(
     arr::AbstractVecOrMat{T},
     cone::EpiPerSepSpectral{<:MatrixCSqr{T}},
 ) where {T}
+    Base.mightalias(prod, arr) && (arr = copy(arr))
     cone.hess_aux_updated || update_hess_aux(cone)
     d = cone.d
     v = cone.point[2]
@@ -326,7 +327,7 @@ function hess_prod!(
         @views smat_to_svec!(prod[3:end, j], w2, cache.rt2)
     end
 
-    return prod
+    return refine_spectral_prod!(prod, arr, cone, false)
 end
 
 function update_inv_hess_aux(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
@@ -349,6 +350,53 @@ function update_inv_hess_aux(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
     cache.k3 = (inv(v) + dot(cache.w_λi, γ)) / v
 
     return cone.inv_hess_aux_updated = true
+end
+
+# In the eigenbasis of W the matrix curvature is diagonal in svec space.
+# Complete the squares in dv and the diagonal entries. Rotate the output
+# back so a phase or a change of basis within an eigenspace has no effect.
+use_sqrt_hess_oracles(::Int, ::EpiPerSepSpectral{<:MatrixCSqr}) = true
+
+function spectral_gram_prod!(prod, arr, cone, inverse::Bool)
+    cone.grad_updated || grad(cone)
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    c = get_cache(cone)
+    X, A, B = c.viw_X, c.w1, c.w2
+    scale = sqrt(c.k3)
+    @views for j in axes(arr, 2)
+        p, q = arr[1, j], arr[2, j]
+        svec_to_smat!(A, arr[3:end, j], c.rt2)
+        mul!(B, Hermitian(A), X)
+        mul!(A, X', B)
+        if inverse
+            @inbounds for i in 1:cone.d
+                A[i, i] = muladd(c.∇h[i], p, real(A[i, i]))
+            end
+            prod[1, j] = c.ζ * p
+            prod[2, j] = (muladd(c.σ, p, q) + sum(c.γ[i] * real(A[i, i]) for i in 1:cone.d)) / scale
+            @. A /= sqrt(c.θ)
+        else
+            normal = sum(c.∇h[i] * real(A[i, i]) for i in 1:cone.d)
+            prod[1, j] = (muladd(-c.σ, q, p) - normal) / c.ζ
+            prod[2, j] = scale * q
+            @inbounds for i in 1:cone.d
+                A[i, i] = muladd(-c.γ[i], q, real(A[i, i]))
+            end
+            @. A *= sqrt(c.θ)
+        end
+        mul!(B, X, Hermitian(A))
+        mul!(A, B, X')
+        smat_to_svec!(prod[3:end, j], A, c.rt2)
+    end
+    return prod
+end
+
+function sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiPerSepSpectral{<:MatrixCSqr})
+    return spectral_gram_prod!(prod, arr, cone, false)
+end
+
+function inv_sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiPerSepSpectral{<:MatrixCSqr})
+    return spectral_gram_prod!(prod, arr, cone, true)
 end
 
 function update_inv_hess(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
@@ -396,6 +444,7 @@ function inv_hess_prod!(
     arr::AbstractVecOrMat{T},
     cone::EpiPerSepSpectral{<:MatrixCSqr{T}},
 ) where {T}
+    Base.mightalias(prod, arr) && (arr = copy(arr))
     cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
     d = cone.d
     cache = get_cache(cone)
@@ -428,7 +477,7 @@ function inv_hess_prod!(
         @views smat_to_svec!(prod[3:end, j], r_X, cache.rt2)
     end
 
-    return prod
+    return refine_spectral_prod!(prod, arr, cone, true)
 end
 
 function update_dder3_aux(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}

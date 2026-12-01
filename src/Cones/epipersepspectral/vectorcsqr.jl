@@ -198,6 +198,7 @@ function hess_prod!(
     arr::AbstractVecOrMat{T},
     cone::EpiPerSepSpectral{VectorCSqr{T}},
 ) where {T}
+    Base.mightalias(prod, arr) && (arr = copy(arr))
     cone.hess_aux_updated || update_hess_aux(cone)
     v = cone.point[2]
     w = cone.w_view
@@ -225,7 +226,7 @@ function hess_prod!(
         @. prod[3:end, j] = c1 * ∇h + ξb + wi * r * wi
     end
 
-    return prod
+    return refine_spectral_prod!(prod, arr, cone, false)
 end
 
 function update_inv_hess_aux(cone::EpiPerSepSpectral{<:VectorCSqr})
@@ -294,6 +295,7 @@ function inv_hess_prod!(
     arr::AbstractVecOrMat{T},
     cone::EpiPerSepSpectral{VectorCSqr{T}},
 ) where {T}
+    Base.mightalias(prod, arr) && (arr = copy(arr))
     cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
     cache = get_cache(cone)
     m = cache.m
@@ -314,7 +316,7 @@ function inv_hess_prod!(
         @. @views prod[3:end, j] = p * α + cv * γ + m * r
     end
 
-    return prod
+    return refine_spectral_prod!(prod, arr, cone, true)
 end
 
 function update_dder3_aux(cone::EpiPerSepSpectral{<:VectorCSqr})

@@ -59,6 +59,7 @@ mutable struct EpiPerSepSpectral{Q <: ConeOfSquares, T <: Real} <: Cone{T}
     w_view::SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
     # read with get_cache, which asserts the concrete cache type
     cache::CSqrCache{T}
+    wide_oracle::Union{Nothing, Cone{BigFloat}}
 
     function EpiPerSepSpectral{Q, T}(
         h::SepSpectralFun,
@@ -76,6 +77,7 @@ mutable struct EpiPerSepSpectral{Q <: ConeOfSquares, T <: Real} <: Cone{T}
 end
 
 function reset_data(cone::EpiPerSepSpectral)
+    cone.wide_oracle = nothing
     return (
         cone.feas_updated =
             cone.grad_updated =
@@ -97,6 +99,37 @@ get_nu(cone::EpiPerSepSpectral) = 2 + cone.d
 
 include("vectorcsqr.jl")
 include("matrixcsqr.jl")
+
+wide_square_type(::Type{VectorCSqr{Float64}}) = VectorCSqr{BigFloat}
+function wide_square_type(::Type{MatrixCSqr{Float64, R}}) where {R}
+    return MatrixCSqr{BigFloat, R <: Real ? BigFloat : Complex{BigFloat}}
+end
+
+# A weak direction can cancel twice against the spectral normal. Evaluate
+# the same divided-difference action on the represented point for just
+# those columns. The eigenbasis is cached across products at this point.
+function refine_spectral_prod!(out, arr, c::EpiPerSepSpectral{Q, T}, inverse) where {Q, T}
+    T == Float64 && precision(BigFloat) >= 128 || return out
+    c.h isa Union{NegLogSSF, NegEntropySSF, NegSqrtSSF, NegPower01SSF, Power12SSF} || return out
+    gain = norm(inverse ? c.point : c.grad, Inf)^2
+    @views for j in axes(arr, 2)
+        dir = arr[:, j]
+        norm(out[:, j], Inf) > c.dim * sqrt(eps(T)) * gain * norm(dir, Inf) && continue
+        if isnothing(c.wide_oracle)
+            wide = EpiPerSepSpectral{wide_square_type(Q), BigFloat}(c.h, c.d)
+            setup_data!(wide)
+            load_point(wide, big.(c.point))
+            is_feas(wide) || return out
+            grad(wide)
+            c.wide_oracle = wide
+        end
+        wide = c.wide_oracle
+        rhs = big.(dir)
+        action = inverse ? inv_hess_prod! : hess_prod!
+        out[:, j] .= action(wide.vec1, rhs, wide)
+    end
+    return out
+end
 
 include("sepspectralfun.jl")
 
