@@ -33,8 +33,7 @@ mutable struct GeneralizedPower{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     u_idxs::UnitRange{Int}
     w_idxs::UnitRange{Int}
@@ -124,6 +123,71 @@ function update_grad(cone::GeneralizedPower)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+update_hess_fact(cone::GeneralizedPower) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::GeneralizedPower{T}) where {T}
+    α = cone.α
+    @views u = cone.point[cone.u_idxs]
+    @views w = cone.point[cone.w_idxs]
+    slack = cone.zw
+    t = cone.zwzwi
+    nw = norm(w)
+    tail_scale = sqrt(T(2)) / sqrt(slack)
+    # In relative u coordinates the leading block is D + k αα', where
+    # Dᵢ = 1 + tαᵢ and k = t²-1 = 4z‖w‖²/slack².
+    root_k = 2 * (sqrt(cone.z) / sqrt(slack)) * (nw / sqrt(slack))
+    prefix = one(T)
+    radial = zero(T)
+    @inbounds for i in eachindex(u)
+        d = 1 + t * α[i]
+        root_d = sqrt(d)
+        a = α[i] / root_d
+        next = hypot(prefix, root_k * a)
+        U[i, i] = (next / prefix) * root_d / u[i]
+        coeff = ((root_k * a) / next) * (root_k / prefix)
+        for j in (i + 1):length(u)
+            U[i, j] = coeff * α[j] / u[j]
+        end
+        cross = -2 * ((t + 1) / next) * (a / prefix)
+        @views @. U[i, cone.w_idxs] = cross * (w / slack)
+        radial += α[i] * ((t + α[i]) / d)
+        prefix = next
+    end
+
+    # The Schur complement is (2/slack)(I + (ρ-1) ee'), e = w/‖w‖.
+    # Its radial eigenvalue ratio is ρ = Σ αᵢ(t+αᵢ)/Dᵢ / prefix².
+    # A leading minor is ‖e_remaining‖² + ρ ‖e_eliminated‖²: accumulate
+    # the two parts separately to retain the final pivot near the boundary.
+    @views tail = U[cone.w_idxs, cone.w_idxs]
+    if iszero(nw)
+        fill!(tail, 0)
+        @inbounds for i in eachindex(w)
+            tail[i, i] = tail_scale
+        end
+        return U
+    end
+    root_radial = sqrt(radial) / prefix
+    suffix = zero(T)
+    @inbounds for i in reverse(eachindex(w))
+        tail[i, i] = suffix
+        suffix = hypot(suffix, w[i] / nw)
+    end
+    eliminated = zero(T)
+    pivot = one(T)
+    @inbounds for i in eachindex(w)
+        ei = w[i] / nw
+        eliminated = hypot(eliminated, ei)
+        next = hypot(tail[i, i], root_radial * eliminated)
+        tail[i, i] = (next / pivot) * tail_scale
+        coeff = ((root_radial - 1) * (root_radial + 1)) * (ei / pivot) / next
+        for j in (i + 1):length(w)
+            tail[i, j] = (coeff * (w[j] / nw)) * tail_scale
+        end
+        pivot = next
+    end
+    return U
 end
 
 function update_hess(cone::GeneralizedPower)
