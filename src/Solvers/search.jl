@@ -172,6 +172,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
         end
         searcher.cone_times[k] = time() - start_time
         if why != :accepted
+            isnothing(NT_FAILURE_OBSERVE[]) || NT_FAILURE_OBSERVE[](:search, k, why, cone_k)
             NT_DIAG[] && (NT_LAST_REJECT[] = "$(nameof(typeof(cone_k)))/$why")
             return false
         end

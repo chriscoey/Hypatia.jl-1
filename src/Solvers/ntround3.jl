@@ -250,9 +250,9 @@ function nt_cap!(step, R, cap, counter)
     return one(len)
 end
 
-function nt_fixed_scaling(c, s, z, mu, variant)
+function nt_fixed_scaling(c, s, z, mu, variant, width = 0)
     raw = variant in (10,22,23,24,25,26)
-    local_gap = !(variant in (10,22,23,24,29,31))
+    local_gap = !(variant in (10,22,23,24,29,31,32,33,34,35))
     radial = !(variant in (10,22))
     seed_cap = local_gap && variant != 26
     gram(c) = nt_r4_use_structured(variant) ? nt_r4_gram(c) : nt_gram(c)
@@ -309,6 +309,9 @@ function nt_fixed_scaling(c, s, z, mu, variant)
     ell = dot(p,q)
     min(b,ell) > 0 && isfinite(b) || nt_breakdown(:energy)
     alpha = radial ? sqrt(b/ell) : one(m)
+    if variant in (32,33,34,35)
+        return nt_native_polish(c, trial, p, q, rtmu, alpha, width, variant)
+    end
     t, v = Rp / alpha, gram_tsolve(R,q) * alpha
     if variant in (22,23)
         left, right = zero(p), zero(p)
@@ -320,7 +323,10 @@ function nt_fixed_scaling(c, s, z, mu, variant)
         right = v / sqrt(ell) - left
     end
     jden = 1 + dot(left,right)
-    jden > 0 && isfinite(jden) || nt_breakdown(:transport)
+    if !(jden > 0 && isfinite(jden))
+        isnothing(NT_FAILURE_OBSERVE[]) || NT_FAILURE_OBSERVE[](:transport, c, jden, (left,right,b,ell,alpha,p,q))
+        nt_breakdown(:transport)
+    end
     jac = nothing
     if variant in (11,13,15,16,21)
         n = length(p)

@@ -24,6 +24,9 @@ degrees 2/4 at the forward-only fifth-order trial. 21 is its dense control.
 22..26 and 28 ablate the polish, radial scale, seed, and numerator transport.
 27 transports polynomial centering. 29 applies repaired division to radial
 V6's raw tensor. 30/31 control for the polarization coordinates of 25/24.
+32/33 apply the polished metric through QRChol's native kernels at w. 33 adds
+the polished output and exact small-block division. 34/35 use the same two
+equations with a native base factor built from the analytic Gram by QR.
 NT_TOA[]: false disables both adjustment directions in CombinedStepper
 =#
 
@@ -31,6 +34,7 @@ NT_TOA[]: false disables both adjustment directions in CombinedStepper
 const NT_PROFILE = Ref(false)
 const NT_SETUP_NS = Ref(UInt64(0))
 const NT_DIV_NS = Ref(UInt64(0))
+const NT_FAILURE_OBSERVE = Ref{Any}(nothing)
 const NT_SEARCH_OBSERVE = Ref{Any}(nothing)
 const NT_DIAG = Ref(false)
 const NT_STOP = Ref("")
@@ -40,7 +44,7 @@ const NT_STAGE = Ref(:none)
 const NT_LAST_REJECT = Ref("")
 const NT_NATIVE_MATRIX = Ref(true)
 const NT_STRUCT_POWER = Ref(true)
-nt_r4_candidate(v) = v in (17,18,19,20,21,27,29)
+nt_r4_candidate(v) = v in (17,18,19,20,21,27,29,32,33,34,35)
 nt_r4_use_structured(v) = NT_STRUCT_POWER[] && nt_r4_candidate(v)
 nt_r4_gram(c) = nt_gram(c)
 const NT_VARIANT = Ref(0)
@@ -303,6 +307,7 @@ end
 include("ntmixed.jl")
 include("ntround3.jl")
 include("ntpowergram.jl")
+include("ntround6.jl")
 
 # ---- refresh per iteration ----
 
@@ -335,8 +340,8 @@ function nt_update!(solver::Solver{T}) where {T}
             scaling = NT_REFERENCE_BITS[] > 0 && NT_VARIANT[] != 4 ? nt_reference_scaling : nt_mixed_scaling
             if NT_VARIANT[] >= 10
                 NT_CENTER_GRAD[cone_k] = copy(Cones.grad(cone_k))
-                NT_QR_SQRT[cone_k] = true
-                sc = nt_fixed_scaling(cone_k,s,z,solver.mu,NT_VARIANT[])
+                sc = nt_fixed_scaling(cone_k,s,z,solver.mu,NT_VARIANT[],length(solver.syssolver.Q2div))
+                NT_QR_SQRT[cone_k] = !(sc isa NTNativePolish) || !isempty(sc.factor_axis)
             elseif NT_VARIANT[] == 9
                 # Preserve V6's sqrt/product choice at the accepted point.
                 NT_CENTER_GRAD[cone_k] = copy(Cones.grad(cone_k))
