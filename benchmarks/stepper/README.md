@@ -4,6 +4,45 @@ Scripts in this directory are used for comparing stepping procedures in Hypatia
 on problems in the `examples/` folder.
 The following instructions should work from a Linux/macOS shell/terminal.
 
+## All-cone CombinedStepper ladder
+
+From the checkout root, use Julia 1.11 or newer. The examples environment resolves Hypatia from this checkout. The ten compressed CBLIB files listed below must be in one directory.
+
+```sh
+julia -t1 --project=examples -e 'using Pkg; Pkg.instantiate()'
+julia -t1 --project=examples benchmarks/stepper/run.jl --list
+julia -t1 --project=examples benchmarks/stepper/run.jl \
+  --cblib "$CBLIB_DIR" --configs 0,1,2,3,4,5,6,7,fifth,transport,exact \
+  --tolerances default,1e-10 --output results/stepper.csv
+```
+
+The full matrix has 396 models and 8,712 rows on the round-7 catalog. Each process verifies one Julia thread and sets BLAS to one thread. To run eight independent shards, with one writer per output file, use the following shell commands. Repeating the command resumes completed rows. The CSV stores the checkout SHA and a content hash of the tracked solver, examples and driver inputs. A different source or measurement mode requires a separate output file.
+
+```sh
+export HYPATIA_CBLIB_DIR="$CBLIB_DIR"
+for i in 1 2 3 4 5 6 7 8; do
+  julia -t1 --project=examples benchmarks/stepper/run.jl \
+    --shard "$i/8" --output results/stepper.csv > "stepper-$i.log" 2>&1 &
+done
+wait
+```
+
+The default config and tolerance lists in shard mode are the full lists above. Each worker writes `results/stepper.i-of-8.csv` by atomic replacement after every row. Pass `--instances JuMP/signomialmin/1,CBLIB/expdesign_D_8_4` to select model IDs printed by `--list`. Sharding strides the selected model list before solving. `--counts-only` skips the phase instrumentation and leaves time fields empty. No-argument invocation retains the historical benchmark below.
+
+| Config | Change from the preceding numbered rung |
+|---|---|
+| 0 | Master CombinedStepper |
+| 1 | N1 point and its native Hessian, master adjustments at the accepted point |
+| 2 | Matched mixed third derivative |
+| 3 | Degree-two division and scalar gap repair |
+| 4 | Rank-two secant polish |
+| 5 | Radial normalization |
+| 6 | Gram-coordinate evaluation of mixed products |
+| 7 | Homogeneous output modification |
+| fifth, transport, exact | Rung 3 with the forward fifth point, with transport, or with the native NT point for supported self-scaled types, respectively |
+
+The driver preserves the example formulation and random seed. Default means native solver tolerances. Tight sets feasibility and both optimality tolerances to `1e-10`. Objective uses the example's optimization sense. Solve seconds come from Hypatia, setup seconds cover constructing the point and metric, corrector seconds exclude the polynomial division, and division seconds cover its two applications of the mixed tensor and the scalar gap repair. The instrumented phases are contained in solve time. Native KKT factorization and line search are included in solve time. Timings include any first-use compilation inside a solve. A build or solver exception is recorded with its diagnostic.
+
 ## install Julia and dependencies
 
 Download the CBLIB instances (see https://cblib.zib.de/download/readme.txt)

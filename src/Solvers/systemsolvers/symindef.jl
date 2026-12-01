@@ -66,6 +66,9 @@ mutable struct SymIndefSparseSystemSolver{T <: Real} <: SymIndefSystemSolver{T}
     lhs_sub::SparseMatrixCSC{T}
     fact_cache::SparseSymCache{T}
     hess_idxs::Vector
+    border::Bool
+    border_rhs::Vector{T}
+    border_sol::Vector{T}
     rhs_sub::Point{T}
     sol_sub::Point{T}
     sol_const::Point{T}
@@ -143,6 +146,20 @@ function load(syssolver::SymIndefSparseSystemSolver{T}, solver::Solver{T}) where
     Is = convert(Vector{Ti}, Is)
     Js = convert(Vector{Ti}, Js)
     dim = size(lhs_sub, 1)
+    opts = solver.stepper isa CombinedStepper ? solver.stepper.ladder : LadderOptions()
+    syssolver.border = opts.polish || opts.transport
+    if syssolver.border
+        for (k,idxs) in enumerate(cone_idxs)
+            r = dim+2k-1
+            for j in n+p .+ idxs
+                append!(Is,(r,r+1)); append!(Js,(j,j)); append!(Vs,(one(T),one(T)))
+            end
+            append!(Is,(r,r+1,r+1)); append!(Js,(r,r,r+1)); append!(Vs,(one(T),one(T),zero(T)))
+        end
+        dim += 2length(cones)
+        syssolver.border_rhs = zeros(T,dim)
+        syssolver.border_sol = zeros(T,dim)
+    end
     lhs_sub = syssolver.lhs_sub = sparse(Is, Js, Vs, dim, dim)
 
     # cache indices of nonzeros of Hessians in sparse LHS nonzeros vector
@@ -181,7 +198,20 @@ end
 
 function update_lhs(syssolver::SymIndefSparseSystemSolver, solver::Solver)
     for (k, cone_k) in enumerate(solver.model.cones)
-        H_k = (Cones.use_dual_barrier(cone_k) ? Cones.hess(cone_k) : Cones.inv_hess(cone_k))
+        base = cone_k isa LadderMetric ? cone_k.cone : cone_k
+        inverse = !Cones.use_dual_barrier(base)
+        H_k = (inverse ? Cones.inv_hess : Cones.hess)(base)
+        if syssolver.border
+            model = solver.model
+            a,v,b = ladder_rank(cone_k,inverse)
+            r = model.n+model.p+model.q+2k-1
+            K = syssolver.lhs_sub
+            for (i,j) in enumerate(model.cone_idxs[k])
+                K[r,model.n+model.p+j] = a[i]
+                K[r+1,model.n+model.p+j] = v[i]
+            end
+            K[r,r] = -b
+        end
         for j in 1:Cones.dimension(cone_k)
             nz_rows = (
                 if Cones.use_dual_barrier(cone_k)
@@ -206,7 +236,14 @@ function solve_subsystem3(
     sol::Point,
     rhs::Point,
 )
-    inv_prod(syssolver.fact_cache, sol.vec, syssolver.lhs_sub, rhs.vec)
+    if syssolver.border
+        b,x = syssolver.border_rhs,syssolver.border_sol
+        copyto!(b,1,rhs.vec,1,length(rhs.vec))
+        inv_prod(syssolver.fact_cache,x,syssolver.lhs_sub,b)
+        copyto!(sol.vec,1,x,1,length(sol.vec))
+    else
+        inv_prod(syssolver.fact_cache, sol.vec, syssolver.lhs_sub, rhs.vec)
+    end
     return sol
 end
 
