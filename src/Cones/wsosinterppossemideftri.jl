@@ -43,6 +43,7 @@ mutable struct WSOSInterpPosSemidefTri{T <: Real} <: Cone{T}
 
     rt2::T
     rt2i::T
+    wide_oracle::Union{Nothing, Cone{BigFloat}}
     tempU::Vector{T}
     tempLRLR::Vector{Symmetric{T, Matrix{T}}}
     tempLRLR2::Vector{Matrix{T}}
@@ -78,6 +79,7 @@ mutable struct WSOSInterpPosSemidefTri{T <: Real} <: Cone{T}
 end
 
 function reset_data(cone::WSOSInterpPosSemidefTri)
+    cone.wide_oracle = nothing
     return (
         cone.feas_updated =
             cone.grad_updated =
@@ -269,6 +271,42 @@ function update_hess(cone::WSOSInterpPosSemidefTri{T}) where {T <: Real}
     return cone.hess
 end
 
+function update_hess_fact(c::WSOSInterpPosSemidefTri{T}) where {T}
+    return interpolation_factor!(c, T)
+end
+
+# A diagonal matrix coordinate lifts to b_p b_p'. An off-diagonal svec
+# coordinate lifts to (b_p b_q' + b_q b_p') / √2 at each interpolant.
+function interpolation_gram_row!(row, B, i, j, component, rt2, c::WSOSInterpPosSemidefTri)
+    m = 0
+    for q in 1:c.R, p in 1:q, u in 1:c.U
+        a = (p - 1) * c.U + u
+        b = (q - 1) * c.U + u
+        z = B[i, a] * B[j, b]
+        p == q || (z = (z + B[i, b] * B[j, a]) / rt2)
+        m += 1
+        row[m] = i == j ? z : rt2 * z
+    end
+    return row
+end
+
+function wide_interpolation_cone(c::WSOSInterpPosSemidefTri{Float64})
+    return WSOSInterpPosSemidefTri{BigFloat}(c.R, c.U, [big.(P) for P in c.Ps])
+end
+
+function hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::WSOSInterpPosSemidefTri)
+    Base.mightalias(out, arr) && (arr = copy(arr))
+    mul!(out, hess(c), arr)
+    return refine_interpolation!(out, arr, c, false)
+end
+
+function inv_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, c::WSOSInterpPosSemidefTri)
+    Base.mightalias(out, arr) && (arr = copy(arr))
+    update_hess_fact(c)
+    ldiv!(out, c.hess_fact, arr)
+    return refine_interpolation!(out, arr, c, true)
+end
+
 function hess_prod_slow!(
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
@@ -277,7 +315,8 @@ function hess_prod_slow!(
     cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
     @assert cone.hess_updated
     cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
-    return partial_prod!(prod, arr, false, cone)
+    partial_prod!(prod, arr, false, cone)
+    return refine_interpolation!(prod, arr, cone, false)
 end
 
 function dder3(cone::WSOSInterpPosSemidefTri, dir::AbstractVector)
