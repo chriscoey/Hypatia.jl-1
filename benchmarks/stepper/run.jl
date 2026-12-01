@@ -150,7 +150,7 @@ function main(args=ARGS)
         todo=[(v,t) for t in tols for v in ids if !((sha,source,j.id,v,t,profile) in done)]
         isempty(todo) && continue
         m,sign,msg=try
-            model,sgn=build(j);(model,sgn,"")
+            model,sgn=Base.invokelatest(build,j);(model,sgn,"")
         catch err
             err isa InterruptException && rethrow()
             (nothing,1,sprint(showerror,err))
