@@ -36,10 +36,8 @@ mutable struct WSOSInterpPosSemidefTri{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
-    use_hess_prod_slow::Bool
-    use_hess_prod_slow_updated::Bool
+    gram_panel::Matrix{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     rt2::T
     rt2i::T
@@ -83,9 +81,7 @@ function reset_data(cone::WSOSInterpPosSemidefTri)
             cone.grad_updated =
                 cone.hess_updated =
                     cone.inv_hess_updated =
-                        cone.hess_fact_updated =
-                            cone.use_hess_prod_slow =
-                                cone.use_hess_prod_slow_updated = false
+                        cone.hess_fact_updated = false
     )
 end
 
@@ -269,14 +265,31 @@ function update_hess(cone::WSOSInterpPosSemidefTri{T}) where {T <: Real}
     return cone.hess
 end
 
-function hess_prod_slow!(
+update_hess_fact(cone::WSOSInterpPosSemidefTri) = update_gram_fact(cone)
+
+function hess_gram_upper!(U, cone::WSOSInterpPosSemidefTri)
+    return interpolation_gram_upper!(U, cone)
+end
+
+# Lift an off-diagonal matrix coordinate to (bₚb_q' + b_qbₚ') / √2.
+function interpolation_gram_row!(row, B, i, j, component, rt2, c::WSOSInterpPosSemidefTri)
+    m = 0
+    for q in 1:c.R, p in 1:q, u in 1:c.U
+        a = (p - 1) * c.U + u
+        b = (q - 1) * c.U + u
+        z = B[i, a] * B[j, b]
+        p == q || (z = (z + B[i, b] * B[j, a]) / rt2)
+        m += 1
+        row[m] = i == j ? z : rt2 * z
+    end
+    return row
+end
+
+function hess_prod!(
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
     cone::WSOSInterpPosSemidefTri,
 )
-    cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
-    @assert cone.hess_updated
-    cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
     return partial_prod!(prod, arr, false, cone)
 end
 
