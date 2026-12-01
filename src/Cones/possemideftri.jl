@@ -132,9 +132,32 @@ function update_inv_hess(cone::PosSemidefTri)
     return cone.inv_hess
 end
 
+# Congruence can discard two powers of the condition number for a weak RHS.
+# Re-evaluate only a cancellation-dominated column, including the irrational
+# svec scale of its represented input. Keep the point factor across columns.
+function refine_psd_column!(out, dir, cone::PosSemidefTri{Float64, R}, gain, inverse, W) where {R}
+    bound = cone.side * sqrt(eps(Float64)) * norm(dir, Inf) * gain
+    norm(out, Inf) / gain > bound && return W
+    precision(BigFloat) >= 128 || return W
+    rt2 = sqrt(big(2))
+    S = R <: Real ? BigFloat : Complex{BigFloat}
+    if isnothing(W)
+        A = Hermitian(svec_to_smat!(Matrix{S}(undef, cone.side, cone.side), big.(cone.point), rt2))
+        W = inverse ? A : cholesky(A; check = false)
+    end
+    !inverse && !issuccess(W) && return W
+    D = Hermitian(svec_to_smat!(Matrix{S}(undef, cone.side, cone.side), big.(dir), rt2))
+    result = inverse ? W * D * W : (W \ Matrix(D)) / W
+    out .= smat_to_svec!(similar(dir, BigFloat), result, rt2)
+    return W
+end
+
 function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::PosSemidefTri)
     @assert is_feas(cone)
 
+    Base.mightalias(prod, arr) && (arr = copy(arr))
+    wide = nothing
+    gain = eltype(arr) == Float64 ? norm(grad(cone), Inf) : zero(eltype(arr))
     @inbounds for i in 1:size(arr, 2)
         svec_to_smat!(cone.mat4, view(arr, :, i), cone.rt2)
         copytri!(cone.mat4, 'U', true)
@@ -143,7 +166,11 @@ function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::PosSemi
         # reading only one triangle turns the skew part of the rounding error into an
         # error up to cond(X) times larger in the local norm
         hermitianpart!(cone.mat4)
-        smat_to_svec!(view(prod, :, i), cone.mat4, cone.rt2)
+        out = view(prod, :, i)
+        smat_to_svec!(out, cone.mat4, cone.rt2)
+        if cone isa PosSemidefTri{Float64}
+            wide = refine_psd_column!(out, view(arr, :, i), cone, gain, false, wide)
+        end
     end
 
     return prod
@@ -152,6 +179,9 @@ end
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::PosSemidefTri)
     @assert is_feas(cone)
 
+    Base.mightalias(prod, arr) && (arr = copy(arr))
+    wide = nothing
+    gain = eltype(arr) == Float64 ? norm(cone.point, Inf) : zero(eltype(arr))
     @inbounds for i in 1:size(arr, 2)
         svec_to_smat!(cone.mat4, view(arr, :, i), cone.rt2)
         copytri!(cone.mat4, 'U', true)
@@ -163,7 +193,11 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Pos
         rmul!(cone.mat4, cone.fact_mat.U)
         lmul!(cone.fact_mat.U', cone.mat4)
         hermitianpart!(cone.mat4)
-        smat_to_svec!(view(prod, :, i), cone.mat4, cone.rt2)
+        out = view(prod, :, i)
+        smat_to_svec!(out, cone.mat4, cone.rt2)
+        if cone isa PosSemidefTri{Float64}
+            wide = refine_psd_column!(out, view(arr, :, i), cone, gain, true, wide)
+        end
     end
 
     return prod
