@@ -122,7 +122,7 @@ function apply_lhs(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
         if sc === nothing
             Cones.hess_prod_slow!(s_res_k, dir.primal_views[k], cone_k)
         else
-            nt_prod!(s_res_k, dir.primal_views[k], sc)
+            nt_refine_prod!(s_res_k, dir.primal_views[k], sc)
         end
         @. s_res_k += dir.dual_views[k]
     end

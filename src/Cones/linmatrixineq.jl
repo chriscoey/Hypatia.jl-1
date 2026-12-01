@@ -144,22 +144,17 @@ end
 function update_hess(cone::LinMatrixIneq)
     @assert cone.grad_updated
     isdefined(cone, :hess) || alloc_hess!(cone)
-    H = cone.hess.data
-
-    if cone.is_sparse
-        sumAinvAs = cone.sparsesumAinvAs
-        @inbounds for i in 1:(cone.dim), j in i:(cone.dim)
-            H[i, j] = real(dot(Hermitian(sumAinvAs[i]), Hermitian(sumAinvAs[j])))
-        end
-    else
-        sumAinvAs = cone.densesumAinvAs
-        @inbounds for i in 1:(cone.dim), j in i:(cone.dim)
-            H[i, j] = real(dot(Hermitian(sumAinvAs[i]), Hermitian(sumAinvAs[j])))
-        end
-    end
-
+    coeffs = cone.is_sparse ? cone.sparsesumAinvAs : cone.densesumAinvAs
+    weighted_hess!(cone.hess.data, coeffs, cone)
     cone.hess_updated = true
     return cone.hess
+end
+
+function weighted_hess!(H, coeffs, cone::LinMatrixIneq)
+    @inbounds for i in 1:cone.dim, j in i:cone.dim
+        H[i, j] = real(dot(Hermitian(coeffs[i]), Hermitian(coeffs[j])))
+    end
+    return H
 end
 
 function hess_prod_slow!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::LinMatrixIneq)

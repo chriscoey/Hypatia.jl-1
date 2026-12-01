@@ -321,6 +321,10 @@ function nt_update!(solver::Solver{T}) where {T}
             end
             continue
         end
+        if sc isa StructuredNT && !RECON_AUDIT[]
+            NT_SCAL[cone_k] = sc
+            continue
+        end
         Ws = nt_prod!(zeros(T, length(s)), collect(s), sc)
         key = sc isa ReconScale ? :recon_secant : sc isa LiftScale ? :lift_secant :
             mixed ? :mixed_secant : :symmetric_secant

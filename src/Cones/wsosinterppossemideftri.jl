@@ -222,7 +222,12 @@ end
 function update_hess(cone::WSOSInterpPosSemidefTri{T}) where {T <: Real}
     @assert cone.grad_updated
     isdefined(cone, :hess) || alloc_hess!(cone)
-    H = cone.hess.data
+    weighted_hess!(cone.hess.data, cone.ΛFLP, cone, true)
+    cone.hess_updated = true
+    return cone.hess
+end
+
+function weighted_hess!(H, frames, cone::WSOSInterpPosSemidefTri{T}, triangular=false) where {T}
     R = cone.R
     U = cone.U
     PΛiP_blocks = cone.PΛiP_blocks_U
@@ -231,11 +236,11 @@ function update_hess(cone::WSOSInterpPosSemidefTri{T}) where {T <: Real}
     @inbounds for k in eachindex(cone.Ps)
         L = size(cone.Ps[k], 2)
         # PΛiP = ΛFLP' * ΛFLP
-        ΛFLP = cone.ΛFLP[k]
+        ΛFLP = frames[k]
         for p in 1:R, q in p:R
-            # since ΛFLP is block lower triangular rows only from max(p,q)
-            # start making a nonzero contribution to the product
-            row_range = ((q - 1) * L + 1):(L * R)
+            # The native frame is block lower triangular. An NT rotation
+            # mixes all rows, including those above the native block diagonal.
+            row_range = (triangular ? (q - 1) * L + 1 : 1):(L * R)
             @views mul!(
                 PΛiP_blocks[p, q],
                 ΛFLP[row_range, block_idxs(U, p)]',
@@ -265,8 +270,7 @@ function update_hess(cone::WSOSInterpPosSemidefTri{T}) where {T <: Real}
         end
     end
 
-    cone.hess_updated = true
-    return cone.hess
+    return H
 end
 
 function hess_prod_slow!(

@@ -10,7 +10,9 @@ const RECON_FAILURE = Ref("")
 const RECON_AUDIT = Ref(true)
 const RECON_OBSERVE = Ref(false) # passive checks on other policies
 const RECON_CAPTURE = Ref{Any}(nothing)
-const RECON_FACTOR = Ref(:qr) # fixed for a solve; :chol is the structured comparison
+const RECON_METRIC_INSPECT = Ref{Any}(nothing) # pointwise replay for the costing experiment
+const RECON_FACTOR = Ref(:default) # fixed for a solve, with explicit Round 2 controls
+recon_factor(hkm) = RECON_FACTOR[] == :default ? (hkm ? :qr : :native) : RECON_FACTOR[]
 recon_time!(key,t) = (RECON_STATS[key] = get(RECON_STATS,key,UInt64(0)) + (time_ns()-t))
 function recon_reset!()
     empty!(RECON_CERT)
@@ -121,11 +123,18 @@ function recon_snapshot!(model,point,mu,iter)
     for (k,c) in enumerate(model.cones)
         c isa LiftCone || continue
         t = time_ns()
-        frames = native_frames(c)
+        structured = reconstructing() && recon_factor(NT_VARIANT[] == RECON_HKM) == :native
+        frames = structured ? structured_frames(c) : native_frames(c)
         # At the initial central pair the residual vanishes analytically.
         u = iter==0 ? zeros(eltype(c.point),c.dim) : c.vec2
-        Bs = [frame_apply(f,u)+I for f in frames]
-        reconstructing() && (RECON_CERT[c] = (frames,Bs))
+        Bs = if structured && iszero(iter)
+            identity_certificates(frames)
+        elseif structured
+            structured_certificates(c,frames,u)
+        else
+            [frame_apply(f,u)+I for f in frames]
+        end
+        reconstructing() && (RECON_CERT[c] = (frames,Bs,iszero(iter)))
         recon_time!(:reconstruct,t)
         t = time_ns()
         bad = count(B -> !(all(isfinite,B) && isposdef(Hermitian(B))),Bs)
@@ -161,11 +170,17 @@ struct ReconMetricFailure <: Exception end
 
 function recon_scaling(c,mu,hkm)
     t = time_ns()
-    frames,Bs = pop!(RECON_CERT,c)
+    frames,Bs,central = pop!(RECON_CERT,c)
+    policy = recon_factor(hkm)
     # In the normalized cone frame T_p, the certificate is C = B / mu.
     # NT uses the Hermitian Gram of C^(1/4) T_p(h) C^(1/4), in its eigenbasis.
     # HKM uses the real Gram of chol(C).U * T_p(h).
-    if hkm
+    if policy == :native
+        hkm && throw(ArgumentError("native factor experiment is for reconstructed NT"))
+        sc = structured_nt(c,frames,Bs,mu,central)
+        recon_time!(:assembly,t)
+        return sc
+    elseif hkm
         basis, base = frames, Bs
     else
         eig = eigen.(Hermitian.(Bs))
@@ -176,8 +191,8 @@ function recon_scaling(c,mu,hkm)
         base = [sqrt.(e.values) for e in eig]
         basis = [frame_rotate(f,e.vectors * Diagonal(sqrt.(v))) for (f,e,v) in zip(frames,eig,base)]
     end
-    if RECON_FACTOR[] in (:qr,:fullqr)
-        if RECON_FACTOR[] == :fullqr
+    if policy in (:qr,:fullqr)
+        if policy == :fullqr
             V = real_columns(vcat([embedding(f,hkm ? cholesky(Hermitian(B)).U : I) for (f,B) in zip(basis,Bs)]...))
         elseif hkm
             V = vcat([hkm_embedding(f,cholesky(Hermitian(B)).U) for (f,B) in zip(basis,Bs)]...)
@@ -189,9 +204,12 @@ function recon_scaling(c,mu,hkm)
             RECON_FAILURE[] = "metric_qr"
             throw(ReconMetricFailure())
         end
-    elseif RECON_FACTOR[] == :chol
+    elseif policy == :chol
         M = hkm ? sum(frame_hkm(f,B) for (f,B) in zip(basis,Bs)) : sum(frame_gram,basis)
         fact = cholesky(Symmetric(M);check=false)
+        if !issuccess(fact) && RECON_METRIC_INSPECT[] !== nothing
+            RECON_METRIC_INSPECT[](c,frames,Bs,basis,M,fact)
+        end
         if !issuccess(fact)
             RECON_FAILURE[] = "metric_cholesky"
             recon_time!(:assembly,t)
@@ -209,7 +227,8 @@ nt_prod!(out,x,sc::ReconScale) = mul!(out,sc.U',sc.U*x)
 nt_sqrt_prod!(out,x,sc::ReconScale) = mul!(out,sc.U,x)
 nt_invprod!(out,x,sc::ReconScale) = copyto!(out,sc.U \ (sc.U' \ x))
 nt_invsqrt!(out,x,sc::ReconScale) = copyto!(out,sc.U' \ x)
-function recon_corrector(sc,ds,center)
+recon_corrector(sc,ds,center) = recon_general_corrector(sc,ds,center)
+function recon_general_corrector(sc,ds,center)
     t = time_ns()
     # Recover the dual matrix direction v at the same target as this pure
     # step, then apply the projected quadratic product in its own scaling.
@@ -230,3 +249,5 @@ end
 nt_adjust(sc,ds,dz,center) = nt_corr(sc,ds,dz)
 nt_adjust(sc::LiftScale,ds,dz,center) = lift_corrector(sc,center ? :centadj : :predadj)
 nt_adjust(sc::ReconScale,ds,dz,center) = recon_corrector(sc,ds,center)
+
+include("ntstructured.jl")

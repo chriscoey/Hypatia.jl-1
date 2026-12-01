@@ -153,13 +153,20 @@ end
 function update_hess(cone::WSOSInterpNonnegative)
     @assert cone.grad_updated
     isdefined(cone, :hess) || alloc_hess!(cone)
+    weighted_hess!(cone.hess.data, cone.ΛFLP, cone)
+    cone.hess_updated = true
+    return cone.hess
+end
+
+# Upper triangle of the compressed Gram operator for the supplied row factors.
+function weighted_hess!(H, frames, cone::WSOSInterpNonnegative)
     UU = cone.tempUU
     KU = cone.tempKU
 
-    cone.hess .= 0
+    fill!(H, 0)
     k1 = 0
     @inbounds for k in eachindex(cone.Ps)
-        ΛFLPk = cone.ΛFLP[k]
+        ΛFLPk = frames[k]
         if size(ΛFLPk, 1) == 1
             # a 1x1 Λ gives a rank one term, added below with the others in one update
             k1 += 1
@@ -168,13 +175,12 @@ function update_hess(cone::WSOSInterpNonnegative)
         end
         outer_prod!(ΛFLPk, UU, true, false)
         for j in 1:(cone.dim), i in 1:j
-            cone.hess.data[i, j] += abs2(UU[i, j])
+            H[i, j] += abs2(UU[i, j])
         end
     end
-    iszero(k1) || outer_prod!(KU, cone.hess.data, true, true)
+    iszero(k1) || outer_prod!(KU, H, true, true)
 
-    cone.hess_updated = true
-    return cone.hess
+    return H
 end
 
 function hess_prod_slow!(
