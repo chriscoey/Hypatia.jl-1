@@ -50,8 +50,7 @@ mutable struct EpiTrRelEntropyTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     W_sim::Matrix{R}
     V_λ_log::Vector{T}
     W_λ_log::Vector{T}
-    V_log::Matrix{R}
-    W_log::Matrix{R}
+    VW_overlap::Matrix{R}
     WV_log::Matrix{R}
     z::T
     Δ2_V::Matrix{T}
@@ -78,7 +77,6 @@ mutable struct EpiTrRelEntropyTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     Vvd::Vector{T}
     Wwd::Vector{T}
     VWwd::Vector{T}
-    centered_dir::Vector{T}
     VWvd::Vector{T}
 
     function EpiTrRelEntropyTri{T, R}(
@@ -123,8 +121,7 @@ function setup_extra_data!(
     cone.W_sim = zeros(R, d, d)
     cone.V_λ_log = zeros(T, d)
     cone.W_λ_log = zeros(T, d)
-    cone.V_log = zeros(R, d, d)
-    cone.W_log = zeros(R, d, d)
+    cone.VW_overlap = zeros(R, d, d)
     cone.WV_log = zeros(R, d, d)
     cone.Δ2_V = zeros(T, d, d)
     cone.Δ2_W = zeros(T, d, d)
@@ -150,7 +147,6 @@ function setup_extra_data!(
     cone.Vvd = zeros(T, vw_dim)
     cone.Wwd = zeros(T, vw_dim)
     cone.VWwd = zeros(T, vw_dim)
-    cone.centered_dir = zeros(T, cone.dim)
     cone.VWvd = zeros(T, vw_dim)
     return
 end
@@ -194,13 +190,13 @@ function update_feas(
             for (fact, λ_log, X_log) in zip(
                 (V_fact, W_fact),
                 (cone.V_λ_log, cone.W_λ_log),
-                (cone.V_log, cone.W_log),
+                (cone.mat2, cone.WV_log),
             )
                 (λ, vecs) = fact
                 @. λ_log = log(λ)
                 spectral_outer!(X_log, vecs, λ_log, cone.mat)
             end
-            @. cone.WV_log = cone.W_log - cone.V_log
+            cone.WV_log .-= cone.mat2
             cone.z = point[1] - dot(WH, Hermitian(cone.WV_log, :U))
             cone.is_feas = (cone.z > 0)
         end
@@ -245,7 +241,8 @@ function update_grad(
 
     Δ2!(Δ2_V, V_λ)
 
-    spectral_outer!(W_sim, V_vecs', Hermitian(cone.W, :U), mat)
+    mul!(cone.VW_overlap, V_vecs', W_vecs)
+    spectral_outer!(W_sim, cone.VW_overlap, W_λ, mat)
     @. mat = W_sim * Δ2_V
     spectral_outer!(mat2, V_vecs, Hermitian(mat, :U), mat3)
     @. mat2 *= zi
@@ -422,7 +419,7 @@ function dder3(
 
     # z is homogeneous of degree one. For dir = a*x + e, z″[dir,·] =
     # z″[e,·] and z‴[dir,dir,·] = z‴[e,e,·] - 2a*z″[e,·].
-    # Penalize the Euclidean radial fit by (z / λmin)² to protect the logdet terms.
+    # Center the matrix directions against the factored point in their eigenbases.
     point_scale = maximum(abs, cone.point)
     point_dir = point_sq = zero(T)
     for i in eachindex(cone.point, dir)
@@ -430,15 +427,10 @@ function dder3(
         point_dir = muladd(xi, dir[i] / point_scale, point_dir)
         point_sq = muladd(xi, xi, point_sq)
     end
-    λmin = min(first(V_λ), first(W_λ))
-    gap_scale = max(λmin, cone.z)
-    λsq = abs2(λmin / gap_scale)
-    a = (point_dir / point_sq) * (λsq / (λsq + abs2(cone.z / gap_scale)))
-    centered = cone.centered_dir
-    @. centered = muladd(-a, cone.point, dir)
-    u_dir = centered[1]
-    @views v_dir = centered[V_idxs]
-    @views w_dir = centered[W_idxs]
+    a = point_dir / point_sq
+    u_dir = muladd(-a, cone.point[1], dir[1])
+    @views v_dir = dir[V_idxs]
+    @views w_dir = dir[W_idxs]
 
     # v, w
     V_dir = svec_to_smat!(mat, v_dir, rt2)
@@ -446,31 +438,57 @@ function dder3(
 
     W_dir = svec_to_smat!(mat, w_dir, rt2)
     spectral_outer!(W_dir_sim, W_vecs', Hermitian(W_dir, :U), mat2)
-    spectral_outer!(VW_dir_sim, V_vecs', Hermitian(W_dir, :U), mat2)
+    # Save the original diagonals for the two logdet Gram products.
+    for i in eachindex(V_λ)
+        cone.mat3[i, i] = V_dir_sim[i, i]
+        cone.mat4[i, i] = W_dir_sim[i, i]
+        V_dir_sim[i, i] = muladd(-a, V_λ[i], V_dir_sim[i, i])
+        W_dir_sim[i, i] = muladd(-a, W_λ[i], W_dir_sim[i, i])
+    end
+    overlap = cone.VW_overlap
+    entropy = zero(T)
+    for j in eachindex(W_λ)
+        log_diff = zero(T)
+        for i in eachindex(V_λ)
+            log_diff = muladd(abs2(overlap[i, j]), cone.W_λ_log[j] - cone.V_λ_log[i], log_diff)
+        end
+        entropy = muladd(W_λ[j], log_diff, entropy)
+    end
+    # Dz at the factored point in its radial direction equals its slack.
+    radial_dz = cone.point[1] - entropy
+    spectral_outer!(VW_dir_sim, overlap, Hermitian(W_dir_sim, :U), mat2)
 
     for k in 1:(cone.d)
         @views mul!(mat2[:, k], cone.Wsim_Δ3[:, :, k], V_dir_sim[:, k])
     end
 
     @. mat = mat2 + mat2'
+    vv = real(dot(V_dir_sim, mat))
     spectral_outer!(mat, V_vecs, Hermitian(mat, :U), mat2)
     smat_to_svec!(Vvd, mat, rt2)
 
     @. mat = W_dir_sim * cone.Δ2_W
+    ww = real(dot(W_dir_sim, mat))
     spectral_outer!(mat, W_vecs, Hermitian(mat, :U), mat2)
     smat_to_svec!(Wwd, mat, rt2)
 
     @. mat = VW_dir_sim * cone.Δ2_V
+    vw = real(dot(V_dir_sim, mat))
     spectral_outer!(mat, V_vecs, Hermitian(mat, :U), mat2)
     smat_to_svec!(VWwd, mat, rt2)
 
     @. mat = V_dir_sim * cone.Δ2_V
+    first_v = real(dot(cone.W_sim, mat))
     spectral_outer!(mat, V_vecs, Hermitian(mat, :U), mat2)
     smat_to_svec!(VWvd, mat, rt2)
 
-    const0 = a + (zi * u_dir + dot(v_dir, dzdV) + dot(w_dir, dzdW))
-    const1 =
-        abs2(const0) + zi * (-dot(v_dir, VWwd) + (-dot(v_dir, Vvd) + dot(w_dir, Wwd)) / 2)
+    dz = u_dir + first_v
+    for i in eachindex(W_λ)
+        dz += cone.V_λ_log[i] * real(VW_dir_sim[i, i]) -
+              (1 + cone.W_λ_log[i]) * real(W_dir_sim[i, i])
+    end
+    const0 = zi * muladd(a, radial_dz, dz)
+    const1 = abs2(const0) + zi * (-vw + (-vv + ww) / 2)
 
     Vvd .+= VWwd
     V_part_1a = Vvd .*= -(const0 + a)
@@ -499,13 +517,13 @@ function dder3(
 
     # v
     d3WlogVdV = d3WlogVdV!(mat2, Δ3_V, V_λ, V_dir_sim, cone.W_sim, mat)
+    for i in eachindex(V_λ)
+        V_dir_sim[i, i] = cone.mat3[i, i]
+    end
     V_part_1 = svec_to_smat!(cone.mat3, V_part_1a, rt2)
     @views tempvec = cone.tempvec[1:(cone.d)]
     tempvec .= sqrt.(V_λ)
     @. V_dir_sim /= tempvec'
-    for i in eachindex(tempvec)
-        V_dir_sim[i, i] += a * tempvec[i]
-    end
     ldiv!(Diagonal(V_λ), V_dir_sim)
     V_part_2 = d3WlogVdV
     @. V_part_2 += diff_dot_V_VW + diff_dot_V_VW'
@@ -517,15 +535,15 @@ function dder3(
     @. dder3_V += const1 * dzdV
 
     # w
+    for i in eachindex(W_λ)
+        W_dir_sim[i, i] = cone.mat4[i, i]
+    end
     W_part_1 = svec_to_smat!(V_part_1, W_part_1a, rt2)
     spectral_outer!(mat2, V_vecs, Hermitian(diff_dot_V_VV, :U), mat)
     axpby!(true, mat2, const0 + a, W_part_1)
     @views tempvec = cone.tempvec[1:(cone.d)]
     tempvec .= sqrt.(W_λ)
     @. W_dir_sim /= tempvec'
-    for i in eachindex(tempvec)
-        W_dir_sim[i, i] += a * tempvec[i]
-    end
     ldiv!(Diagonal(W_λ), W_dir_sim)
     W_part_2 = diff_dot_W_WW
     mul!(W_part_2, W_dir_sim, W_dir_sim', true, -zi)

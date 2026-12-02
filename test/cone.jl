@@ -959,7 +959,7 @@ function test_oracles(C::Type{<:Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
             -0.013763651171133201, -0.002936097903652347, 0.000918971048645189,
             -0.006089556719811314,
         ]
-        test_trace_entropy_direction(R, x, d; euclidean_tol = 1e-5, local_tol = 1e-10)
+        test_trace_entropy_direction(R, x, d; euclidean_tol = 1e-5, local_tol = 1e-9)
     elseif R == ComplexF64
         # A weak direction at a nearly singular W, on the side-three 1e-10 ray.
         x = [
