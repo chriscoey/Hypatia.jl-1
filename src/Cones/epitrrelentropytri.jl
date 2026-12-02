@@ -422,9 +422,18 @@ function dder3(
 
     # z is homogeneous of degree one. For dir = a*x + e, z″[dir,·] =
     # z″[e,·] and z‴[dir,dir,·] = z‴[e,e,·] - 2a*z″[e,·].
-    # Center before taking log divided differences or contracting the blocks.
-    i = findmax(abs, cone.point)[2]
-    a = dir[i] / cone.point[i]
+    # Penalize the Euclidean radial fit by (z / λmin)² to protect the logdet terms.
+    point_scale = maximum(abs, cone.point)
+    point_dir = point_sq = zero(T)
+    for i in eachindex(cone.point, dir)
+        xi = cone.point[i] / point_scale
+        point_dir = muladd(xi, dir[i] / point_scale, point_dir)
+        point_sq = muladd(xi, xi, point_sq)
+    end
+    λmin = min(first(V_λ), first(W_λ))
+    gap_scale = max(λmin, cone.z)
+    λsq = abs2(λmin / gap_scale)
+    a = (point_dir / point_sq) * (λsq / (λsq + abs2(cone.z / gap_scale)))
     centered = cone.centered_dir
     @. centered = muladd(-a, cone.point, dir)
     u_dir = centered[1]

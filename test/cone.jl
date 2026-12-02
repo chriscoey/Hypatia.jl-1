@@ -959,25 +959,53 @@ function test_oracles(C::Type{<:Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
             -0.013763651171133201, -0.002936097903652347, 0.000918971048645189,
             -0.006089556719811314,
         ]
-        function at(y)
-            S = eltype(y)
-            cone = Cones.EpiTrRelEntropyTri{S, S}(length(y))
-            Cones.setup_data!(cone)
-            Cones.load_point(cone, y)
-            @test Cones.is_feas(cone)
-            Cones.grad(cone)
-            return cone
-        end
-        setprecision(BigFloat, 256) do
-            xb, db = big.(x), big.(d)
-            h = big"1e-16"
-            fd = (Cones.hess(at(xb - h * db)) * db - Cones.hess(at(xb + h * db)) * db) / (4h)
-            L = cholesky(Cones.hess(at(xb))).L
-            err = Cones.dder3(at(x), d) - fd
-            @test norm(L \ err) < 1e-10 * norm(L \ fd)
-            @test norm(err) < 1e-5 * norm(fd)
-        end
+        test_trace_entropy_direction(R, x, d; euclidean_tol = 1e-5, local_tol = 1e-10)
+    elseif R == ComplexF64
+        # A weak direction at a nearly singular W, on the side-three 1e-10 ray.
+        x = [
+            0.026663205238955996, 0.1432477236468967, -0.05334641107226472,
+            -0.05601193531917122, 0.1893388688731218, 0.03057416584148984,
+            -0.015658366867331006, -0.0008994871400436892, -0.03436358519460494,
+            0.13352334720107303, 0.06556969423603363, 0.04801944512733711,
+            -0.0006895643574025321, 0.05528461718556, -0.0356888451778298,
+            0.01607171111116946, 0.008143217140729122, 0.013569860401845811,
+            0.021571779196147688,
+        ]
+        d = [
+            0.008124841506755008, -0.00043082792377736683, -0.008982639288758509,
+            0.020741012485229773, -0.013196901545536878, 0.020835498742618874,
+            -0.009717437282544856, -0.018562633986424833, 0.0020058834939661934,
+            0.018550082791931218, -0.003854559663517615, -0.0037675367791969116,
+            0.0008149182780079747, -0.0033603032681902064, 0.0015440263079110896,
+            -0.000654003329417684, 0.00014835043216304155, -0.0004307258285905937,
+            -0.00074064098847064,
+        ]
+        test_trace_entropy_direction(R, x, d; euclidean_tol = 1e-3, local_tol = 1e-9)
     end
+    return
+end
+
+function test_trace_entropy_direction(::Type{R}, x, d; euclidean_tol, local_tol) where {R}
+    function at(y)
+        S = eltype(y)
+        field = R <: Complex ? Complex{S} : S
+        cone = Cones.EpiTrRelEntropyTri{S, field}(length(y))
+        Cones.setup_data!(cone)
+        Cones.load_point(cone, y)
+        @test Cones.is_feas(cone)
+        Cones.grad(cone)
+        return cone
+    end
+    setprecision(BigFloat, 256) do
+        xb, db = big.(x), big.(d)
+        h = big"1e-16"
+        fd = (Cones.hess(at(xb - h * db)) * db - Cones.hess(at(xb + h * db)) * db) / (4h)
+        L = cholesky(Cones.hess(at(xb))).L
+        err = Cones.dder3(at(x), d) - fd
+        @test norm(L \ err) < local_tol * norm(L \ fd)
+        @test norm(err) < euclidean_tol * norm(fd)
+    end
+    return
 end
 
 function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
