@@ -105,36 +105,34 @@ function update_grad(cone::HypoGeoMean)
     return cone.grad
 end
 
-# In relative w coordinates the curvature after the slack row is
-# diag(1 + bα) - bαα', b = ϕ/ζ. The final downdate remainder is
-# Σ αᵢ/(1+bαᵢ). Accumulate earlier remainders backwards by addition.
-function mean_gram_upper!(U, w, α, ϕ, ζ)
-    b = ϕ / ζ
-    U[1, 1] = inv(ζ)
-    remaining = zero(b)
-    @inbounds for i in eachindex(w)
-        U[1, i + 1] = -(b * α[i]) / w[i]
-        remaining += α[i] / (1 + b * α[i])
-    end
-    @inbounds for i in reverse(eachindex(w))
-        d = sqrt(1 + b * α[i])
-        a = α[i] / d
-        before = remaining + (b * a) * a
-        U[i + 1, i + 1] = d * sqrt(remaining / before) / w[i]
+function update_hess_fact(cone::HypoGeoMean{T}) where {T}
+    cone.hess_fact_updated && return true
+    @assert cone.grad_updated
+    U = isdefined(cone, :hess_fact) ? cone.hess_fact.factors : Matrix{T}(undef, cone.dim, cone.dim)
+    @views w = cone.point[2:end]
+    η = cone.η
+    U[1, 1] = inv(cone.ζ)
+    @views @. U[1, 2:end] = -η / w
+
+    # After the slack-normal row, the relative-coordinate block is
+    # (1 + η)I - (η/d)11'. Recover the downdate remainders by addition.
+    scale = sqrt(1 + η)
+    a = cone.di / scale
+    remaining = inv(1 + η)
+    step = (η / scale) * a
+    for i in reverse(eachindex(w))
+        before = remaining + step
+        U[i + 1, i + 1] = scale * sqrt(remaining / before) / w[i]
         coeff = (a / sqrt(before)) / sqrt(remaining)
         for j in (i + 1):length(w)
             U[i + 1, j + 1] = coeff * U[1, j + 1]
         end
         remaining = before
     end
-    return U
-end
-
-update_hess_fact(cone::HypoGeoMean) = update_gram_fact(cone)
-
-function hess_gram_upper!(U, cone::HypoGeoMean)
-    @views w = cone.point[2:end]
-    return mean_gram_upper!(U, w, fill!(cone.tempw, cone.di), cone.ϕ, cone.ζ)
+    # The slack can overflow, and the normal row can overflow in low precision.
+    info = Int(!isfinite(cone.ζ) || !all(isfinite, @view(U[1, :])))
+    cone.hess_fact = Cholesky(U, 'U', info)
+    return cone.hess_fact_updated = issuccess(cone.hess_fact)
 end
 
 function update_hess(cone::HypoGeoMean)

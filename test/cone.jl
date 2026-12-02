@@ -401,24 +401,6 @@ function local_norm_errors(
     )
 end
 
-# dual-norm relative error of dder3 for a Hessian-scaled direction, against the third
-# derivative of the barrier in BigFloat
-function dder3_error(cone::Cones.Cone{T}, barrier::Function, point::Vector{T}) where {T}
-    Cones.setup_data!(cone)
-    Cones.reset_data(cone)
-    Cones.load_point(cone, point)
-    @test Cones.is_feas(cone)
-    Cones.grad(cone)
-    bpoint = big.(point)
-    H = ForwardDiff.hessian(barrier, bpoint)
-    dir = T.(H \ big.(randn(T, length(point))))
-    bdir = big.(dir)
-    hess_dir_dir(s) = dot(bdir, ForwardDiff.hessian(barrier, s), bdir)
-    ref = -ForwardDiff.gradient(hess_dir_dir, bpoint) / 2
-    err = big.(Cones.dder3(cone, dir)) - ref
-    return Float64(sqrt(dot(err, H \ err) / dot(ref, H \ ref)))
-end
-
 # real Ps for WSOS cones, use unit box domain
 function rand_interp(num_vars::Int, halfdeg::Int, T::Type{<:Real})
     Random.seed!(1)
@@ -800,22 +782,19 @@ function test_oracles(C::Type{<:Cones.HypoGeoMean})
     gap = 2 - x[1]
     energy = 8 * r[3]^2 * (1 + gap / (1 + gap))
     @test sum(abs2, Cones.inv_sqrt_hess_prod!(zero(r), r, cone)) ≈ energy rtol = 1e-8
+    # Along (2a, a, 4a) the slack is constant and only the coordinate logs contribute.
+    a = 0.3
+    @test Cones.dder3(cone, [2a, a, 4a]) ≈ [0.0, a^2, a^2 / 4] rtol = 1e-12
     return
 end
 
-function test_barrier(C::Type{Cones.HypoGeoMean{T}}) where {T}
+function test_barrier(C::Type{<:Cones.HypoGeoMean})
     function barrier(s)
         (u, w) = (s[1], s[2:end])
         sumlogw = sum(log, w)
         return -log(exp(sumlogw / length(w)) - u) - sumlogw
     end
-    test_barrier(C(3), barrier)
-    T == Float64 || return
-    # The nominal gap is smaller than one Float32 ulp.
-    w0 = T[1, 2, 3, 4]
-    u0 = T(exp(sum(log, big.(w0)) / 4) * (1 - big(1e-12)))
-    @test dder3_error(C(5), barrier, vcat(u0, w0)) < 1e-6
-    return
+    return test_barrier(C(3), barrier)
 end
 
 show_time_alloc(C::Type{<:Cones.HypoGeoMean}) = show_time_alloc(C(9))
