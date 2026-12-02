@@ -841,6 +841,22 @@ function test_oracles(C::Type{Cones.HypoPerLogdetTri{T, R}}) where {T, R}
     for dW in [8, 12]
         test_oracles(C(2 + Cones.svec_length(R, dW)), init_tol = 1e-1, init_only = true)
     end
+    T == Float64 || return
+    # At (u, 1, I), the perspective slack is constant along d = (0, 1, I).
+    # Only -log(v) and -logdet(W) contribute to H*d = d.
+    cone = C(2 + Cones.svec_length(R, 2))
+    d = zeros(T, cone.dim)
+    d[2] = d[3] = d[end] = 1
+    x = copy(d)
+    x[1] = -1e-5
+    Cones.setup_data!(cone)
+    Cones.load_point(cone, x)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.use_sqrt_hess_oracles(cone.dim, cone)
+    @test sum(abs2, Cones.sqrt_hess_prod!(zero(d), d, cone)) ≈ 3 rtol = 1e-10
+    @test sum(abs2, Cones.inv_sqrt_hess_prod!(zero(d), d, cone)) ≈ 3 rtol = 1e-10
+    return
 end
 
 function test_barrier(C::Type{Cones.HypoPerLogdetTri{T, R}}) where {T, R}
