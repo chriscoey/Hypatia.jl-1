@@ -5,6 +5,19 @@ This Julia package Hypatia.jl is released under the MIT license; see LICENSE
 file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
 
+# A trial point can replace fact_W before the proximity bound solves with this metric.
+struct LogdetGram{T, R}
+    U::UpperTriangular{R, Matrix{R}}
+    work::Matrix{R}
+    rt2::T
+    ζ::T
+    v::T
+    normal_v::T
+    scalar_scale::T
+    matrix_scale::T
+    γ::T
+end
+
 """
 $(TYPEDEF)
 
@@ -13,7 +26,7 @@ log-determinant cone of dimension `dim` in svec format.
 
     $(FUNCTIONNAME){T, R}(dim::Int, use_dual::Bool = false)
 """
-mutable struct HypoPerLogdetTri{T <: Real, R <: RealOrComplex{T}} <: DeterminantCone{T}
+mutable struct HypoPerLogdetTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     use_dual_barrier::Bool
     dim::Int
     d::Int
@@ -34,7 +47,7 @@ mutable struct HypoPerLogdetTri{T <: Real, R <: RealOrComplex{T}} <: Determinant
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, Matrix{T}}
-    hess_fact::DeterminantGram{T, R}
+    hess_fact::LogdetGram{T, R}
 
     ϕ::T
     ζ::T
@@ -150,12 +163,92 @@ function update_grad(cone::HypoPerLogdetTri)
     return cone.grad
 end
 
-function determinant_scales(cone::HypoPerLogdetTri)
+function update_hess_fact(cone::HypoPerLogdetTri)
+    cone.hess_fact_updated && return true
+    @assert cone.grad_updated
+    U = isdefined(cone, :hess_fact) ? cone.hess_fact.U : UpperTriangular(similar(cone.mat))
+    copyto!(parent(U), cone.fact_W.factors)
     v = cone.point[2]
     t = v / cone.ζ
     γ = t / (1 + t)
-    b = sqrt(1 + t)
-    return (2, cone.ζ, v, v * (cone.ϕ - cone.d), v, sqrt(1 + cone.d * γ), b, b, γ)
+    cone.hess_fact = LogdetGram(
+        U, cone.mat3, cone.rt2, cone.ζ, v, v * (cone.ϕ - cone.d),
+        sqrt(1 + cone.d * γ), sqrt(1 + t), γ,
+    )
+    return cone.hess_fact_updated = true
+end
+
+LinearAlgebra.issuccess(::LogdetGram) = true
+use_sqrt_hess_oracles(::Int, cone::HypoPerLogdetTri) = update_hess_fact(cone)
+
+# The matrix Gram row is sqrt(1 + v/ζ) * (U⁻ᴴ dW U⁻¹ - γ (dv/v) I).
+function sqrt_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPerLogdetTri)
+    update_hess_fact(cone)
+    G = cone.hess_fact
+    U, A = G.U, G.work
+    @views for j in axes(arr, 2)
+        svec_to_smat!(A, arr[3:end, j], G.rt2)
+        copytri!(A, 'U', true)
+        rdiv!(A, U)
+        ldiv!(U', A)
+        hermitianpart!(A)
+        q = arr[2, j] / G.v
+        out[1, j] = (arr[1, j] - G.normal_v * q - G.v * real(tr(A))) / G.ζ
+        out[2, j] = G.scalar_scale * q
+        for i in diagind(A)
+            A[i] -= G.γ * q
+        end
+        lmul!(G.matrix_scale, A)
+        smat_to_svec!(out[3:end, j], A, G.rt2)
+    end
+    return out
+end
+
+function inv_sqrt_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPerLogdetTri)
+    update_hess_fact(cone)
+    return inv_sqrt_hess_prod!(out, arr, cone.hess_fact)
+end
+
+function inv_sqrt_hess_prod!(out::AbstractVecOrMat, arr::AbstractVecOrMat, G::LogdetGram)
+    U, A = G.U, G.work
+    @views for j in axes(arr, 2)
+        p = arr[1, j]
+        svec_to_smat!(A, arr[3:end, j], G.rt2)
+        copytri!(A, 'U', true)
+        rmul!(A, U')
+        lmul!(U, A)
+        hermitianpart!(A)
+        for i in diagind(A)
+            A[i] += G.v * p
+        end
+        out[2, j] = (G.v * arr[2, j] + G.normal_v * p + G.γ * real(tr(A))) / G.scalar_scale
+        out[1, j] = G.ζ * p
+        lmul!(inv(G.matrix_scale), A)
+        smat_to_svec!(out[3:end, j], A, G.rt2)
+    end
+    return out
+end
+
+# The proximity bound needs the full previous-point solve S⁻¹(S⁻ᵀ rhs).
+function LinearAlgebra.ldiv!(G::LogdetGram, rhs::AbstractVecOrMat)
+    inv_sqrt_hess_prod!(rhs, rhs, G)
+    U, A = G.U, G.work
+    @views for j in axes(rhs, 2)
+        q = rhs[2, j] / G.scalar_scale
+        svec_to_smat!(A, rhs[3:end, j], G.rt2)
+        copytri!(A, 'U', true)
+        lmul!(inv(G.matrix_scale), A)
+        for i in diagind(A)
+            A[i] += G.γ * q
+        end
+        rhs[1, j] = G.ζ * rhs[1, j] + G.normal_v * q + G.v * real(tr(A))
+        rhs[2, j] = G.v * q
+        rmul!(A, U)
+        lmul!(U', A)
+        hermitianpart!(A)
+        smat_to_svec!(rhs[3:end, j], A, G.rt2)
+    end
+    return rhs
 end
 
 function update_hess(cone::HypoPerLogdetTri)
