@@ -249,6 +249,28 @@ function update_hess_fact(cone::Cone{T}) where {T <: Real}
     return issuccess(cone.hess_fact)
 end
 
+# An analytic upper Gram factor has the same solve and product interface as a
+# Cholesky factor. Keep its storage across points, including for the proximity bound.
+function update_gram_fact(cone::Cone{T}) where {T}
+    cone.hess_fact_updated && return true
+    @assert cone.grad_updated
+    U = if isdefined(cone, :hess_fact)
+        cone.hess_fact.factors
+    else
+        Matrix{T}(undef, cone.dim, cone.dim)
+    end
+    hess_gram_upper!(U, cone)
+    info = 0
+    for j in axes(U, 2)
+        if !(U[j, j] > 0 && all(isfinite, view(U, 1:j, j)))
+            info = j
+            break
+        end
+    end
+    cone.hess_fact = Cholesky(U, 'U', info)
+    return cone.hess_fact_updated = iszero(info)
+end
+
 function update_inv_hess(cone::Cone)
     isdefined(cone, :inv_hess) || alloc_inv_hess!(cone)
     update_hess_fact(cone)
