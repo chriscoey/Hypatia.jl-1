@@ -216,6 +216,17 @@ function consistent3(T; options...)
     Solvers.load(solver, Hypatia.Models.Model{T}(c / a, A, b, G, h, cones))
     Solvers.solve(solver)
     @test Solvers.get_status(solver) == Solvers.DualInconsistent
+
+    # with c in the row space of A, the reduced costs are rounding errors
+    c = T[1, 1, 0]
+    A = T[1 1 0]
+    b = T[1]
+    G = T[0 0 -1]
+    h = T[0]
+    cones = Cone{T}[Cones.Nonnegative{T}(1)]
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+    @test r.primal_obj ≈ 1 atol = tol
 end
 
 function inconsistent1(T; options...)
