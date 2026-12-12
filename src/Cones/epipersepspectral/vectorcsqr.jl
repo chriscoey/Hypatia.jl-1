@@ -303,6 +303,43 @@ function inv_hess_prod!(
     return prod
 end
 
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{VectorCSqr{T}},
+) where {T}
+    return vec_sqrt_hess_prod!(prod, arr, cone, sqrt_hess_scalars!, /)
+end
+
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{VectorCSqr{T}},
+) where {T}
+    return vec_sqrt_hess_prod!(prod, arr, cone, inv_sqrt_hess_scalars!, *)
+end
+
+# the diagonal rows scale by √θ = 1 / √m
+function vec_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{VectorCSqr{T}},
+    scalars!::F,
+    scale_m::G,
+) where {T, F, G}
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    cache = get_cache(cone)
+
+    @inbounds for j in 1:size(arr, 2)
+        @views r = prod[3:end, j]
+        @views copyto!(r, arr[3:end, j])
+        (prod[1, j], prod[2, j]) = scalars!(r, arr[1, j], arr[2, j], cache)
+        @. r = scale_m(r, sqrt(cache.m))
+    end
+
+    return prod
+end
+
 function update_dder3_aux(cone::EpiPerSepSpectral{<:VectorCSqr})
     @assert !cone.dder3_aux_updated
     cone.hess_aux_updated || update_hess_aux(cone)

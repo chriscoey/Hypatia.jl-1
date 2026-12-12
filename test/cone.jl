@@ -401,6 +401,35 @@ function local_norm_errors(
     )
 end
 
+# relative errors in the energies ‖Sz‖² = z'Hz and ‖S⁻ᵀr‖² = r'H⁻¹r of the square root
+# oracles at point, with z Hessian-scaled and r random so that both energies weigh the weak
+# curvature, against the BigFloat Hessian of the barrier
+function sqrt_hess_errors(
+    cone::Cones.Cone{T},
+    barrier::Function,
+    point::Vector{T},
+) where {T}
+    Cones.setup_data!(cone)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.use_sqrt_hess_oracles(length(point) + 1, cone)
+    x = big.(point)
+    chunk = ForwardDiff.Chunk{1}()
+    H = ForwardDiff.hessian(barrier, x, ForwardDiff.HessianConfig(barrier, x, chunk))
+    H_fact = cholesky(Symmetric(H))
+    z = T.(H_fact \ big.(randn(T, length(point))))
+    r = randn(T, length(point))
+    relerr(y, energy) = Float64(abs(sum(abs2, big.(y)) / energy - 1))
+    Sz = Cones.sqrt_hess_prod!(zero(z), z, cone)
+    Sir = Cones.inv_sqrt_hess_prod!(zero(r), r, cone)
+    return (
+        sqrt_hess = relerr(Sz, dot(big.(z), H, big.(z))),
+        inv_sqrt_hess = relerr(Sir, dot(big.(r), H_fact \ big.(r))),
+    )
+end
+
 # real Ps for WSOS cones, use unit box domain
 function rand_interp(num_vars::Int, halfdeg::Int, T::Type{<:Real})
     Random.seed!(1)
@@ -874,13 +903,17 @@ function test_oracles(C::Type{<:Cones.EpiPerSepSpectral})
     end
 end
 
-function test_barrier(C::Type{<:Cones.EpiPerSepSpectral{<:Cones.VectorCSqr}})
+function test_barrier(C::Type{<:Cones.EpiPerSepSpectral{Cones.VectorCSqr{T}}}) where {T}
     for h_fun in sep_spectral_funs
         function barrier(s)
             (u, v, w) = (s[1], s[2], s[3:end])
             return -log(u - v * Cones.h_val(w ./ v, h_fun)) - log(v) - sum(log, w)
         end
         test_barrier(C(h_fun, 3), barrier)
+        # near the boundary of the epigraph
+        w = T[1, 2, 3]
+        point = vcat(Cones.h_val(w, h_fun) + T(1e-8), 1, w)
+        @test maximum(sqrt_hess_errors(C(h_fun, 3), barrier, point)) < 1e-8
     end
 end
 
@@ -901,6 +934,13 @@ function test_barrier(
         test_barrier(C(h_fun, dW), barrier, noise = T(1e-6), TFD = BigFloat)
         # partly clustered eigenvalues, where the near-equal formulas limit the accuracy
         test_barrier(C(h_fun, dW), barrier, noise = T(1e-5), tol = 2e-10, TFD = BigFloat)
+        # near the boundary of the epigraph
+        Random.seed!(1)
+        W = randn(R, dW, dW)
+        W = W * W' + I
+        w = Cones.smat_to_svec!(zeros(T, Cones.svec_length(R, dW)), W, sqrt(T(2)))
+        point = vcat(Cones.h_val(eigvals(Hermitian(W)), h_fun) + T(1e-8), 1, w)
+        @test maximum(sqrt_hess_errors(C(h_fun, dW), barrier, point)) < 1e-8
     end
 end
 

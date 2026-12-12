@@ -95,6 +95,27 @@ end
 
 get_nu(cone::EpiPerSepSpectral) = 2 + cone.d
 
+# In the eigenbasis of W/v (the coordinate basis for vectors), with p = du, q = dv and
+# r = dW rotated, the Hessian is S'S for the rows
+#   (p - σq - ∑ᵢ h′ᵢ rᵢᵢ) / ζ,   √k₃ q,   √θᵢⱼ (rᵢⱼ - δᵢⱼ γᵢ q),
+# where θᵢⱼ = 1 / (wᵢ wⱼ) + h′[λᵢ, λⱼ] / (vζ), from completing the squares in q.
+use_sqrt_hess_oracles(::Int, cone::EpiPerSepSpectral) = true
+
+# rows of S for p and q, given the diagonal r of the rotated direction, which is shifted
+# in place to r - γq
+function sqrt_hess_scalars!(r::AbstractVector, p, q, cache::CSqrCache)
+    a = (muladd(-cache.σ, q, p) - dot(cache.∇h, r)) / cache.ζ
+    @. r = muladd(-cache.γ, q, r)
+    return (a, sqrt(cache.k3) * q)
+end
+
+# rows of S⁻ᵀ for p and q, given the diagonal r of the rotated covector, which is shifted
+# in place to r + h′p
+function inv_sqrt_hess_scalars!(r::AbstractVector, p, q, cache::CSqrCache)
+    @. r = muladd(cache.∇h, p, r)
+    return (cache.ζ * p, (muladd(cache.σ, p, q) + dot(cache.γ, r)) / sqrt(cache.k3))
+end
+
 include("vectorcsqr.jl")
 include("matrixcsqr.jl")
 

@@ -431,6 +431,61 @@ function inv_hess_prod!(
     return prod
 end
 
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{<:MatrixCSqr{T}},
+) where {T}
+    return eig_sqrt_hess_prod!(prod, arr, cone, sqrt_hess_scalars!, *)
+end
+
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{<:MatrixCSqr{T}},
+) where {T}
+    return eig_sqrt_hess_prod!(prod, arr, cone, inv_sqrt_hess_scalars!, /)
+end
+
+# rotate into the eigenbasis, apply the rows with scales √θ, and rotate back, so a phase or
+# a change of basis within an eigenspace has no effect
+function eig_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{<:MatrixCSqr{T}},
+    scalars!::F,
+    scale_θ::G,
+) where {T, F, G}
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    d = cone.d
+    cache = get_cache(cone)
+    viw_X = cache.viw_X
+    r_X = cache.w1
+    w2 = cache.w2
+    r_diag = cache.wd
+
+    @inbounds for j in 1:size(arr, 2)
+        @views svec_to_smat!(r_X, arr[3:end, j], cache.rt2)
+        mul!(w2, Hermitian(r_X, :U), viw_X)
+        mul!(r_X, viw_X', w2)
+
+        for i in 1:d
+            r_diag[i] = real(r_X[i, i])
+        end
+        (prod[1, j], prod[2, j]) = scalars!(r_diag, arr[1, j], arr[2, j], cache)
+        for i in 1:d
+            r_X[i, i] = r_diag[i]
+        end
+
+        @. r_X = scale_θ(r_X, sqrt(cache.θ))
+        mul!(w2, viw_X, Hermitian(r_X, :U))
+        mul!(r_X, w2, viw_X')
+        @views smat_to_svec!(prod[3:end, j], r_X, cache.rt2)
+    end
+
+    return prod
+end
+
 function update_dder3_aux(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
     @assert !cone.dder3_aux_updated
     cone.hess_aux_updated || update_hess_aux(cone)
