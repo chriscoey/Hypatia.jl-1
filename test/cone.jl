@@ -949,6 +949,19 @@ function test_barrier(C::Type{<:Cones.EpiRelEntropy{T}}) where {T}
     energy = dot(r, H \ r)
     root_energy = sum(abs2, Cones.inv_sqrt_hess_prod!(zero(r), r, cone))
     @test isapprox(root_energy, energy, rtol = sqrt(eps(T)))
+    # w/z overflows here, but the factor's entries are representable
+    M = floatmax(T)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, T[1 / 4, M / 2, M / 2, M / 2, M / 2])
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.use_sqrt_hess_oracles(6, cone)
+    # z overflows to Inf here, so the factor has a zero pivot
+    Cones.reset_data(cone)
+    Cones.load_point(cone, T[M, M, M, M / 2, M / 2])
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test !Cones.use_sqrt_hess_oracles(6, cone)
     return
 end
 

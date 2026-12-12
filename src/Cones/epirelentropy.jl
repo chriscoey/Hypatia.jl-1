@@ -147,14 +147,11 @@ end
 
 # The Hessian is UᵀU for an upper triangular U with O(dim) nonzeros. Its first row is
 # the normal dz/z. After it, each pair contributes q² + r² + t(q - r)², where
-# q = dvᵢ/vᵢ, r = dwᵢ/wᵢ and t = wᵢ/z.
+# q = dvᵢ/vᵢ, r = dwᵢ/wᵢ and t = wᵢ/z; t itself can overflow, so use a = √t.
 function update_hess_fact(cone::EpiRelEntropy{T}) where {T}
     cone.hess_fact_updated && return true
     @assert cone.grad_updated
-    if !isdefined(cone, :hess_fact)
-        cone.hess_fact = Cholesky(zeros(T, cone.dim, cone.dim), 'U', 0)
-    end
-    U = cone.hess_fact.factors
+    U = isdefined(cone, :hess_fact) ? cone.hess_fact.factors : zeros(T, cone.dim, cone.dim)
     z = cone.z
     U[1, 1] = inv(z)
     @views U[1, cone.v_idxs] .= cone.sigma
@@ -162,15 +159,15 @@ function update_hess_fact(cone::EpiRelEntropy{T}) where {T}
     @inbounds for (j, k) in zip(cone.v_idxs, cone.w_idxs)
         v = cone.point[j]
         w = cone.point[k]
-        t = w / z
-        b = sqrt(1 + t)
+        a = sqrt(w) / sqrt(z)
+        b = hypot(one(T), a)
         U[j, j] = b / v
-        U[j, k] = -(t / b) / w
-        U[k, k] = sqrt(1 + t / (1 + t)) / w
+        U[j, k] = -inv(z) / b
+        U[k, k] = sqrt(1 + abs2(a / b)) / w
     end
-    # a finite point can still give a factor entry that overflows
-    nonfinite(j) = !all(isfinite, view(U, 1:j, j))
-    info = something(findfirst(nonfinite, axes(U, 2)), 0)
+    # a finite point can still give a non-finite entry, or a zero pivot when z overflows
+    bad(j) = !(U[j, j] > 0 && all(isfinite, view(U, 1:j, j)))
+    info = something(findfirst(bad, axes(U, 2)), 0)
     cone.hess_fact = Cholesky(U, 'U', info)
     return cone.hess_fact_updated = iszero(info)
 end
