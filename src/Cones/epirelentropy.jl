@@ -145,16 +145,11 @@ function update_grad(cone::EpiRelEntropy)
     return cone.grad
 end
 
-# The Hessian is UᵀU for an upper triangular U with O(dim) nonzeros. Its first row is
-# the normal dz/z. After it, each pair contributes q² + r² + t(q - r)², where
-# q = dvᵢ/vᵢ, r = dwᵢ/wᵢ and t = wᵢ/z.
-function update_hess_fact(cone::EpiRelEntropy{T}) where {T}
-    cone.hess_fact_updated && return true
-    @assert cone.grad_updated
-    if !isdefined(cone, :hess_fact)
-        cone.hess_fact = Cholesky(zeros(T, cone.dim, cone.dim), 'U', 0)
-    end
-    U = cone.hess_fact.factors
+update_hess_fact(cone::EpiRelEntropy) = update_gram_fact(cone)
+
+# U has O(dim) nonzeros. Its first row is the normal dz/z. After it, each pair
+# contributes q² + r² + t(q - r)², where q = dvᵢ/vᵢ, r = dwᵢ/wᵢ and t = wᵢ/z.
+function hess_gram_upper!(U, cone::EpiRelEntropy)
     z = cone.z
     U[1, 1] = inv(z)
     @views U[1, cone.v_idxs] .= cone.sigma
@@ -168,11 +163,7 @@ function update_hess_fact(cone::EpiRelEntropy{T}) where {T}
         U[j, k] = -(t / b) / w
         U[k, k] = sqrt(1 + t / (1 + t)) / w
     end
-    # a finite point can still give a factor entry that overflows
-    nonfinite(j) = !all(isfinite, view(U, 1:j, j))
-    info = something(findfirst(nonfinite, axes(U, 2)), 0)
-    cone.hess_fact = Cholesky(U, 'U', info)
-    return cone.hess_fact_updated = iszero(info)
+    return U
 end
 
 function update_hess(cone::EpiRelEntropy{T}) where {T}

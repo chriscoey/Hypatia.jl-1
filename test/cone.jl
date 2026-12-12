@@ -359,6 +359,27 @@ function inv_hess_errors(cone::Cones.Cone{T}, barrier::Function, point::Vector{T
     )
 end
 
+# relative error of the energy ‖S⁻ᵀr‖² from inv_sqrt_hess_prod! at point, against r'H⁻¹r
+# for the BigFloat Hessian H = SᵀS of the barrier
+function inv_sqrt_hess_energy_error(
+    cone::Cones.Cone{T},
+    barrier::Function,
+    point::Vector{T},
+    r::Vector{T},
+) where {T}
+    Cones.setup_data!(cone)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.use_sqrt_hess_oracles(length(point) + 1, cone)
+    x = big.(point)
+    chunk = ForwardDiff.Chunk{1}()
+    H = ForwardDiff.hessian(barrier, x, ForwardDiff.HessianConfig(barrier, x, chunk))
+    root_energy = sum(abs2, Cones.inv_sqrt_hess_prod!(zero(r), r, cone))
+    return Float64(abs(root_energy / dot(r, H \ r) - 1))
+end
+
 # relative errors in the local norms of hess_prod_slow!, inv_hess_prod! and dder3 at point,
 # along Hessian-scaled directions, against the BigFloat derivatives of the barrier
 function local_norm_errors(
@@ -713,7 +734,7 @@ function test_barrier(C::Type{Cones.GeneralizedPower{T}}) where {T}
     (du, dw) = (4, 2)
     α = rand_powers(T, du)
     function barrier(s, β = α)
-        (u, w) = (s[1:du], s[(du + 1):end])
+        (u, w) = (s[1:length(β)], s[(length(β) + 1):end])
         return -log(exp(2 * sum(β[i] * log(u[i]) for i in eachindex(u))) - sum(abs2, w)) -
                sum((1 - β[i]) * log(u[i]) for i in eachindex(u))
     end
@@ -726,6 +747,13 @@ function test_barrier(C::Type{Cones.GeneralizedPower{T}}) where {T}
     cone = C(α, dw)
     @test maximum(inv_hess_errors(cone, s -> barrier(s, β), point)) < 1e-6
     @test Cones.check_numerics(cone)
+    # nearer the boundary, two powers; the values are Float32 so that the point is the
+    # same for every T
+    point = T.(Float32[0.5865837, 0.15740858, -0.17821226, 0.12677005])
+    r = T.(Float32[1.3555064, 0.35481343, -2.2326624, -0.1419039])
+    β = T[1, 3] / 4
+    err = inv_sqrt_hess_energy_error(C(β, 2), s -> barrier(s, β), point, r)
+    @test err < sqrt(eps(T))
     return
 end
 
@@ -930,25 +958,10 @@ function test_barrier(C::Type{<:Cones.EpiRelEntropy{T}}) where {T}
                sum(log, w)
     end
     test_barrier(C(5), barrier)
-    # near the boundary, the inverse square root against the BigFloat Hessian; the
-    # values are Float32 so that the point is the same for every T
+    # near the boundary; the values are Float32 so that the point is the same for every T
     point = T.(Float32[0.26628458, 0.114301704, 0.018243575, 0.09078217, 0.14062583])
     r = T.(Float32[1.3555064, 0.35481343, -2.2326624, -0.1419039, -0.8384722])
-    cone = C(5)
-    Cones.setup_data!(cone)
-    Cones.load_point(cone, point)
-    @test Cones.is_feas(cone)
-    Cones.grad(cone)
-    @test Cones.use_sqrt_hess_oracles(6, cone)
-    x = big.(point)
-    H = ForwardDiff.hessian(
-        barrier,
-        x,
-        ForwardDiff.HessianConfig(barrier, x, ForwardDiff.Chunk{1}()),
-    )
-    energy = dot(r, H \ r)
-    root_energy = sum(abs2, Cones.inv_sqrt_hess_prod!(zero(r), r, cone))
-    @test isapprox(root_energy, energy, rtol = sqrt(eps(T)))
+    @test inv_sqrt_hess_energy_error(C(5), barrier, point, r) < sqrt(eps(T))
     return
 end
 

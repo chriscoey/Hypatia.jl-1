@@ -249,6 +249,23 @@ function update_hess_fact(cone::Cone{T}) where {T <: Real}
     return issuccess(cone.hess_fact)
 end
 
+# for a cone whose Hessian is UᵀU for an analytic upper triangular U filled by
+# hess_gram_upper!(U, cone); the storage is zeroed once, so entries the fill never
+# writes stay zero
+function update_gram_fact(cone::Cone{T}) where {T <: Real}
+    cone.hess_fact_updated && return true
+    @assert cone.grad_updated
+    if !isdefined(cone, :hess_fact)
+        cone.hess_fact = Cholesky(zeros(T, cone.dim, cone.dim), 'U', 0)
+    end
+    U = hess_gram_upper!(cone.hess_fact.factors, cone)
+    # a finite point can still give a factor entry that overflows
+    nonfinite(j) = !all(isfinite, view(U, 1:j, j))
+    info = something(findfirst(nonfinite, axes(U, 2)), 0)
+    cone.hess_fact = Cholesky(U, 'U', info)
+    return cone.hess_fact_updated = iszero(info)
+end
+
 function update_inv_hess(cone::Cone)
     isdefined(cone, :inv_hess) || alloc_inv_hess!(cone)
     update_hess_fact(cone)
