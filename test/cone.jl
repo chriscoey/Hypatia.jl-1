@@ -932,7 +932,7 @@ function test_barrier(C::Type{<:Cones.EpiRelEntropy{T}}) where {T}
     test_barrier(C(5), barrier)
     # near the boundary, the inverse square root against the BigFloat Hessian; the
     # values are Float32 so that the point is the same for every T
-    point = T.(Float32[0.26628458, 0.114301704, 0.018243575, 0.09078217, 0.14062583])
+    point = T.(Float32[0.26628542, 0.114301704, 0.018243575, 0.09078217, 0.14062583])
     r = T.(Float32[1.3555064, 0.35481343, -2.2326624, -0.1419039, -0.8384722])
     cone = C(5)
     Cones.setup_data!(cone)
