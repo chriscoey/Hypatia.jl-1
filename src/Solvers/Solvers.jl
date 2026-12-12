@@ -95,7 +95,7 @@ mutable struct Solver{T <: Real}
     rescale::Bool
     init_use_indirect::Bool
     init_tol_qr::T
-    tol_inconsistent::T # relative to 1 + norm(A) * norm(x) + norm(b) in preprocessing
+    tol_inconsistent::T # relative to 1 + norm(b, Inf) or 1 + norm(c, Inf), as tol_feas
     stepper::Stepper{T}
     syssolver::SystemSolver{T}
     use_dense_model::Bool # make the model use dense A and G data instead of sparse
@@ -205,7 +205,7 @@ mutable struct Solver{T <: Real}
         rescale::Bool = true,
         init_use_indirect::Bool = false,
         init_tol_qr::Real = 1000 * eps(T),
-        tol_inconsistent::Real = init_tol_qr,
+        tol_inconsistent::RealOrNothing = nothing,
         stepper::Stepper{T} = CombinedStepper{T}(),
         syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}(),
         use_dense_model::Bool = (syssolver isa QRCholDenseSystemSolver{T}),
@@ -237,6 +237,9 @@ mutable struct Solver{T <: Real}
         end
         if isnothing(tol_feas)
             tol_feas = default_tol_loose
+        end
+        if isnothing(tol_inconsistent)
+            tol_inconsistent = tol_feas
         end
         if isnothing(tol_infeas)
             tol_infeas = default_tol_tight

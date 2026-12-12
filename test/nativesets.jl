@@ -16,6 +16,7 @@ inst_preproc = [
     "consistent3",
     "inconsistent1",
     "inconsistent2",
+    "inconsistent3",
 ]
 
 inst_infeas = [

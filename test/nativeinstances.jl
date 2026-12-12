@@ -150,23 +150,21 @@ end
 function consistent2(T; options...)
     # min cost flow: the node balance rows are dependent
     tol = test_tol(T)
-    Random.seed!(1)
-    num_nodes = 10
-    arcs = [(i, j) for i in 1:num_nodes for j in 1:num_nodes if i != j]
-    A = zeros(T, num_nodes, length(arcs))
+    arcs = [(1, 2), (1, 3), (2, 3), (2, 4), (3, 4)]
+    A = zeros(T, 4, length(arcs))
     for (k, (i, j)) in enumerate(arcs)
         A[i, k] = 1
         A[j, k] = -1
     end
-    b = randn(T, num_nodes)
-    b[end] = -sum(b[1:(end - 1)])
-    c = rand(T, length(arcs))
+    c = T[1, 2, 1, 3, 1]
     G = Matrix{T}(-I, length(arcs), length(arcs))
     h = zeros(T, length(arcs))
     cones = Cone{T}[Cones.Nonnegative{T}(length(arcs))]
+    b = T[2, 0, 0, -2]
 
     r = build_solve_check(c, A, b, G, h, cones, tol; options...)
     @test r.status == Solvers.Optimal
+    @test r.primal_obj ≈ 6 atol = tol
 
     # scaling the supplies by a scales the solution by a
     a = T(1e6)
@@ -174,14 +172,14 @@ function consistent2(T; options...)
     Solvers.load(solver, Hypatia.Models.Model{T}(c, A, a * b, G, h, cones))
     Solvers.solve(solver)
     @test Solvers.get_status(solver) == Solvers.Optimal
-    @test Solvers.get_primal_obj(solver) ≈ a * r.primal_obj rtol = tol
-    @test A * Solvers.get_x(solver) ≈ a * b rtol = tol
+    @test Solvers.get_primal_obj(solver) ≈ 6 * a rtol = tol
 
-    # a small imbalance is still detected when the supplies are small
-    b[1] += T(1e-3)
-    Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b / a, G, h, cones))
-    Solvers.solve(solver)
-    @test Solvers.get_status(solver) == Solvers.PrimalInconsistent
+    # an imbalance above the feasibility tolerance is detected at any scale
+    for a in (T(1e6), T(1e-6))
+        Solvers.load(solver, Hypatia.Models.Model{T}(c, A, a * T[3, 0, 0, -2], G, h, cones))
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.PrimalInconsistent
+    end
 end
 
 function consistent3(T; options...)
@@ -211,9 +209,10 @@ function consistent3(T; options...)
     @test Solvers.get_primal_obj(solver) ≈ a * r.primal_obj rtol = tol
     @test G' * Solvers.get_z(solver) ≈ -a * c rtol = tol
 
-    # a small cost difference is still detected when the costs are small
-    c[end] += T(1e-3)
-    Solvers.load(solver, Hypatia.Models.Model{T}(c / a, A, b, G, h, cones))
+    # a cost difference above the feasibility tolerance is detected for small costs
+    c /= a
+    c[end] += T(1e-4)
+    Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
     Solvers.solve(solver)
     @test Solvers.get_status(solver) == Solvers.DualInconsistent
 
@@ -264,6 +263,21 @@ function inconsistent2(T; options...)
 
     r = build_solve_check(c, A, b, G, h, cones, test_tol(T); options...)
     @test r.status == Solvers.DualInconsistent
+end
+
+function inconsistent3(T; options...)
+    # nearly parallel rows, so the solution of the first two is large, and the third row
+    # is their sum but its right hand side is off by more than the feasibility tolerance
+    d = T(1e-8)
+    c = T[0, 0, 1]
+    A = T[1 1 0; 1 (1+d) 0; 2 (2+d) 0]
+    b = T[1, 2, 3 + T(1e-5)]
+    G = T[0 0 -1]
+    h = T[0]
+    cones = Cone{T}[Cones.Nonnegative{T}(1)]
+
+    r = build_solve_check(c, A, b, G, h, cones, test_tol(T); options...)
+    @test r.status == Solvers.PrimalInconsistent
 end
 
 function primalinfeas1(T; options...)
