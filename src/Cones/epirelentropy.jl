@@ -34,8 +34,7 @@ mutable struct EpiRelEntropy{T <: Real} <: Cone{T}
     is_feas::Bool
     hess::Symmetric{T, Matrix{T}}
     inv_hess::Symmetric{T, SparseMatrixCSC{T, Int}}
-    hess_fact_mat::Symmetric{T, Matrix{T}}
-    hess_fact::Factorization{T}
+    hess_fact::Cholesky{T, Matrix{T}}
 
     lwv::Vector{T}
     tau::Vector{T}
@@ -144,6 +143,36 @@ function update_grad(cone::EpiRelEntropy)
 
     cone.grad_updated = true
     return cone.grad
+end
+
+# The Hessian is UᵀU for an upper triangular U with O(dim) nonzeros. Its first row is
+# the normal dz/z. After it, each pair contributes q² + r² + t(q - r)², where
+# q = dvᵢ/vᵢ, r = dwᵢ/wᵢ and t = wᵢ/z.
+function update_hess_fact(cone::EpiRelEntropy{T}) where {T}
+    cone.hess_fact_updated && return true
+    @assert cone.grad_updated
+    if !isdefined(cone, :hess_fact)
+        cone.hess_fact = Cholesky(zeros(T, cone.dim, cone.dim), 'U', 0)
+    end
+    U = cone.hess_fact.factors
+    z = cone.z
+    U[1, 1] = inv(z)
+    @views U[1, cone.v_idxs] .= cone.sigma
+    @views U[1, cone.w_idxs] .= cone.tau
+    @inbounds for (j, k) in zip(cone.v_idxs, cone.w_idxs)
+        v = cone.point[j]
+        w = cone.point[k]
+        t = w / z
+        b = sqrt(1 + t)
+        U[j, j] = b / v
+        U[j, k] = -(t / b) / w
+        U[k, k] = sqrt(1 + t / (1 + t)) / w
+    end
+    # a finite point can still give a factor entry that overflows
+    nonfinite(j) = !all(isfinite, view(U, 1:j, j))
+    info = something(findfirst(nonfinite, axes(U, 2)), 0)
+    cone.hess_fact = Cholesky(U, 'U', info)
+    return cone.hess_fact_updated = iszero(info)
 end
 
 function update_hess(cone::EpiRelEntropy{T}) where {T}

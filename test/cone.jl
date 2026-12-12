@@ -922,14 +922,34 @@ function test_oracles(C::Type{<:Cones.EpiRelEntropy})
     end
 end
 
-function test_barrier(C::Type{<:Cones.EpiRelEntropy})
+function test_barrier(C::Type{<:Cones.EpiRelEntropy{T}}) where {T}
     dw = 2
     function barrier(s)
         (u, v, w) = (s[1], s[2:(1 + dw)], s[(2 + dw):end])
         return -log(u - sum(wi * log(wi / vi) for (vi, wi) in zip(v, w))) - sum(log, v) -
                sum(log, w)
     end
-    return test_barrier(C(5), barrier)
+    test_barrier(C(5), barrier)
+    # near the boundary, the inverse square root against the BigFloat Hessian; the
+    # values are Float32 so that the point is the same for every T
+    point = T.(Float32[0.26628458, 0.114301704, 0.018243575, 0.09078217, 0.14062583])
+    r = T.(Float32[1.3555064, 0.35481343, -2.2326624, -0.1419039, -0.8384722])
+    cone = C(5)
+    Cones.setup_data!(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.use_sqrt_hess_oracles(6, cone)
+    x = big.(point)
+    H = ForwardDiff.hessian(
+        barrier,
+        x,
+        ForwardDiff.HessianConfig(barrier, x, ForwardDiff.Chunk{1}()),
+    )
+    energy = dot(r, H \ r)
+    root_energy = sum(abs2, Cones.inv_sqrt_hess_prod!(zero(r), r, cone))
+    @test isapprox(root_energy, energy, rtol = sqrt(eps(T)))
+    return
 end
 
 show_time_alloc(C::Type{<:Cones.EpiRelEntropy}) = show_time_alloc(C(9))
