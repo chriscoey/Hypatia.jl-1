@@ -140,13 +140,25 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     residual = copy(model.c)
     @views mul!(residual, G', yz_sub[(p + 1):end], true, -1)
     @views mul!(residual, A', yz_sub[1:p], true, true)
+    # compare the residual to c in the original coordinates
+    if solver.reduce && !iszero(solver.orig_model.p)
+        # undo the primal equality reduction, as in unreduce_x
+        residual = lmul!(solver.reduce_Ap_Q, vcat(zeros(T, solver.Ap_rank), residual))
+        if !isempty(solver.reduce_row_piv_inv)
+            residual = residual[solver.reduce_row_piv_inv]
+        end
+    end
+    if solver.used_rescaling
+        residual .*= solver.c_scale
+    end
     res_norm = norm(residual, Inf)
+    res_tol = solver.tol_inconsistent * (1 + norm(solver.orig_model.c, Inf))
 
-    if res_norm > solver.tol_inconsistent
+    if res_norm > res_tol
         if solver.verbose
             println(
                 "some dual equality constraints are inconsistent " *
-                "(residual norm $res_norm, tolerance $(solver.tol_inconsistent))",
+                "(residual norm $res_norm, tolerance $res_tol)",
             )
         end
         solver.status = DualInconsistent
@@ -261,13 +273,19 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         if !(Ap_fact isa QRPivoted{T, Matrix{T}})
             x_sub = x_sub[Ap_fact.rpivinv]
         end
-        residual = norm(model.A * x_sub - model.b, Inf)
+        # compare the residual to b in the original coordinates
+        res_vec = model.A * x_sub - model.b
+        if solver.used_rescaling
+            res_vec .*= solver.b_scale
+        end
+        residual = norm(res_vec, Inf)
+        res_tol = solver.tol_inconsistent * (1 + norm(solver.orig_model.b, Inf))
 
-        if residual > solver.tol_inconsistent
+        if residual > res_tol
             if solver.verbose
                 println(
                     "some primal equality constraints are inconsistent " *
-                    "(residual $residual, tolerance $(solver.tol_inconsistent))",
+                    "(residual $residual, tolerance $res_tol)",
                 )
             end
             solver.status = PrimalInconsistent

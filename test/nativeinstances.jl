@@ -147,6 +147,106 @@ function consistent1(T; options...)
     @test r.status == Solvers.Optimal
 end
 
+function consistent2(T; options...)
+    # min cost flow: the node balance rows are dependent
+    tol = test_tol(T)
+    arcs = [(1, 2), (1, 3), (2, 3), (2, 4), (3, 4)]
+    A = zeros(T, 4, length(arcs))
+    for (k, (i, j)) in enumerate(arcs)
+        A[i, k] = 1
+        A[j, k] = -1
+    end
+    c = T[1, 2, 1, 3, 1]
+    G = Matrix{T}(-I, length(arcs), length(arcs))
+    h = zeros(T, length(arcs))
+    cones = Cone{T}[Cones.Nonnegative{T}(length(arcs))]
+    b = T[2, 0, 0, -2]
+
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+    @test r.primal_obj ≈ 6 atol = tol
+
+    # scaling the supplies by a scales the solution by a
+    a = T(1e6)
+    solver = r.solver
+    Solvers.load(solver, Hypatia.Models.Model{T}(c, A, a * b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.Optimal
+    @test Solvers.get_primal_obj(solver) ≈ 6 * a rtol = tol
+
+    # an imbalance is detected at any scale
+    for a in (T(1e6), T(1e-6))
+        Solvers.load(solver, Hypatia.Models.Model{T}(c, A, a * T[3, 0, 0, -2], G, h, cones))
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.PrimalInconsistent
+    end
+end
+
+function consistent3(T; options...)
+    # a duplicated column makes the dual equalities dependent
+    tol = test_tol(T)
+    Random.seed!(1)
+    (n, q) = (10, 15)
+    B = randn(T, q, n)
+    B = hcat(B, B[:, 1])
+    G = vcat(B, -B)
+    c = randn(T, n)
+    c = vcat(c, c[1])
+    A = zeros(T, 0, n + 1)
+    b = T[]
+    h = ones(T, 2 * q)
+    cones = Cone{T}[Cones.Nonnegative{T}(2 * q)]
+
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+
+    # scaling the costs by a scales the optimal value and the dual solution by a
+    a = T(1e6)
+    solver = r.solver
+    Solvers.load(solver, Hypatia.Models.Model{T}(a * c, A, b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.Optimal
+    @test Solvers.get_primal_obj(solver) ≈ a * r.primal_obj rtol = tol
+    @test G' * Solvers.get_z(solver) ≈ -a * c rtol = tol
+
+    # a small cost difference is still detected when the costs are small
+    c[end] += T(1e-3)
+    Solvers.load(solver, Hypatia.Models.Model{T}(c / a, A, b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.DualInconsistent
+
+    # with c in the row space of A, the reduced costs are rounding errors
+    c = T[1, 1, 0]
+    A = T[1 1 0]
+    b = T[1]
+    G = T[0 0 -1]
+    h = T[0]
+    cones = Cone{T}[Cones.Nonnegative{T}(1)]
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+    @test r.primal_obj ≈ 1 atol = tol
+end
+
+function consistent4(T; options...)
+    # the first two columns of [A; G] are equal, and A has a row, so the dual equalities
+    # are checked after reducing the primal equalities
+    tol = test_tol(T)
+    A = T[1 1 1]
+    b = T[1]
+    G = T[-1 -1 0; 0 0 -1]
+    h = zeros(T, 2)
+    cones = Cone{T}[Cones.Nonnegative{T}(2)]
+
+    for a in (one(T), T(1e6))
+        r = build_solve_check(a * T[1, 1, 2], A, b, G, h, cones, tol; options...)
+        @test r.status == Solvers.Optimal
+        @test r.primal_obj ≈ a rtol = tol
+    end
+
+    r = build_solve_check(T[1, 1.001, 2], A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.DualInconsistent
+end
+
 function inconsistent1(T; options...)
     Random.seed!(1)
     (n, p, q) = (30, 15, 30)
@@ -182,6 +282,21 @@ function inconsistent2(T; options...)
 
     r = build_solve_check(c, A, b, G, h, cones, test_tol(T); options...)
     @test r.status == Solvers.DualInconsistent
+end
+
+function inconsistent3(T; options...)
+    # nearly parallel rows, so the solution of the first two is large, and the third row
+    # is their sum but its right hand side is off by 3e-7
+    d = T(1e-6)
+    c = T[0, 0, 1]
+    A = T[1 1 0; 1 (1+d) 0; 2 (2+d) 0]
+    b = T[1, 2, 3 + T(3e-7)]
+    G = T[0 0 -1]
+    h = T[0]
+    cones = Cone{T}[Cones.Nonnegative{T}(1)]
+
+    r = build_solve_check(c, A, b, G, h, cones, test_tol(T); options...)
+    @test r.status == Solvers.PrimalInconsistent
 end
 
 function primalinfeas1(T; options...)
