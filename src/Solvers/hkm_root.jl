@@ -235,10 +235,17 @@ eigenvalue of L_d lies in [l, 2c - l] (self-concordance; c = ⟨d, e⟩ / ν and
 certificate, so l ≥ β c on accepted iterates). Clipping D to that interval moves the difference
 exactly into the correction, so with D̃ the clipped base, B = D̃^-½ L_d D̃^-½ = I + Q (C - I) Qᵀ
 (Q an orthonormal basis of D̃^-½ span(U, clipped coordinates), C = Qᵀ B Q from metric products)
-and C = Wcᵀ Wc, the root is W = (I + Q (Wc - I) Qᵀ) D̃^½. A family supplies root_load!
-(calling lowrank_factor!), ld_prod!, jordan_prod! and root_adj_prod!.
+and C = Wcᵀ Wc, the root is W = (I + Q (Wc - I) Qᵀ) D̃^½. A family supplies ld_kernel!,
+root_load! (calling lowrank_factor!) and root_adj_prod!.
 =#
-abstract type LowRankMetric{T <: Real} <: RootMetric{T} end
+# families whose L_d u is computed for any d by one kernel ld_kernel!(out, d, u, rm), which also gives
+# the Jordan product u ∘ v = L_u v
+abstract type KernelMetric{T <: Real} <: RootMetric{T} end
+
+ld_prod!(out, y, rm::KernelMetric) = ld_kernel!(out, rm.d, y, rm)
+jordan_prod!(out, u, v, rm::KernelMetric) = ld_kernel!(out, u, v, rm)
+
+abstract type LowRankMetric{T <: Real} <: KernelMetric{T} end
 
 mutable struct LowRankFactor{T <: Real}
     rtD::Vector{T}
@@ -251,7 +258,11 @@ LowRankFactor{T}(q::Int) where {T} = LowRankFactor{T}(zeros(T, q), zeros(T, q, 0
 function lowrank_factor!(lr::LowRankFactor{T}, D::Vector{T}, U::Matrix{T}, lo::T, hi::T, ldprod!) where {T}
     @. lr.rtD = sqrt(clamp(D, lo, hi))
     clip = findall(Di -> !(lo <= Di <= hi), D)
-    V = hcat(U, Matrix{T}(I, length(D), length(D))[:, clip]) ./ lr.rtD
+    E = zeros(T, length(D), length(clip))
+    for (j, i) in enumerate(clip)
+        E[i, j] = 1
+    end
+    V = hcat(U, E) ./ lr.rtD
     Q = Matrix(qr(V).Q)
     Y = Q ./ lr.rtD
     LY = similar(Y)
@@ -269,9 +280,6 @@ function ld_sqrt_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::LowRankMe
     out .+= lr.Q * (lr.Wm * (lr.Q' * out))
     return out
 end
-
-ld_prod!(out, y, rm::LowRankMetric) = lowrank_ld!(out, rm.d, y, rm)
-jordan_prod!(out, u, v, rm::LowRankMetric) = lowrank_ld!(out, u, v, rm)
 
 # the (N) interval [l, 2c - l] of L_d's spectrum, from d = S⁻ᵀ zn and e = S x
 function ld_interval(d::AbstractVector{T}, e::AbstractVector{T}, nu) where {T}
@@ -332,7 +340,7 @@ function var_coefs!(rm::VarRoot, d::AbstractVector)
     return s
 end
 
-function lowrank_ld!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::VarRoot)
+function ld_kernel!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::VarRoot)
     (A, B, r, h, p, a, v) = (rm.A, rm.B, rm.r, rm.h, rm.p, rm.ta, rm.tv)
     s = var_coefs!(rm, d)
     (b, Δ, f) = (rm.b, rm.Δ, rm.f)
@@ -377,7 +385,7 @@ function root_load!(rm::VarRoot{T}, cone::HypoMeanCone{T}, zn::AbstractVector) w
         @. U[2:end, 5] = B * rm.Δ
     end
     Dg = vcat(s, @. A^2 * rm.b + B^2 * rm.f)
-    lowrank_factor!(rm.lr, Dg, U, lo, hi, (o, Y) -> lowrank_ld!(o, rm.d, Y, rm))
+    lowrank_factor!(rm.lr, Dg, U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm))
     return rm
 end
 
@@ -419,7 +427,7 @@ function root_metric(c::Cones.HypoPerLog{T}) where {T}
     return PerLogRoot{T}(zeros(T, q), zeros(T, q), zeros(T, n), zeros(T, n), z, z, z, z, LowRankFactor{T}(q))
 end
 
-function lowrank_ld!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::PerLogRoot)
+function ld_kernel!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::PerLogRoot)
     (r, κ, ρ, τ, Δd, δ) = (rm.r, rm.κ, rm.ρ, rm.τ, rm.Δd, rm.tw)
     ad = d[1]
     vd = d[2] / κ
@@ -451,7 +459,7 @@ function root_load!(rm::PerLogRoot{T}, cone::Cones.HypoPerLog{T}, zn::AbstractVe
     q = cone.dim
     U = zeros(T, q, 4)
     U[1, 1] = U[2, 2] = 1
-    @views lowrank_ld!(U[:, 3:4], rm.d, U[:, 1:2], rm)
+    @views ld_kernel!(U[:, 3:4], rm.d, U[:, 1:2], rm)
     D = zeros(T, q)
     D[1] = U[1, 3]
     D[2] = U[2, 4]
@@ -459,7 +467,7 @@ function root_load!(rm::PerLogRoot{T}, cone::Cones.HypoPerLog{T}, zn::AbstractVe
     # w block of L_d: (w̃_d + r ((a_d + ṽ_d) / 2 + Δ_d)) / (1 + r)
     vd = rm.d[2] / rm.κ
     @views @. D[3:end] = (rm.Δd + vd + r * ((rm.d[1] + vd) / 2 + rm.Δd)) / (1 + r)
-    lowrank_factor!(rm.lr, D, U, lo, hi, (o, Y) -> lowrank_ld!(o, rm.d, Y, rm))
+    lowrank_factor!(rm.lr, D, U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm))
     return rm
 end
 
@@ -474,6 +482,219 @@ function root_adj_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::PerLogRo
         @. out[3:end, j] = (r * ya + ρ * y[3:end, j]) / w
         out[2, j] = (r * ψn * ya + κ * yv - ρ * τ * sw) / v
         out[1, j] = -ya / cone.ζ
+    end
+    return out
+end
+
+#=
+GeneralizedPower in the variance/Lorentz roots of Cones.sqrt_hess_prod!: with u = (y, t),
+L_d = Diag(D) + R Pᵀ + P Rᵀ + G Zᵀ + Z Gᵀ, R and G fixed by the point, D, P, Z linear in d
+(derivation: spike-stage2b codex-astra-r1.out §1).
+=#
+mutable struct GenPowRoot{T <: Real} <: LowRankMetric{T}
+    d::Vector{T}
+    e::Vector{T}
+    D::Vector{T}
+    U::Matrix{T} # columns R, G, P, Z
+    A::Vector{T}
+    h::Vector{T}
+    l::Vector{T}
+    B::Vector{T}
+    p::Vector{T}
+    c::Vector{T}
+    err::T
+    lr::LowRankFactor{T}
+end
+
+function root_metric(c::Cones.GeneralizedPower{T}) where {T}
+    q = c.dim
+    vs = [zeros(T, length(c.α)) for _ in 1:6]
+    return GenPowRoot{T}(zeros(T, q), zeros(T, q), zeros(T, q), zeros(T, q, 4), vs..., zero(T),
+        LowRankFactor{T}(q))
+end
+
+function gp_coefs!(rm::GenPowRoot, d::AbstractVector)
+    D = rm.D
+    (R, G, P, Z) = eachcol(rm.U)
+    m = dot(R, d)
+    λ = dot(G, d) / 2
+    fill!(D, λ)
+    fill!(P, 0)
+    @. Z = d - λ * G
+    ρ = rm.err * m
+    χ = zero(m)
+    @inbounds for i in eachindex(rm.A)
+        (A, h, l, B, p, c) = (rm.A[i], rm.h[i], rm.l[i], rm.B[i], rm.p[i], rm.c[i])
+        b = A * d[i] + h * m
+        g = A * d[i] - l * m
+        f = c * (b - λ)
+        D[i] += A^2 * f + B^2 * g
+        P[i] = A * f * h - B * g * p
+        ρ += h^2 * f + p^2 * g
+        Z[i] -= A * c * b
+        χ += h * c * b
+    end
+    @. P += (ρ / 2) * R
+    @. Z = (Z - χ * R) / 2
+    return rm
+end
+
+function ld_kernel!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::GenPowRoot)
+    gp_coefs!(rm, d)
+    (R, G, P, Z) = eachcol(rm.U)
+    @inbounds @views for j in 1:size(u, 2)
+        x = u[:, j]
+        (a, b, c, f) = (dot(R, x), dot(G, x), dot(P, x), dot(Z, x))
+        @. out[:, j] = rm.D * x + R * c + P * a + G * f + Z * b
+    end
+    return out
+end
+
+function root_load!(rm::GenPowRoot{T}, cone::Cones.GeneralizedPower{T}, zn::AbstractVector) where {T}
+    (_, _, k, base, D, σ2, ε) = Cones._genpow_root_data(cone)
+    σ = sqrt(σ2)
+    rm.err = (k + 1) * ε
+    (R, G, _, _) = eachcol(rm.U)
+    @inbounds for i in cone.u_idxs
+        α = cone.α[i]
+        A = rm.A[i] = inv(sqrt(D[i]))
+        rm.h[i] = (k - inv(k)) * α / (D[i] * (1 + σ))
+        l = rm.l[i] = (base[i] / D[i] + σ) / (1 + σ)
+        γrt = sqrt((k + 1) * α)
+        rm.B[i] = γrt * A
+        rm.p[i] = γrt * l
+        rm.c[i] = 1 - α
+        R[i] = α * A / σ
+        G[i] = (1 + inv(k)) * R[i]
+    end
+    J = cone.w_idxs
+    @views @. G[J] = -sqrt(1 + inv(k)) * (cone.point[J] / sqrt(cone.z))
+    Cones.inv_sqrt_hess_prod!(rm.d, zn, cone)
+    Cones.sqrt_hess_prod!(rm.e, cone.point, cone)
+    (lo, hi) = ld_interval(rm.d, rm.e, Cones.get_nu(cone))
+    gp_coefs!(rm, rm.d)
+    lowrank_factor!(rm.lr, rm.D, rm.U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm))
+    return rm
+end
+
+function root_adj_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::GenPowRoot, cone::Cones.GeneralizedPower)
+    (Iu, J) = (cone.u_idxs, cone.w_idxs)
+    @views (x, w) = (cone.point[Iu], cone.point[J])
+    k = cone.zwzwi
+    t = sqrt(2 / cone.zw)
+    b = 2 / (1 + sqrt(k)) / cone.zw
+    @inbounds @views for j in 1:size(y, 2)
+        v = y[Iu, j]
+        z = y[J, j]
+        a = b * dot(w, z)
+        @. out[J, j] = t * (z + a * w)
+        s = (1 + inv(k)) * dot(w, out[J, j]) + sum(rm.h[i] / rm.A[i] * v[i] for i in Iu)
+        @. out[Iu, j] = (v / rm.A - cone.α * s) / x
+    end
+    return out
+end
+
+#=
+EpiRelEntropy in the common/difference root of Cones.sqrt_hess_prod!: L_d is block diagonal with one
+2×2 block per (v_i, w_i) pair plus a scalar border, so W is its exact O(n) block Cholesky (pairs, then the
+scalar Schur complement); no clipping (derivation: spike-stage2b codex-astra-r1.out §2).
+=#
+mutable struct EntRoot{T <: Real} <: KernelMetric{T}
+    d::Vector{T}
+    κ::T
+    invρ::Vector{T}
+    β::Vector{T}
+    blocks::Vector{NTuple{4, T}} # (A, B, C, H): pair block [A B; B C], coupling H of t_i to the scalar
+    rows::Vector{NTuple{4, T}} # block Cholesky rows
+    pivot::T
+end
+
+function root_metric(c::Cones.EpiRelEntropy{T}) where {T}
+    n = c.w_dim
+    return EntRoot{T}(zeros(T, c.dim), inv(sqrt(T(2))), zeros(T, n), zeros(T, n),
+        Vector{NTuple{4, T}}(undef, n), Vector{NTuple{4, T}}(undef, n), zero(T))
+end
+
+function ent_blocks!(rm::EntRoot, d::AbstractVector)
+    κ = rm.κ
+    n = length(rm.invρ)
+    s = d[1]
+    @inbounds for l in 1:n
+        (y, t) = (d[1 + l], d[1 + n + l])
+        h = rm.invρ[l]
+        b = rm.β[l]
+        a = κ * (1 + h^2) / 2
+        rm.blocks[l] = (κ * y, a * t, a * y + b * (s + κ * h * t), b * t)
+    end
+    return s
+end
+
+function ld_kernel!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::EntRoot)
+    s = ent_blocks!(rm, d)
+    n = length(rm.blocks)
+    @inbounds for j in 1:size(u, 2)
+        x = u[1, j]
+        v = s * x
+        for l in 1:n
+            (i, k) = (1 + l, 1 + n + l)
+            (y, t) = (u[i, j], u[k, j])
+            (A, B, C, H) = rm.blocks[l]
+            v += H * t
+            out[i, j] = A * y + B * t
+            out[k, j] = B * y + C * t + H * x
+        end
+        out[1, j] = v
+    end
+    return out
+end
+
+function ld_sqrt_prod!(out::AbstractVecOrMat, u::AbstractVecOrMat, rm::EntRoot)
+    n = length(rm.rows)
+    @inbounds for j in 1:size(u, 2)
+        x = u[1, j]
+        for l in 1:n
+            (i, k) = (1 + l, 1 + n + l)
+            (y, t) = (u[i, j], u[k, j])
+            (a, b, c, h) = rm.rows[l]
+            out[i, j] = a * y + b * t
+            out[k, j] = c * t + h * x
+        end
+        out[1, j] = rm.pivot * x
+    end
+    return out
+end
+
+function root_load!(rm::EntRoot{T}, c::Cones.EpiRelEntropy{T}, zn::AbstractVector) where {T}
+    for (l, k) in enumerate(c.w_idxs)
+        r = c.point[k] / c.z
+        rm.invρ[l] = inv(sqrt(1 + 2 * r))
+        rm.β[l] = r / (1 + 2 * r)
+    end
+    Cones.inv_sqrt_hess_prod!(rm.d, zn, c)
+    s = ent_blocks!(rm, rm.d)
+    @inbounds for l in eachindex(rm.rows)
+        (A, B, C, H) = rm.blocks[l]
+        a = sqrt(A)
+        b = B / a
+        cc = sqrt(C - b^2)
+        h = H / cc
+        rm.rows[l] = (a, b, cc, h)
+        s -= h^2
+    end
+    rm.pivot = sqrt(s)
+    return rm
+end
+
+function root_adj_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::EntRoot, c::Cones.EpiRelEntropy)
+    @inbounds for j in 1:size(y, 2)
+        b = y[1, j] / c.z
+        for (l, i, k) in zip(eachindex(c.lwv), c.v_idxs, c.w_idxs)
+            (v, w) = (c.point[i], c.point[k])
+            (p, t) = (rm.κ * y[i, j], rm.κ * y[k, j] / rm.invρ[l])
+            out[i, j] = (p + t + w * b) / v
+            out[k, j] = (p - t) / w - (1 + c.lwv[l]) * b
+        end
+        out[1, j] = b
     end
     return out
 end

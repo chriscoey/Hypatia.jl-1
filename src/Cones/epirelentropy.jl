@@ -323,6 +323,46 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Epi
     return prod
 end
 
+# with A = q ./ v, B = h ./ w and ρ = √(1 .+ 2 w / z),
+# S (p, q, h) = ((p + wᵀA - (1 .+ lwv)ᵀh) / z, (A + B) / √2, ρ (A - B) / √2) is a root in O(n)
+use_sqrt_hess_oracles(n::Int, c::EpiRelEntropy) = (n >= c.dim)
+
+function sqrt_hess_prod!(out::AbstractVecOrMat{T}, x::AbstractVecOrMat{T}, c::EpiRelEntropy{T}) where {T <: Real}
+    @assert c.grad_updated
+    κ = inv(sqrt(T(2)))
+    @inbounds @views for j in 1:size(x, 2)
+        (hi, lo) = _dot2(c.lwv, x[c.w_idxs, j])
+        a = (x[1, j] - hi) - lo
+        for (i, k) in zip(c.v_idxs, c.w_idxs)
+            (v, w) = (c.point[i], c.point[k])
+            (A, B) = (x[i, j] / v, x[k, j] / w)
+            a += fma(w, A, -x[k, j])
+            out[i, j] = κ * (A + B)
+            out[k, j] = κ * sqrt(1 + 2 * (w / c.z)) * (A - B)
+        end
+        out[1, j] = a / c.z
+    end
+    return out
+end
+
+# S⁻ᵀ (b, c, f) = (z b, (M + N) / √2, (M - N) ./ (√2 ρ)), M = v .* c - w b, N = w .* (f + (1 .+ lwv) b)
+function inv_sqrt_hess_prod!(out::AbstractVecOrMat{T}, x::AbstractVecOrMat{T}, c::EpiRelEntropy{T}) where {T <: Real}
+    @assert c.grad_updated
+    κ = inv(sqrt(T(2)))
+    @inbounds for j in 1:size(x, 2)
+        b = x[1, j]
+        for (l, i, k) in zip(eachindex(c.lwv), c.v_idxs, c.w_idxs)
+            (v, w) = (c.point[i], c.point[k])
+            M = fma(v, x[i, j], -w * b)
+            sumMN = fma(v, x[i, j], w * fma(c.lwv[l], b, x[k, j]))
+            out[i, j] = κ * sumMN
+            out[k, j] = κ * (2 * M - sumMN) / sqrt(1 + 2 * (w / c.z))
+        end
+        out[1, j] = c.z * b
+    end
+    return out
+end
+
 function dder3(cone::EpiRelEntropy, dir::AbstractVector)
     @assert cone.grad_updated
     tau = cone.tau
