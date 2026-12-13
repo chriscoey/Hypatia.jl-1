@@ -222,7 +222,7 @@ end
 # R = (I - β q q' / (1 + σ)) Diag(D)^(1/2), q = α ./ sqrt.(D), satisfies
 # R'R = Diag(d) + β (Diag(α) - α α'); σ² = Σ α d / D equals 1 - β q'q without its
 # subtraction; d and D may be scalars, α is a vector
-const VARIANCE_PROTECTED = false
+const VARIANCE_PROTECTED = true
 
 _bsum(f, args...) = sum(Broadcast.instantiate(Broadcast.broadcasted(f, args...)))
 
