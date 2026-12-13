@@ -3,6 +3,35 @@ Intrinsic HKM stepper: predictor P, centering C and mixed corrector D from one
 factorization, searched along omega + alpha P + theta(alpha) C + alpha^2 D.
 =#
 
+# B_x[p, H^-1 q] for one cone, in physical units: the structured root form, else the dense
+# block's mode
+function hkm_corr!(out::AbstractVector{T}, blk, cone_k::Cones.Cone{T}, p, q) where {T <: Real}
+    blk isa RootMetric && return root_corr!(out, p, q, blk, cone_k)
+    w = similar(blk.t3)
+    Cones.inv_hess_prod!(w, q, cone_k)
+    mode = HKM_BIG[] ? :big : hkm_dense_mode()
+    if mode === :dual
+        out .= HKM_EXT_CORR[](cone_k, p, w)
+    elseif mode === :struct && hkm_has_struct(cone_k)
+        out .= hkm_M(cone_k, Vector(q)) * p
+    elseif blk.twin !== nothing && mode in (:big, :bigcorr)
+        setprecision(BigFloat, 256) do
+            tw = blk.twin
+            d = length(w)
+            wb = zeros(BigFloat, d)
+            Cones.inv_hess_prod!(wb, big.(q), tw)
+            ob = zeros(BigFloat, d)
+            hkm_bilin!(ob, tw, big.(p), wb, blk.Hbig, zeros(BigFloat, d), zeros(BigFloat, d))
+            out .= Float64.(ob)
+        end
+    else
+        o = similar(w)
+        hkm_bilin!(o, cone_k, Vector(p), w, blk.H, blk.t1, blk.t2)
+        out .= o
+    end
+    return out
+end
+
 # mixed corrector RHS: -B_x[P_s, H^-1 P_z] / sqrt(mu) per cone (physical units),
 # -P_tau P_kap / tau for the (tau, kappa) row
 function update_rhs_hkmcorr(solver::Solver{T}, rhs::Point{T}, dir::Point{T}) where {T <: Real}
@@ -10,37 +39,32 @@ function update_rhs_hkmcorr(solver::Solver{T}, rhs::Point{T}, dir::Point{T}) whe
     irtmu = inv(sqrt(solver.mu))
     for (k, cone_k) in enumerate(solver.model.cones)
         Cones.use_dder3(cone_k) || continue
-        blk = HKM_BLOCKS[cone_k]
-        Ps = dir.primal_views[k]
-        if blk isa RootMetric
-            root_corr!(rhs.s_views[k], Ps, dir.dual_views[k], blk, cone_k)
-            rhs.s_views[k] .*= -irtmu
-            continue
-        end
-        w = similar(blk.t3)
-        Cones.inv_hess_prod!(w, dir.dual_views[k], cone_k)
-        out = similar(w)
-        mode = HKM_BIG[] ? :big : hkm_dense_mode()
-        if mode === :dual
-            out .= HKM_EXT_CORR[](cone_k, Ps, w)
-        elseif mode === :struct && hkm_has_struct(cone_k)
-            out .= hkm_M(cone_k, Vector(dir.dual_views[k])) * Ps
-        elseif blk.twin !== nothing && mode in (:big, :bigcorr)
-            setprecision(BigFloat, 256) do
-                tw = blk.twin
-                d = length(w)
-                wb = zeros(BigFloat, d)
-                Cones.inv_hess_prod!(wb, big.(dir.dual_views[k]), tw)
-                ob = zeros(BigFloat, d)
-                hkm_bilin!(ob, tw, big.(Ps), wb, blk.Hbig, zeros(BigFloat, d), zeros(BigFloat, d))
-                out .= Float64.(ob)
-            end
-        else
-            hkm_bilin!(out, cone_k, Vector(Ps), w, blk.H, blk.t1, blk.t2)
-        end
-        @. rhs.s_views[k] = -irtmu * out
+        s_k = rhs.s_views[k]
+        hkm_corr!(s_k, HKM_BLOCKS[cone_k], cone_k, dir.primal_views[k], dir.dual_views[k])
+        s_k .*= -irtmu
     end
     rhs.kap[] = -dir.tau[] * dir.kap[] / solver.point.tau[]
+    return rhs
+end
+
+# third-order curve term (spike arm): with CURVE_R3, the search curve adds alpha^3 R, where R
+# solves the system with zero homogeneous RHS and complementarity RHS
+# -(B_x[P_s, H^-1 D_z] + B_x[D_s, H^-1 P_z]) / sqrt(mu), P the predictor and D the corrector
+const CURVE_R3 = Ref(false)
+
+function update_rhs_hkmR(solver::Solver{T}, rhs::Point{T}, P::Point{T}, D::Point{T}) where {T <: Real}
+    rhs.vec .= 0
+    irtmu = inv(sqrt(solver.mu))
+    for (k, cone_k) in enumerate(solver.model.cones)
+        Cones.use_dder3(cone_k) || continue
+        blk = HKM_BLOCKS[cone_k]
+        s_k = rhs.s_views[k]
+        t_k = similar(s_k)
+        hkm_corr!(s_k, blk, cone_k, P.primal_views[k], D.dual_views[k])
+        hkm_corr!(t_k, blk, cone_k, D.primal_views[k], P.dual_views[k])
+        @. s_k = -irtmu * (s_k + t_k)
+    end
+    rhs.kap[] = -(P.tau[] * D.kap[] + D.tau[] * P.kap[]) / solver.point.tau[]
     return rhs
 end
 
@@ -72,6 +96,11 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(stepper.dir_cent.vec, dir.vec)
+    if CURVE_R3[]
+        solver.time_uprhs += @elapsed update_rhs_hkmR(solver, rhs, stepper.dir_pred, stepper.dir_predadj)
+        solver.time_getdir += @elapsed get_directions(stepper, solver)
+        copyto!(stepper.dir_centadj.vec, dir.vec)
+    end
 
     STEP_TRIALS[] = 0
     mode = "full"
@@ -151,7 +180,12 @@ function hkm_update_points(
             @. cand += alpha * P + theta * C
         else
             alpha_sqr = abs2(alpha)
-            @. cand += alpha * P + theta * C + alpha_sqr * D
+            if CURVE_R3[]
+                R = (ztsk_only ? stepper.dir_centadj.ztsk : stepper.dir_centadj.vec)
+                @. cand += alpha * P + theta * C + alpha_sqr * D + alpha * alpha_sqr * R
+            else
+                @. cand += alpha * P + theta * C + alpha_sqr * D
+            end
         end
     end
     return
