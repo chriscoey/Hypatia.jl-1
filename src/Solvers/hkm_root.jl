@@ -244,7 +244,7 @@ end
 # side² (complex: 2 side²) rows and two triangular products per column; no eigendecomposition
 const PSD_KGRAM = Ref(false)
 
-own_gram(::RootMetric) = false
+own_gram(blk) = false
 own_gram(::MatRoot) = PSD_KGRAM[]
 
 function root_gram!(lhs::AbstractMatrix, arr::AbstractMatrix, rm::MatRoot{T, R}, cone::Cones.PosSemidefTri) where {T, R}
