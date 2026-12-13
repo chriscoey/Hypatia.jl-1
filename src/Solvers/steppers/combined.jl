@@ -90,6 +90,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     # search with combined directions and adjustments
     if STEP_LOG_ON[]
         STEP_TRIALS[] = 0
+        STEP_ALPHA_GRID[] = NaN
         log_prox0 = stepper.searcher.prox
         log_norms = (step_log_norm(solver, dir_pred), step_log_norm(solver, dir_cent),
             step_log_norm(solver, dir_predadj), step_log_norm(solver, dir_centadj))
@@ -129,7 +130,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
         log_mode = stepper.cent_only ? (stepper.unadj_only ? "cent_noadj" : "cent") :
             (stepper.unadj_only ? "noadj" : "full")
         push!(STEP_LOG, (solver.num_iters + 1, log_mode, alpha, STEP_TRIALS[], log_prox0,
-            stepper.searcher.prox, solver.mu, log_norms...))
+            stepper.searcher.prox, solver.mu, log_norms..., STEP_ALPHA_GRID[]))
     end
     # step
     update_stepper_points(alpha, point, stepper, false)

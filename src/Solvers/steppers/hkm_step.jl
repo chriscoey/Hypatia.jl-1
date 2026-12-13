@@ -70,6 +70,7 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
 
     if STEP_LOG_ON[]
         STEP_TRIALS[] = 0
+        STEP_ALPHA_GRID[] = NaN
         log_prox0 = stepper.searcher.prox
         log_norms = (step_log_norm(solver, stepper.dir_pred), step_log_norm(solver, stepper.dir_cent),
             step_log_norm(solver, stepper.dir_predadj), NaN)
@@ -95,7 +96,7 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     end
 
     STEP_LOG_ON[] && push!(STEP_LOG, (solver.num_iters + 1, mode, alpha, STEP_TRIALS[], log_prox0,
-        stepper.searcher.prox, solver.mu, log_norms...))
+        stepper.searcher.prox, solver.mu, log_norms..., STEP_ALPHA_GRID[]))
     if !HKM_DIAG[]
         update_stepper_points(alpha, point, stepper, false)
         stepper.prev_alpha = alpha

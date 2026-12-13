@@ -13,6 +13,10 @@ step distance search helpers for s,z
 const STEP_LOG_ON = Ref(false)
 const STEP_TRIALS = Ref(0)
 const STEP_LOG = Any[]
+# PERFECT_STEP: refine the grid's accepted alpha by bisection to the largest alpha passing
+# check_cone_points (stand-in for an analytic step oracle; its CPU is not the method's)
+const PERFECT_STEP = Ref(false)
+const STEP_ALPHA_GRID = Ref(NaN)
 
 # sqrt(sum_k v_k' W_k v_k / mu): local norm of a direction's barrier-side part in the metric W
 # the arm factors (H for the stock stepper, M under HKM) at the current point
@@ -100,6 +104,7 @@ function search_alpha(
     sched::Int = start_sched(stepper, stepper.searcher),
 ) where {T <: Real}
     searcher = stepper.searcher
+    sched0 = sched
 
     while sched <= length(searcher.alpha_sched)
         alpha = searcher.alpha_sched[sched]
@@ -110,7 +115,20 @@ function search_alpha(
         # NOTE updates cone points and grad
         if check_cone_points(model, stepper)
             searcher.prev_sched = sched
-            return alpha
+            STEP_ALPHA_GRID[] = alpha
+            PERFECT_STEP[] || return alpha
+            lo = alpha
+            hi = (sched > sched0 ? searcher.alpha_sched[sched - 1] : one(T))
+            for _ in 1:60
+                (hi - lo) <= T(1e-3) * (1 - lo) && break
+                mid = (lo + hi) / 2
+                update_stepper_points(mid, point, stepper, true)
+                check_cone_points(model, stepper) ? (lo = mid) : (hi = mid)
+            end
+            # reload the cones at the accepted alpha
+            update_stepper_points(lo, point, stepper, true)
+            check_cone_points(model, stepper) || error("perfect step: lower bracket failed")
+            return lo
         end
         sched += 1
     end
