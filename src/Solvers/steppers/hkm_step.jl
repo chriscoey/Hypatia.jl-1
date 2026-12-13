@@ -10,8 +10,21 @@ function update_rhs_hkmcorr(solver::Solver{T}, rhs::Point{T}, dir::Point{T}) whe
     irtmu = inv(sqrt(solver.mu))
     for (k, cone_k) in enumerate(solver.model.cones)
         Cones.use_dder3(cone_k) || continue
-        blk = HKM_BLOCKS[cone_k]
         Ps = dir.primal_views[k]
+        if lr_mode()
+            w = similar(Ps, length(Ps))
+            Cones.inv_hess_prod!(w, dir.dual_views[k], cone_k)
+            LR_DIAG[] && lr_energy!(cone_k, Vector(Ps), dir.dual_views[k])
+            if HKM_CORR[] === :dual && HKM_EXT_CORR2[] !== nothing
+                out = HKM_EXT_CORR2[](cone_k, Vector(Ps), w)
+            else
+                out = similar(w)
+                lr_bilin!(out, cone_k, Vector(Ps), w)
+            end
+            @. rhs.s_views[k] = -irtmu * out
+            continue
+        end
+        blk = HKM_BLOCKS[cone_k]
         w = similar(blk.t3)
         Cones.inv_hess_prod!(w, dir.dual_views[k], cone_k)
         out = similar(w)
@@ -50,8 +63,9 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     HKM_STATS[:it_secbwd] = 0.0
     HKM_STATS[:it_cholfail] = 0
     HKM_STATS[:it_floor] = 0.0
+    LR_ENERGY[] = (0.0, 0.0, 0.0)
     HKM_STATS[:metric_time] += @elapsed for cone_k in model.cones
-        hkm_metric!(cone_k, rtmu)
+        lr_mode() ? lr_metric!(cone_k, rtmu) : hkm_metric!(cone_k, rtmu)
     end
     solver.time_upsys += @elapsed update_lhs(solver.syssolver, solver)
 
@@ -120,6 +134,11 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     HKM_STATS[:gap_id] = max(HKM_STATS[:gap_id], gap_err)
     push!(HKM_STATS[:trace], (mu_old, alpha, mode, stepper.searcher.prox, HKM_STATS[:it_secant],
         HKM_STATS[:it_secbwd], HKM_STATS[:it_cholfail], gap_err, solver.worst_dir_res, HKM_STATS[:it_floor]))
+    if LR_DIAG[]
+        (a2, b2, c2) = LR_ENERGY[]
+        push!(LR_ROWS, (length(HKM_STATS[:trace]), "ENERGY", 0, 0, false,
+            sqrt(a2) / (sqrt(b2) + sqrt(c2)), alpha, mu_old, mode))
+    end
     push!(HKM_STATS[:alphas], alpha)
     push!(HKM_STATS[:prox], stepper.searcher.prox)
     push!(HKM_STATS[:modes], mode)

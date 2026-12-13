@@ -328,8 +328,273 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     return blk
 end
 
+#=
+Low-rank metrics, in the same normalized coordinates (x = cone.point, zn = cone.dual_point /
+sqrt(mu), H = hess at x = S'S, g = grad at x):
+    Mhat = c H + V J V',   Mhat^-1 = H^-1 / c + A K A',   A = H^-1 V,   K = (c I + J)^-1 - I / c,
+with V orthonormal in the H^-1 inner product (V'A = I), J symmetric of order r <= 3.
+:rank3 compression of intrinsic HKM: c = x'zn / nu; in root coordinates e = S x, d = S^-T zn,
+w = d - c e, U = orthonormal basis of span{e, w, w o w}, V = S'U, J = U' L_w U, where
+S'(a o b) = B(S^-1 a, S^-1 b) and B(h, h) = dder3(h). Two dder3 calls, two inv_hess_prod calls.
+:bfgs single-secant scaling: Mhat = H + zn zn' / x'zn - g g' / nu (c = 1), orthonormalized.
+Both satisfy Mhat x = zn. Nonnegative is a product of rays, each exact: Mhat = Diagonal(zn ./ x).
+=#
+const LR_MODES = (:rank3, :bfgs)
+lr_mode() = HKM_ON[] && HKM_MODE[] in LR_MODES
+const LR_TOL = Ref(1e-7) # relative size below which a basis direction is dropped
+# corrector in the low-rank modes: :dual (HKM_EXT_CORR2, exact B[p, w] by AD) or :polar
+const HKM_CORR = Ref(:dual)
+const HKM_EXT_CORR2 = Ref{Any}(nothing)
+# diagnostics against the full metric (needs HKM_EXT_M): per-cone defects at every iterate
+const LR_DIAG = Ref(false)
+const LR_ROWS = Any[]
+
+mutable struct LRBlock{T <: Real}
+    c::T
+    cvec::Vector{T} # per-ray c for Nonnegative (empty otherwise)
+    rank::Int
+    V::Matrix{T}
+    A::Matrix{T}
+    J::Matrix{T}
+    K::Matrix{T}
+    SA::Matrix{T}  # S A (primal) or S^-T V (dual barrier) for the root path
+    Lam::Matrix{T} # sqrt(cI + J) - sqrt(c) I (primal) or its inverse analogue (dual barrier)
+    root_ready::Bool
+    Mfull::Any
+end
+
+const LR_BLOCKS = IdDict{Any, Any}()
+
+function lr_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
+    x = cone.point
+    d = length(x)
+    zn = cone.dual_point ./ rtmu
+    blk = get(LR_BLOCKS, cone, nothing)
+    if blk === nothing
+        blk = LRBlock{T}(one(T), T[], 0, zeros(T, d, 0), zeros(T, d, 0), zeros(T, 0, 0),
+            zeros(T, 0, 0), zeros(T, d, 0), zeros(T, 0, 0), false, nothing)
+        LR_BLOCKS[cone] = blk
+    end
+    blk.root_ready = false
+    if cone isa Cones.Nonnegative
+        blk.cvec = x .* zn
+        blk.rank = 0
+        LR_DIAG[] && lr_diag!(cone, blk, zn)
+        return blk
+    end
+    nu = T(Cones.get_nu(cone))
+    g = Cones.grad(cone)
+    Hiz = similar(x)
+    Cones.inv_hess_prod!(Hiz, zn, cone)
+    xz = dot(x, zn)
+    if HKM_MODE[] === :bfgs
+        c = one(T)
+        V = hcat(zn, g)
+        A = hcat(Hiz, -x)
+        J = T[inv(xz) 0; 0 -inv(nu)]
+        # orthonormalize in the H^-1 inner product: G = V'A = R'R, V <- V R^-1, J <- R J R'
+        G = Symmetric(V' * A)
+        F = cholesky(G, check = false)
+        if issuccess(F)
+            R = F.U
+            V = V / R
+            A = A / R
+            J = R * J * R'
+        else
+            # zn parallel to -g (central): Mhat = H + (c' - 1) g g' / nu, c' = x'zn / nu
+            V = reshape(-g / sqrt(nu), :, 1)
+            A = reshape(x / sqrt(nu), :, 1)
+            J = fill(xz / nu - 1, 1, 1)
+        end
+    else
+        c = xz / nu
+        w2 = dot(zn, Hiz) - c * xz # ||w||^2 = zn'H^-1 zn - c^2 nu
+        nw = sqrt(max(w2, zero(T)))
+        if nw <= LR_TOL[] * c * sqrt(nu)
+            V = zeros(T, d, 0); A = zeros(T, d, 0); J = zeros(T, 0, 0)
+        else
+            rnu = sqrt(nu)
+            V1 = -g / rnu
+            A1 = x / rnu
+            V2 = (zn + c * g) / nw
+            A2 = (Hiz - c * x) / nw
+            D2 = copy(Cones.dder3(cone, A2)) # S'(u2 o u2)
+            p1 = dot(A1, D2)
+            p2 = dot(A2, D2)
+            HiD2 = similar(x)
+            Cones.inv_hess_prod!(HiD2, D2, cone)
+            R3 = D2 - p1 * V1 - p2 * V2
+            AR3 = HiD2 - p1 * A1 - p2 * A2
+            nr = sqrt(max(dot(R3, AR3), zero(T)))
+            nD2 = sqrt(max(dot(D2, HiD2), zero(T)))
+            r0 = nw / rnu
+            a0 = nw * p2
+            if d < 3 || nr <= LR_TOL[] * max(nD2, one(T))
+                V = hcat(V1, V2); A = hcat(A1, A2)
+                J = T[0 r0; r0 a0]
+            else
+                V3 = R3 / nr
+                A3 = AR3 / nr
+                b0 = nw * dot(A3, D2)
+                D3 = Cones.dder3(cone, A3)
+                f0 = nw * dot(A2, D3)
+                V = hcat(V1, V2, V3); A = hcat(A1, A2, A3)
+                J = T[0 r0 0; r0 a0 b0; 0 b0 f0]
+            end
+            HKM_STATS[:dder3_calls] += size(V, 2) - 1
+        end
+    end
+    r = size(V, 2)
+    blk.c = c
+    blk.rank = r
+    blk.V = V
+    blk.A = A
+    blk.J = J
+    if r > 0
+        E = eigen(Symmetric(c * I + J))
+        lam = E.values
+        if minimum(lam) <= sqrt(eps(T)) * c
+            HKM_STATS[:chol_fail] += 1
+            HKM_STATS[:it_cholfail] += 1
+            lam = max.(lam, sqrt(eps(T)) * c)
+            J = E.vectors * Diagonal(lam) * E.vectors' - c * I
+            blk.J = J
+        end
+        blk.K = E.vectors * Diagonal(inv.(lam)) * E.vectors' - I / c
+        blk.K = (blk.K + blk.K') / 2
+        rc = sqrt(c)
+        blk.Lam = Cones.use_dual_barrier(cone) ?
+            E.vectors * Diagonal(inv.(sqrt.(lam)) .- inv(rc)) * E.vectors' :
+            E.vectors * Diagonal(sqrt.(lam) .- rc) * E.vectors'
+    end
+    LR_DIAG[] && lr_diag!(cone, blk, zn)
+    return blk
+end
+
+# Mhat arr (or Mhat^-1 arr) without forming Mhat
+function lr_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone, inv_::Bool, slow::Bool)
+    blk = LR_BLOCKS[cone]
+    if inv_
+        Cones.inv_hess_prod!(prod, arr, cone)
+    elseif slow
+        Cones.hess_prod_slow!(prod, arr, cone)
+    else
+        Cones.hess_prod!(prod, arr, cone)
+    end
+    if isempty(blk.cvec)
+        inv_ ? (prod ./= blk.c) : (prod .*= blk.c)
+    else
+        inv_ ? (prod ./= blk.cvec) : (prod .*= blk.cvec)
+    end
+    if blk.rank > 0
+        (W, Q) = inv_ ? (blk.A, blk.K) : (blk.V, blk.J)
+        mul!(prod, W, Q * (W' * arr), true, true)
+    end
+    return prod
+end
+
+# root path for QRChol: rows R arr with (R arr)'(R arr) = arr' Mhat arr (or Mhat^-1 for dual
+# barrier cones): sqrt(c) S arr + (S A) Lam (V' arr)
+function lr_root_prod!(prod::AbstractMatrix, arr::AbstractMatrix, cone::Cones.Cone{T}) where {T}
+    blk = LR_BLOCKS[cone]
+    dual = Cones.use_dual_barrier(cone)
+    dual ? Cones.inv_sqrt_hess_prod!(prod, arr, cone) : Cones.sqrt_hess_prod!(prod, arr, cone)
+    if isempty(blk.cvec)
+        prod .*= (dual ? inv(sqrt(blk.c)) : sqrt(blk.c))
+    else
+        prod .*= sqrt.(blk.cvec)
+    end
+    if blk.rank > 0
+        if !blk.root_ready
+            blk.SA = similar(blk.V)
+            dual ? Cones.inv_sqrt_hess_prod!(blk.SA, blk.V, cone) : Cones.sqrt_hess_prod!(blk.SA, blk.A, cone)
+            blk.root_ready = true
+        end
+        W = dual ? blk.A : blk.V
+        mul!(prod, blk.SA, blk.Lam * (W' * arr), true, true)
+    end
+    return prod
+end
+
+# per-cone defects against the full intrinsic metric (dense, AD route) at the current iterate
+function lr_diag!(cone::Cones.Cone{T}, blk, zn) where {T}
+    x = cone.point
+    d = length(x)
+    nu = T(Cones.get_nu(cone))
+    g = Cones.grad(cone)
+    Hd = Matrix(Symmetric(Cones.hess(cone), :U))
+    Mh = zeros(T, d, d)
+    lr_prod!(Mh, Matrix{T}(I, d, d), cone, false, false)
+    u = similar(x)
+    Cones.inv_hess_prod!(u, zn + g, cone)
+    Mf = HKM_EXT_M[] === nothing ? nothing : HKM_EXT_M[](cone, u, Hd)
+    blk.Mfull = Mf
+    hin(v) = (t = similar(v); Cones.inv_hess_prod!(t, v, cone); sqrt(abs(dot(v, t))))
+    sec = hin(Mh * x - zn) / hin(zn)
+    c = dot(x, zn) / nu
+    Hiz = similar(x)
+    Cones.inv_hess_prod!(Hiz, zn, cone)
+    aw = Hiz - c * x
+    if Mf === nothing
+        nact = NaN; agree = NaN
+    else
+        nact = hin((Mh - Mf) * aw) / max(hin(Mf * aw), floatmin(T))
+        L = cholesky(Symmetric(Hd), check = false)
+        if issuccess(L)
+            Lf = L.L
+            Ef = Lf \ (Mh - Mf) / Lf'
+            Ld = Lf \ Mf / Lf'
+            agree = opnorm(Symmetric((Ef + Ef') / 2)) / opnorm(Symmetric((Ld + Ld') / 2))
+        else
+            agree = NaN
+        end
+    end
+    push!(LR_ROWS, (length(HKM_STATS[:trace]) + 1, string(nameof(typeof(cone))), d, blk.rank,
+        Cones.use_dual_barrier(cone), sec, nact, agree, sqrt(abs(dot(aw, Hd * aw))) / sqrt(nu) / c))
+    return
+end
+
+# discarded energy of the predictor, ||(M - Mhat) P_s|| / (||M P_s|| + ||P_z||) in the H^-1 norm,
+# accumulated over cones (root sum of squares) for this iteration
+const LR_ENERGY = Ref((0.0, 0.0, 0.0))
+function lr_energy!(cone::Cones.Cone{T}, Ps, Pz) where {T}
+    blk = LR_BLOCKS[cone]
+    blk.Mfull === nothing && return
+    Mf = blk.Mfull
+    hin(v) = (t = similar(v); Cones.inv_hess_prod!(t, v, cone); abs(dot(v, t)))
+    Mh_p = similar(Ps)
+    lr_prod!(Mh_p, Ps, cone, false, false)
+    Mf_p = Mf * Ps
+    (a, b, c) = LR_ENERGY[]
+    LR_ENERGY[] = (a + hin(Mf_p - Mh_p), b + hin(Mf_p), c + hin(Vector(Pz)))
+    return
+end
+
+# B_x[a, b] by polarization, balanced in the local norm via the structured hess_prod
+function lr_bilin!(out::AbstractVector{T}, cone::Cones.Cone{T}, a::AbstractVector{T}, b::AbstractVector{T}) where {T}
+    t1 = similar(a)
+    Cones.hess_prod!(t1, a, cone)
+    na = sqrt(abs(dot(a, t1)))
+    Cones.hess_prod!(t1, b, cone)
+    nb = sqrt(abs(dot(b, t1)))
+    if iszero(na) || iszero(nb) || !isfinite(na) || !isfinite(nb)
+        fill!(out, 0)
+        return out
+    end
+    t = na / nb
+    @. t1 = a + t * b
+    out .= Cones.dder3(cone, t1)
+    @. t1 = a - t * b
+    out .-= Cones.dder3(cone, t1)
+    out ./= 4 * t
+    HKM_STATS[:dder3_calls] += 2
+    return out
+end
+
 function kkt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
-    if HKM_ON[]
+    if lr_mode()
+        lr_prod!(prod, arr, cone, false, false)
+    elseif HKM_ON[]
         mul!(prod, HKM_BLOCKS[cone].M, arr)
     else
         Cones.hess_prod!(prod, arr, cone)
@@ -338,7 +603,9 @@ function kkt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Con
 end
 
 function kkt_hess_prod_slow!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
-    if HKM_ON[]
+    if lr_mode()
+        lr_prod!(prod, arr, cone, false, true)
+    elseif HKM_ON[]
         mul!(prod, HKM_BLOCKS[cone].M, arr)
     else
         Cones.hess_prod_slow!(prod, arr, cone)
@@ -347,7 +614,9 @@ function kkt_hess_prod_slow!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone
 end
 
 function kkt_inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
-    if HKM_ON[]
+    if lr_mode()
+        lr_prod!(prod, arr, cone, true, false)
+    elseif HKM_ON[]
         ldiv!(prod, HKM_BLOCKS[cone].fact, arr)
     else
         Cones.inv_hess_prod!(prod, arr, cone)
