@@ -29,6 +29,9 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     dir = stepper.dir
 
     rtmu = sqrt(solver.mu)
+    HKM_STATS[:it_secant] = 0.0
+    HKM_STATS[:it_secbwd] = 0.0
+    HKM_STATS[:it_cholfail] = 0
     HKM_STATS[:metric_time] += @elapsed for cone_k in model.cones
         hkm_metric!(cone_k, rtmu)
     end
@@ -80,7 +83,10 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     stepper.prev_alpha = alpha
     mu_new = (dot(point.z, point.s) + point.tau[] * point.kap[]) / N
     fac = (mode == "cent" ? one(T) : 1 - alpha)
-    HKM_STATS[:gap_id] = max(HKM_STATS[:gap_id], abs(mu_new / mu_old - fac) / fac)
+    gap_err = abs(mu_new / mu_old - fac) / fac
+    HKM_STATS[:gap_id] = max(HKM_STATS[:gap_id], gap_err)
+    push!(HKM_STATS[:trace], (mu_old, alpha, mode, stepper.searcher.prox, HKM_STATS[:it_secant],
+        HKM_STATS[:it_secbwd], HKM_STATS[:it_cholfail], gap_err, solver.worst_dir_res))
     push!(HKM_STATS[:alphas], alpha)
     push!(HKM_STATS[:prox], stepper.searcher.prox)
     push!(HKM_STATS[:modes], mode)

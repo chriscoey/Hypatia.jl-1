@@ -25,6 +25,11 @@ function hkm_reset_stats()
     HKM_STATS[:no_dder3] = 0
     HKM_STATS[:metric_time] = 0.0
     HKM_STATS[:dder3_calls] = 0
+    HKM_STATS[:it_secant] = 0.0 # forward secant error, max over cones, this iteration
+    HKM_STATS[:it_secbwd] = 0.0 # backward secant error ||Mx - zn|| / (||M|| ||x|| + ||zn||)
+    HKM_STATS[:it_cholfail] = 0
+    HKM_STATS[:secbwd] = 0.0
+    HKM_STATS[:trace] = Any[]
     return
 end
 hkm_reset_stats()
@@ -101,9 +106,15 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     end
     fact = cholesky(Symmetric(M, :U), check = false)
     if !issuccess(fact)
+        # PD secant fallback keeps M x = zn: H - g g' / nu + zn zn' / (x'zn)
         HKM_STATS[:chol_fail] += 1
-        copyto!(M, H)
+        HKM_STATS[:it_cholfail] += 1
+        M .= H .- g * g' ./ Cones.get_nu(cone) .+ zn * zn' ./ dot(x, zn)
         fact = cholesky(Symmetric(M, :U), check = false)
+        if !issuccess(fact)
+            copyto!(M, H)
+            fact = cholesky(Symmetric(M, :U), check = false)
+        end
     end
     blk.fact = fact
 
@@ -115,6 +126,10 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     Cones.inv_hess_prod!(w2, zn, cone)
     rel = sqrt(abs(dot(sec, w))) / sqrt(abs(dot(zn, w2)))
     HKM_STATS[:secant] = max(HKM_STATS[:secant], rel)
+    HKM_STATS[:it_secant] = max(HKM_STATS[:it_secant], rel)
+    bwd = norm(sec) / (opnorm(M, 1) * norm(x, 1) + norm(zn))
+    HKM_STATS[:secbwd] = max(HKM_STATS[:secbwd], bwd)
+    HKM_STATS[:it_secbwd] = max(HKM_STATS[:it_secbwd], bwd)
     return blk
 end
 
