@@ -408,16 +408,18 @@ function lr_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
         end
     else
         c = xz / nu
-        w2 = dot(zn, Hiz) - c * xz # ||w||^2 = zn'H^-1 zn - c^2 nu
-        nw = sqrt(max(w2, zero(T)))
+        # ||w||^2 = (zn + c g)' H^-1 (zn + c g), from the differences (no cancellation in w2)
+        V2 = zn + c * g
+        A2 = Hiz - c * x
+        nw = sqrt(abs(dot(V2, A2)))
         if nw <= LR_TOL[] * c * sqrt(nu)
             V = zeros(T, d, 0); A = zeros(T, d, 0); J = zeros(T, 0, 0)
         else
             rnu = sqrt(nu)
             V1 = -g / rnu
             A1 = x / rnu
-            V2 = (zn + c * g) / nw
-            A2 = (Hiz - c * x) / nw
+            V2 ./= nw
+            A2 ./= nw
             D2 = copy(Cones.dder3(cone, A2)) # S'(u2 o u2)
             p1 = dot(A1, D2)
             p2 = dot(A2, D2)
