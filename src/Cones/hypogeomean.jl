@@ -230,6 +230,30 @@ function inv_hess_prod!(
     return prod
 end
 
+use_sqrt_hess_oracles(::Int, cone::HypoGeoMean) = true
+
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::HypoGeoMean{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    @views w = cone.point[2:end]
+    α = fill!(cone.tempw, cone.di)
+    return hypomean_sqrt_hess_prod!(prod, arr, w, cone.ϕ, cone.ζ, α, 1 + cone.η)
+end
+
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::HypoGeoMean{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    @views w = cone.point[2:end]
+    α = fill!(cone.tempw, cone.di)
+    return hypomean_inv_sqrt_hess_prod!(prod, arr, w, cone.ϕ, cone.ζ, α, 1 + cone.η)
+end
+
 function dder3(cone::HypoGeoMean{T}, dir::AbstractVector{T}) where {T <: Real}
     @assert cone.grad_updated
     @views w = cone.point[2:end]

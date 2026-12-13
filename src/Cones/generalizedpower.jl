@@ -307,6 +307,109 @@ function inv_hess_prod!(
     return prod
 end
 
+use_sqrt_hess_oracles(::Int, cone::GeneralizedPower) = true
+
+# with A = p ./ u, μ = α'A, r = w / m (m² = z), s = r'r, δ = 1 - s, k = (1 + s) / δ:
+# (p, q)'H(p, q) = A'(Diag(d) + β (Diag(α) - αα'))A + |B^(1/2) (q / m - τ μ r)|², where
+# d = 1 .+ α / k, β = k - 1/k, τ = 2 / (1 + s), B = (2 / δ) (I + 2 r r' / δ)
+function _genpow_root_data(cone::GeneralizedPower{T}) where {T <: Real}
+    α = cone.α
+    z = cone.z
+    k = cone.zwzwi
+    s = cone.w2 / z
+    δ = cone.zw / z
+    β = 4 * s / (δ * (1 + s))
+    d = cone.tempu1
+    D = cone.tempu2
+    @. d = 1 + α / k
+    @. D = 1 + k * α
+    σ = variance_root_σ(α, d, D)
+    return (s, δ, k, β, d, D, σ)
+end
+
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::GeneralizedPower{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    u_idxs = cone.u_idxs
+    w_idxs = cone.w_idxs
+    @views u = cone.point[u_idxs]
+    @views w = cone.point[w_idxs]
+    α = cone.α
+    (s, δ, k, β, d, D, σ) = _genpow_root_data(cone)
+    m = sqrt(cone.z)
+    τ = 2 / (1 + s)
+    rtδ = sqrt(2 / δ)
+    cw = 2 / (δ * (1 + sqrt(k))) / cone.z
+
+    @inbounds for j in 1:size(arr, 2)
+        @views begin
+            p = arr[u_idxs, j]
+            q = arr[w_idxs, j]
+            prod_u = prod[u_idxs, j]
+            prod_w = prod[w_idxs, j]
+        end
+        @. prod_u = p / u
+        μ = dot(α, prod_u)
+        variance_root_prod!(prod_u, prod_u, α, d, D, β, σ)
+        @. prod_w = (q - τ * μ * w) / m
+        wt = cw * dot(w, prod_w)
+        @. prod_w = rtδ * (prod_w + wt * w)
+    end
+
+    return prod
+end
+
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::GeneralizedPower{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    u_idxs = cone.u_idxs
+    w_idxs = cone.w_idxs
+    @views u = cone.point[u_idxs]
+    @views w = cone.point[w_idxs]
+    α = cone.α
+    (s, δ, k, β, d, D, σ) = _genpow_root_data(cone)
+    z = cone.z
+    m = sqrt(z)
+    τ = 2 / (1 + s)
+    rk = sqrt(k)
+    mδ = m * sqrt(δ / 2)
+    K = 2 * rk / ((1 + s) * (1 + rk))
+    cw = 2 / (δ * (1 + rk) * rk) / z
+
+    @inbounds for j in 1:size(arr, 2)
+        @views begin
+            b = arr[u_idxs, j]
+            c = arr[w_idxs, j]
+            prod_u = prod[u_idxs, j]
+            prod_w = prod[w_idxs, j]
+        end
+        wc = dot(w, c)
+        @. prod_u = u * b + τ * α * wc
+        sumb = dot(u, b) + τ * wc
+        variance_root_inv_adj!(prod_u, prod_u, sumb, α, d, D, β, σ)
+        if VARIANCE_PROTECTED
+            # m B^(-1/2) c, with the part of c across w as a residual, exactly zero if n = 1
+            if iszero(cone.w2)
+                @. prod_w = mδ / rk * c
+            else
+                @. prod_w = w / sqrt(cone.w2)
+                ŵc = dot(prod_w, c)
+                @. prod_w = mδ * (c / rk + K * s * (c - prod_w * ŵc))
+            end
+        else
+            @. prod_w = mδ * (c - cw * wc * w)
+        end
+    end
+
+    return prod
+end
+
 function dder3(cone::GeneralizedPower, dir::AbstractVector)
     @assert cone.grad_updated
     u_idxs = cone.u_idxs

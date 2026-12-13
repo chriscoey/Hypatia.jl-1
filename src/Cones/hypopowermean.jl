@@ -248,6 +248,32 @@ function inv_hess_prod!(
     return prod
 end
 
+use_sqrt_hess_oracles(::Int, cone::HypoPowerMean) = true
+
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::HypoPowerMean{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    @views w = cone.point[2:end]
+    D = cone.tempw2
+    @. D = 1 + cone.ϕ / cone.ζ * cone.α
+    return hypomean_sqrt_hess_prod!(prod, arr, w, cone.ϕ, cone.ζ, cone.α, D)
+end
+
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::HypoPowerMean{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    @views w = cone.point[2:end]
+    D = cone.tempw2
+    @. D = 1 + cone.ϕ / cone.ζ * cone.α
+    return hypomean_inv_sqrt_hess_prod!(prod, arr, w, cone.ϕ, cone.ζ, cone.α, D)
+end
+
 function dder3(cone::HypoPowerMean{T}, dir::AbstractVector{T}) where {T <: Real}
     @assert cone.grad_updated
     @views w = cone.point[2:end]
