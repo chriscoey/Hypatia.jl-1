@@ -271,7 +271,7 @@ function inv_sqrt_hess_prod!(
     @views w = cone.point[2:end]
     D = cone.tempw2
     @. D = 1 + cone.ϕ / cone.ζ * cone.α
-    return hypomean_inv_sqrt_hess_prod!(prod, arr, w, cone.ϕ, cone.ζ, cone.α, D)
+    return hypomean_inv_sqrt_hess_prod!(prod, arr, cone.point, cone.ϕ, cone.ζ, cone.α, D)
 end
 
 function dder3(cone::HypoPowerMean{T}, dir::AbstractVector{T}) where {T <: Real}

@@ -251,7 +251,7 @@ function inv_sqrt_hess_prod!(
     @assert cone.grad_updated
     @views w = cone.point[2:end]
     α = fill!(cone.tempw, cone.di)
-    return hypomean_inv_sqrt_hess_prod!(prod, arr, w, cone.ϕ, cone.ζ, α, 1 + cone.η)
+    return hypomean_inv_sqrt_hess_prod!(prod, arr, cone.point, cone.ϕ, cone.ζ, α, 1 + cone.η)
 end
 
 function dder3(cone::HypoGeoMean{T}, dir::AbstractVector{T}) where {T <: Real}

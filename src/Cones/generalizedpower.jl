@@ -391,7 +391,9 @@ function inv_sqrt_hess_prod!(
         end
         wc = dot(w, c)
         @. prod_u = u * b + τ * α * wc
-        sumb = dot(u, b) + τ * wc
+        # Σ b' = x'(b, c) + δ / (1 + s) w'c, with x'(b, c) compensated
+        sumb = VARIANCE_PROTECTED ? _dot2(cone.point, view(arr, :, j)) + δ / (1 + s) * wc :
+               dot(u, b) + τ * wc
         variance_root_inv_adj!(prod_u, prod_u, sumb, α, d, D, β, σ)
         if VARIANCE_PROTECTED
             # m B^(-1/2) c, with the part of c across w as a residual, exactly zero if n = 1

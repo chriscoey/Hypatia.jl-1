@@ -226,6 +226,20 @@ const VARIANCE_PROTECTED = true
 
 _bsum(f, args...) = sum(Broadcast.instantiate(Broadcast.broadcasted(f, args...)))
 
+# x'y in twice the working precision (Ogita, Rump and Oishi's Dot2)
+function _dot2(x::AbstractVector{T}, y::AbstractVector{T}) where {T <: Real}
+    s = c = zero(T)
+    @inbounds for i in eachindex(x, y)
+        p = x[i] * y[i]
+        ep = fma(x[i], y[i], -p)
+        t = s + p
+        z = t - s
+        c += ((s - (t - z)) + (p - z)) + ep
+        s = t
+    end
+    return s + c
+end
+
 variance_root_σ(α, d, D) = sqrt(_bsum((α_i, d_i, D_i) -> α_i * d_i / D_i, α, d, D))
 
 # y = R a; y may alias a
@@ -267,7 +281,8 @@ function hypomean_sqrt_hess_prod!(prod, arr, w, ϕ, ζ, α, D)
     return prod
 end
 
-function hypomean_inv_sqrt_hess_prod!(prod, arr, w, ϕ, ζ, α, D)
+function hypomean_inv_sqrt_hess_prod!(prod, arr, x, ϕ, ζ, α, D)
+    @views w = x[2:end]
     β = ϕ / ζ
     σ = variance_root_σ(α, true, D)
     @inbounds for j in 1:size(arr, 2)
@@ -275,7 +290,8 @@ function hypomean_inv_sqrt_hess_prod!(prod, arr, w, ϕ, ζ, α, D)
         @views c = arr[2:end, j]
         @views prod_w = prod[2:end, j]
         @. prod_w = w * c + b * ϕ * α
-        sumb = dot(w, c) + b * ϕ
+        # Σ (w .* c + b ϕ α) = x'(b, c) + ζ b, with x'(b, c) compensated
+        sumb = VARIANCE_PROTECTED ? _dot2(x, view(arr, :, j)) + ζ * b : dot(w, c) + b * ϕ
         variance_root_inv_adj!(prod_w, prod_w, sumb, α, true, D, β, σ)
         prod[1, j] = -ζ * b
     end
