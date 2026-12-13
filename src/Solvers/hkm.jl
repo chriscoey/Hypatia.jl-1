@@ -435,6 +435,20 @@ function lr_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
             E.vectors * Diagonal(sqrt.(lam) .- rc) * E.vectors'
     end
     LR_DIAG[] && lr_diag!(cone, blk, zn)
+    if HKM_DIAG[]
+        # secant defect ||Mhat x - zn||_{H^-1} / ||zn||_{H^-1} and master's floor ||H x + g||_{H^-1} / sqrt(nu)
+        t1 = similar(x); t2 = similar(x)
+        lr_prod!(t1, x, cone, false, false)
+        t1 .-= zn
+        Cones.inv_hess_prod!(t2, t1, cone)
+        rel = sqrt(abs(dot(t1, t2))) / sqrt(abs(xz / nu > 0 ? dot(zn, Hiz) : one(T)))
+        HKM_STATS[:secant] = max(HKM_STATS[:secant], rel)
+        HKM_STATS[:it_secant] = max(HKM_STATS[:it_secant], rel)
+        Cones.hess_prod!(t1, x, cone)
+        t1 .+= g
+        Cones.inv_hess_prod!(t2, t1, cone)
+        HKM_STATS[:it_floor] = max(HKM_STATS[:it_floor], sqrt(abs(dot(t1, t2))) / sqrt(nu))
+    end
     return blk
 end
 
