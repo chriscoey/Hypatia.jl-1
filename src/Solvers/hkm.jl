@@ -28,6 +28,7 @@ function hkm_reset_stats()
     HKM_STATS[:it_secant] = 0.0 # forward secant error, max over cones, this iteration
     HKM_STATS[:it_secbwd] = 0.0 # backward secant error ||Mx - zn|| / (||M|| ||x|| + ||zn||)
     HKM_STATS[:it_cholfail] = 0
+    HKM_STATS[:it_floor] = 0.0 # same forward measure for master's identity H x = -g
     HKM_STATS[:secbwd] = 0.0
     HKM_STATS[:trace] = Any[]
     return
@@ -127,6 +128,9 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     rel = sqrt(abs(dot(sec, w))) / sqrt(abs(dot(zn, w2)))
     HKM_STATS[:secant] = max(HKM_STATS[:secant], rel)
     HKM_STATS[:it_secant] = max(HKM_STATS[:it_secant], rel)
+    sec0 = H * x + g
+    Cones.inv_hess_prod!(w, sec0, cone)
+    HKM_STATS[:it_floor] = max(HKM_STATS[:it_floor], sqrt(abs(dot(sec0, w))) / sqrt(Cones.get_nu(cone)))
     bwd = norm(sec) / (opnorm(M, 1) * norm(x, 1) + norm(zn))
     HKM_STATS[:secbwd] = max(HKM_STATS[:secbwd], bwd)
     HKM_STATS[:it_secbwd] = max(HKM_STATS[:it_secbwd], bwd)
