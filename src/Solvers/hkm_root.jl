@@ -810,3 +810,183 @@ function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, r
     out[1] = ou
     return out
 end
+
+# dual-barrier cones: the Gram takes rows of R⁻ᵀ (R⁻¹R⁻ᵀ = M⁻¹) and the RHS M⁻¹, by back-substitution
+# through a triangular R; families whose R is not triangular stay off the root path for these cones
+inv_root(::RootMetric) = false
+inv_root(::ArrowRoot) = true
+
+# R = [Diag(a) b; 0 ruu] with u last: R⁻ᵀ y and M⁻¹ y = R⁻¹ R⁻ᵀ y in O(n) per column
+function root_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::ArrowRoot, ::Cones.EpiNormInf)
+    @inbounds @views for j in 1:size(arr, 2)
+        @. prod[2:end, j] = arr[2:end, j] / rm.a
+        prod[1, j] = (arr[1, j] - dot(rm.b, prod[2:end, j])) / rm.ruu
+    end
+    return prod
+end
+
+function metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::ArrowRoot, cone::Cones.EpiNormInf)
+    root_inv_prod!(prod, arr, rm, cone)
+    @inbounds @views for j in 1:size(arr, 2)
+        prod[1, j] /= rm.ruu
+        @. prod[2:end, j] = (prod[2:end, j] - rm.b * prod[1, j]) / rm.a
+    end
+    return prod
+end
+
+#=
+Barriers built from -logdet of a linear image Λ = A(x) (LinMatrixIneq, WSOSInterpNonnegative,
+PosSemidefTriSparse, and DoublyNonnegativeTri's PSD term): H = K(Λ⁻¹, Λ⁻¹) with K(P, Q)[U, V] =
+tr(P U Q V) on the image, and -F'''/2 polarizes it: with v = H⁻¹ zn and Y = Λ⁻¹ A(v) Λ⁻¹,
+M = B[v] = (K(Y, Λ⁻¹) + K(Λ⁻¹, Y)) / 2. In whitened coordinates (Ã = L⁻¹ A L⁻ᴴ, Λ = L Lᴴ) this is
+Jordan multiplication by ω = L⁻¹ A(v) L⁻ᴴ, positive definite on the image when ω ≻ 0, which (N) gives
+(‖ω - I‖ = ‖v - x‖_x < 1). Each family assembles M in the form of its own Hessian (dense_metric!), and
+R = chol(M) is applied by BLAS. The mixed corrector polarizes the cone's dder3.
+=#
+mutable struct DenseRoot{T <: Real, C} <: RootMetric{T}
+    v::Vector{T}
+    M::Matrix{T} # B[v], overwritten by its Cholesky factor R
+    w::C # family scratch
+end
+
+DenseRoot{T}(d::Int, w) where {T} = DenseRoot{T, typeof(w)}(zeros(T, d), zeros(T, d, d), w)
+
+dense_root(rm::DenseRoot) = UpperTriangular(rm.M)
+inv_root(::DenseRoot) = true
+
+function root_load!(rm::DenseRoot, cone::Cones.Cone, zn::AbstractVector)
+    Cones.inv_hess_prod!(rm.v, zn, cone)
+    dense_metric!(rm.M, rm, cone)
+    cholesky!(Symmetric(rm.M, :U))
+    return rm
+end
+
+function root_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseRoot, ::Cones.Cone)
+    copyto!(prod, arr)
+    return ldiv!(dense_root(rm)', prod)
+end
+
+function metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseRoot, cone::Cones.Cone)
+    root_inv_prod!(prod, arr, rm, cone)
+    return ldiv!(dense_root(rm), prod)
+end
+
+# B[p, y], y = H⁻¹ q: (dder3(y + t p) - dder3(y - t p)) / 4t, exact for the quadratic dder3, with
+# t balancing the two arguments in the metric norm
+function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, rm::DenseRoot, cone::Cones.Cone)
+    y = similar(out)
+    Cones.inv_hess_prod!(y, q, cone)
+    R = dense_root(rm)
+    ny = norm(R * y)
+    np = norm(R * p)
+    (iszero(ny) || iszero(np)) && return fill!(out, 0)
+    t = ny / np
+    out .= Cones.dder3(cone, y + t * p)
+    out .-= Cones.dder3(cone, y - t * p)
+    out ./= 4 * t
+    return out
+end
+
+# LinMatrixIneq: the cone keeps the whitened Ãᵢ = L⁻¹ Aᵢ L⁻ᴴ, so M_ij = Re tr(Ãᵢ ω Ãⱼ), ω = Σ vᵢ Ãᵢ
+function root_metric(c::Cones.LinMatrixIneq{T, R}) where {T, R}
+    return DenseRoot{T}(c.dim, (zeros(R, c.side, c.side), zeros(R, c.side, c.side)))
+end
+
+function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.LinMatrixIneq)
+    As = (cone.is_sparse ? cone.sparsesumAinvAs : cone.densesumAinvAs)
+    (ω, C) = rm.w
+    fill!(ω, 0)
+    for (vi, Ai) in zip(rm.v, As)
+        ω .+= vi .* Ai
+    end
+    @inbounds for j in eachindex(As)
+        mul!(C, ω, As[j])
+        for i in 1:j
+            M[i, j] = real(dot(As[i], C))
+        end
+    end
+    return M
+end
+
+# WSOSInterpNonnegative: Λₖ = Pₖ' Diag(x) Pₖ with Aₖ = Lₖ⁻¹ Pₖ' gives rank-one whitened columns
+# aᵢaᵢᴴ, so M = Σₖ Re(conj(Kₖ) ∘ Gₖ), Kₖ = AₖᴴAₖ (master's Hessian is Σₖ |Kₖ|²) and
+# Gₖ = Aₖᴴ ωₖ Aₖ, ωₖ = Aₖ Diag(v) Aₖᴴ
+function root_metric(c::Cones.WSOSInterpNonnegative{T, R}) where {T, R}
+    U = c.dim
+    w = ([zeros(R, size(P, 2), U) for P in c.Ps], [zeros(R, size(P, 2), size(P, 2)) for P in c.Ps],
+        zeros(R, U, U), zeros(R, U, U))
+    return DenseRoot{T}(U, w)
+end
+
+function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.WSOSInterpNonnegative)
+    (LUs, LLs, K, G) = rm.w
+    fill!(M, 0)
+    @inbounds for k in eachindex(cone.Ps)
+        A = cone.ΛFLP[k]
+        Cones.partial_lambda!(LUs[k], rm.v, LLs[k], A)
+        mul!(G, A', LUs[k])
+        mul!(K, A', A)
+        @. M += real(conj(K) * G)
+    end
+    return M
+end
+
+# real smat images on an index pattern (rows[k], cols[k]) of the svec coordinates: Λ⁻¹ = Li,
+# W = smat(v), Y = Li W Li, and M = (K(Y, Li) + K(Li, Y)) / 2 entrywise, the polarized form of
+# master's pattern Hessian
+struct PatternPSD{T <: Real}
+    rows::Vector{Int}
+    cols::Vector{Int}
+    W::Matrix{T}
+    Y::Matrix{T}
+    rt2::T
+end
+
+PatternPSD{T}(side::Int, rows, cols) where {T} =
+    PatternPSD{T}(rows, cols, zeros(T, side, side), zeros(T, side, side), sqrt(T(2)))
+
+function pattern_metric!(M::Matrix{T}, w::PatternPSD{T}, Li::Matrix{T}, v::AbstractVector{T}) where {T}
+    (rows, cols, W, Y, rt2) = (w.rows, w.cols, w.W, w.Y, w.rt2)
+    fill!(W, 0)
+    @inbounds for (k, (i, j)) in enumerate(zip(rows, cols))
+        W[i, j] = W[j, i] = (i == j ? v[k] : v[k] / rt2)
+    end
+    mul!(Y, Li, W * Li)
+    @inbounds for (k2, (i2, j2)) in enumerate(zip(rows, cols)), k1 in 1:k2
+        (i1, j1) = (rows[k1], cols[k1])
+        M[k1, k2] = if (i1 == j1) && (i2 == j2)
+            Y[i1, i2] * Li[i1, i2]
+        elseif xor(i1 == j1, i2 == j2)
+            rt2 * (Y[i1, i2] * Li[j1, j2] + Li[i1, i2] * Y[j1, j2]) / 2
+        else
+            (Y[i1, i2] * Li[j1, j2] + Li[i1, i2] * Y[j1, j2] + Y[i1, j2] * Li[j1, i2] +
+             Li[i1, j2] * Y[j1, i2]) / 2
+        end
+    end
+    return M
+end
+
+function root_metric(c::Cones.PosSemidefTriSparse{Cones.PSDSparseDense, T, T}) where {T}
+    return DenseRoot{T}(c.dim, PatternPSD{T}(c.side, c.row_idxs, c.col_idxs))
+end
+
+dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.PosSemidefTriSparse{Cones.PSDSparseDense}) =
+    pattern_metric!(M, rm.w, Cones.get_cache(cone).inv_mat, rm.v)
+
+# DoublyNonnegativeTri: the PSD term on the full svec pattern plus the orthant term on the
+# off-diagonals, -½ (-log s)'''[v] = v / s³
+function root_metric(c::Cones.DoublyNonnegativeTri{T}) where {T}
+    s = c.side
+    rows = [i for j in 1:s for i in 1:j]
+    cols = [j for j in 1:s for i in 1:j]
+    return DenseRoot{T}(c.dim, PatternPSD{T}(s, rows, cols))
+end
+
+function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.DoublyNonnegativeTri)
+    LinearAlgebra.copytri!(cone.inv_mat, 'U')
+    pattern_metric!(M, rm.w, cone.inv_mat, rm.v)
+    @inbounds for i in cone.offdiag_idxs
+        M[i, i] += rm.v[i] / cone.point[i]^3
+    end
+    return M
+end
