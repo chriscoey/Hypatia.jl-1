@@ -237,14 +237,24 @@ function consistent4(T; options...)
     h = zeros(T, 2)
     cones = Cone{T}[Cones.Nonnegative{T}(2)]
 
-    for a in (one(T), T(1e6))
-        r = build_solve_check(a * T[1, 1, 2], A, b, G, h, cones, tol; options...)
-        @test r.status == Solvers.Optimal
-        @test r.primal_obj ≈ a rtol = tol
-    end
+    c = T[1, 1, 2]
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+    @test r.primal_obj ≈ 1 atol = tol
 
-    r = build_solve_check(T[1, 1.001, 2], A, b, G, h, cones, tol; options...)
-    @test r.status == Solvers.DualInconsistent
+    # scaling the costs by a scales the optimal value by a
+    a = T(1e6)
+    solver = r.solver
+    Solvers.load(solver, Hypatia.Models.Model{T}(a * c, A, b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.Optimal
+    @test Solvers.get_primal_obj(solver) ≈ a rtol = tol
+
+    # a small cost difference is detected
+    c[2] += T(1e-3)
+    Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
+    Solvers.solve(solver)
+    @test Solvers.get_status(solver) == Solvers.DualInconsistent
 end
 
 function inconsistent1(T; options...)
