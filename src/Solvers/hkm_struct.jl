@@ -122,7 +122,7 @@ function zeta_hinv(cone, v)
     x = cone.point
     n = length(x)
     a = gz / ζ
-    K = Diagonal(c ./ abs2.(x)) - Hz / ζ
+    K = Diagonal([iszero(ci) ? zero(ci) : ci / abs2(xi) for (ci, xi) in zip(c, x)]) - Hz / ζ
     A = zeros(eltype(x), n + 1, n + 1)
     A[1:n, 1:n] .= K
     A[1:n, n + 1] .= a
@@ -139,7 +139,7 @@ function zeta_bmat(cone, h)
     s = dot(a, h)
     q = Q * h
     B = s * (a * a') - (q * a' + a * q') / 2 + D3(h) / (2 * ζ) - (s / 2) * Q +
-        Diagonal(c .* h ./ x .^ 3)
+        Diagonal([iszero(ci) ? zero(ci) : ci * hi / xi^3 for (ci, hi, xi) in zip(c, h, x)])
     return (B + B') / 2
 end
 
