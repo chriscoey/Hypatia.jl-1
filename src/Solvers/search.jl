@@ -17,6 +17,12 @@ const STEP_LOG = Any[]
 # check_cone_points (stand-in for an analytic step oracle; its CPU is not the method's)
 const PERFECT_STEP = Ref(false)
 const STEP_ALPHA_GRID = Ref(NaN)
+# first failing test of the last check_cone_points call: (test, cone type, dim, nu, block prox)
+const STEP_FAIL = Ref{Any}(("none", "", 0, 0.0, NaN))
+# per perfect step: failure at the bisection's upper bracket and at the next grid value above
+const STEP_FAILINFO = Ref{Any}(ntuple(_ -> "", 10))
+fail_at!(test, cone = nothing, prox = NaN) = (STEP_FAIL[] = cone === nothing ? (test, "", 0, 0.0, prox) :
+    (test, string(nameof(typeof(cone))), Cones.dimension(cone), Float64(Cones.get_nu(cone)), Float64(prox)); false)
 
 # sqrt(sum_k v_k' W_k v_k / mu): local norm of a direction's barrier-side part in the metric W
 # the arm factors (H for the stock stepper, M under HKM) at the current point
@@ -125,6 +131,15 @@ function search_alpha(
                 update_stepper_points(mid, point, stepper, true)
                 check_cone_points(model, stepper) ? (lo = mid) : (hi = mid)
             end
+            # which test binds just above the accepted alpha, and at the next grid value above it
+            fi = Any[]
+            above = filter(>(lo), searcher.alpha_sched)
+            for a in (hi, isempty(above) ? one(T) : minimum(above))
+                update_stepper_points(a, point, stepper, true)
+                ok = check_cone_points(model, stepper)
+                append!(fi, ok ? ("pass", "", 0, 0.0, NaN) : STEP_FAIL[])
+            end
+            STEP_FAILINFO[] = Tuple(fi)
             # reload the cones at the accepted alpha
             update_stepper_points(lo, point, stepper, true)
             check_cone_points(model, stepper) || error("perfect step: lower bracket failed")
@@ -150,25 +165,25 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     proxsqr_bound = abs2(searcher.prox_bound)
 
     taukap = cand.tau[] * cand.kap[]
-    (min(cand.tau[], cand.kap[], taukap) < eps(T)) && return false
+    (min(cand.tau[], cand.kap[], taukap) < eps(T)) && return fail_at!("gap_taukap")
 
     for k in eachindex(cones)
         szk[k] = dot(cand.primal_views[k], cand.dual_views[k])
-        (szk[k] < eps(T)) && return false
+        (szk[k] < eps(T)) && return fail_at!("gap_sz", cones[k])
     end
     mu = (sum(szk) + taukap) / searcher.nup1
-    (mu < eps(T)) && return false
+    (mu < eps(T)) && return fail_at!("gap_mu")
 
     taukap_rel = taukap / mu
-    (taukap_rel < min_prox) && return false
+    (taukap_rel < min_prox) && return fail_at!("gap_taukap_rel")
     taukap_proxsqr = abs2(taukap_rel - 1)
-    (taukap_proxsqr > proxsqr_bound) && return false
+    (taukap_proxsqr > proxsqr_bound) && return fail_at!("prox_taukap", nothing, sqrt(taukap_proxsqr))
 
     for k in eachindex(cones)
         nu_k = Cones.get_nu(cones[k])
         sz_rel_k = szk[k] / (mu * nu_k)
         if (sz_rel_k < min_prox) || (nu_k * abs2(sz_rel_k - 1) > proxsqr_bound)
-            return false
+            return fail_at!("gap_sz_rel", cones[k], sqrt(nu_k * abs2(sz_rel_k - 1)))
         end
     end
 
@@ -189,6 +204,17 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
         Cones.reset_data(cone_k)
 
         in_prox_k = false
+        if !PERFECT_STEP[]
+        elseif !Cones.is_feas(cone_k)
+            fail_at!("primal_feas", cone_k)
+        elseif !Cones.is_dual_feas(cone_k)
+            fail_at!("dual_feas", cone_k)
+        elseif searcher.screen_cones[k] &&
+               aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k, irtmu)) >= proxsqr_bound
+            fail_at!("prox_screen", cone_k, sqrt(Cones.proxsqr_lower_bound(cone_k, irtmu)))
+        elseif !Cones.check_numerics(cone_k)
+            fail_at!("numerics", cone_k)
+        end
         if Cones.is_feas(cone_k) &&
            Cones.is_dual_feas(cone_k) &&
            !(
@@ -200,6 +226,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
             proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
             agg_proxsqr = aggfun(agg_proxsqr, proxsqr_k)
             in_prox_k = (agg_proxsqr < proxsqr_bound)
+            in_prox_k || fail_at!("prox", cone_k, sqrt(proxsqr_k))
             # if the exact check factorized the Hessian, try the cheaper lower bound first
             # at later trials
             searcher.screen_cones[k] =
