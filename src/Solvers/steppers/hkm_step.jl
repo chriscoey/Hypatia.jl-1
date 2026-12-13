@@ -17,7 +17,7 @@ function update_rhs_hkmcorr(solver::Solver{T}, rhs::Point{T}, dir::Point{T}) whe
         out = similar(w)
         mode = HKM_BIG[] ? :big : HKM_MODE[]
         if mode === :struct && hkm_has_struct(cone_k)
-            out .= hkm_bmat(cone_k, hkm_hinv(cone_k, Vector(dir.dual_views[k]))) * Ps
+            out .= hkm_M(cone_k, Vector(dir.dual_views[k])) * Ps
         elseif blk.twin !== nothing && mode in (:big, :bigcorr)
             setprecision(BigFloat, 256) do
                 tw = blk.twin

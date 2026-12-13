@@ -1,16 +1,12 @@
 #=
 Structured Float64 oracles for the intrinsic HKM metric (research spike).
 
-Two primitives per family, neither forming the inverse of the dense Hessian:
-    hkm_hinv(cone, v)  = H(x)^-1 v
-    hkm_bmat(cone, h)  = -1/2 F'''(x)[h, ., .]   (a d x d matrix)
-so that M = hkm_bmat(cone, hkm_hinv(cone, zn)) with no subtraction H - ..., and the
-mixed corrector is hkm_bmat(cone, hkm_hinv(cone, P_z)) * P_s.
+One primitive per family, M(v) = -1/2 F'''(x)[H(x)^-1 v, ., .] (a d x d matrix, linear in
+v), formed without the inverse of the dense Hessian and without the subtraction H - ...:
+the metric is M(zn) and the mixed corrector is M(P_z) * P_s.
 
-Symmetric cones (EpiNormEucl, EpiPerSquare): Jordan algebra of the second-order cone,
-F = -log det(x) + const, H = 2 P(x^-1), H^-1 = P(x) / 2, and
-    -1/2 F'''(x)[h] = 2 (L(y) L(xi) + L(xi) L(y) - L(xi o y)),  xi = x^-1,  y = P(xi) h,
-so M = L(zn) L(xi) + L(xi) L(zn) - L(xi o zn) (y = zn / 2), the Jordan triple product.
+Symmetric cones (EpiNormEucl, EpiPerSquare): F = -log det(x) + const in the Jordan algebra
+of the second-order cone, and M(v) is the Jordan triple product {x^-1, ., v} (soc_M).
 EpiPerSquare is the SOC under the symmetric orthogonal map T = [1 1; 1 -1]/sqrt(2) + I.
 
 Barriers F = -log zeta(x) - sum_i c_i log x_i (HypoPerLog, GeneralizedPower):
@@ -28,34 +24,22 @@ hkm_has_struct(::Cones.EpiPerSquare) = true
 hkm_has_struct(::Cones.HypoPerLog) = true
 hkm_has_struct(::Cones.GeneralizedPower) = true
 
-# SOC Jordan algebra in Euclidean coordinates
-function soc_arrow(a::AbstractVector{T}) where {T}
-    d = length(a)
-    L = Matrix{T}(I * a[1], d, d)
-    @views L[1, 2:end] .= a[2:end]
-    @views L[2:end, 1] .= a[2:end]
-    return L
-end
-soc_prod(a, b) = vcat(dot(a, b), a[1] * b[2:end] + b[1] * a[2:end])
-function soc_inv(x::AbstractVector{T}) where {T}
+# SOC: with R = Diag(1, -1, ..., -1), det(x) = x'R x, xi = R x / det(x) and the polarized
+# quadratic representation P(a, b) = a b' + b a' - (a'R b) R, H = 2 P(xi) and
+# M(v) = P(xi, v) = (R x v' + v x' R - (x'v) R) / det(x)
+function soc_M(x::AbstractVector{T}, v::AbstractVector{T}) where {T}
     nw = norm(view(x, 2:length(x)))
     det = (x[1] - nw) * (x[1] + nw)
-    xi = -x / det
-    xi[1] = x[1] / det
-    return xi
+    Rx = copy(x)
+    @views Rx[2:end] .*= -1
+    M = Rx * v' + v * Rx'
+    xv = dot(x, v)
+    M[1, 1] -= xv
+    for i in 2:length(x)
+        M[i, i] += xv
+    end
+    return M ./ det
 end
-soc_P(a) = (La = soc_arrow(a); 2 * La * La - soc_arrow(soc_prod(a, a)))
-
-soc_hinv(x, v) = soc_P(x) * v / 2
-function soc_bmat_y(x, y)
-    xi = soc_inv(x)
-    Lx = soc_arrow(xi)
-    Ly = soc_arrow(y)
-    B = Ly * Lx + Lx * Ly - soc_arrow(soc_prod(xi, y))
-    return (B + B') / 2
-end
-# -1/2 F'''[h] = 2 (triple with y = P(xi) h)
-soc_bmat(x, h) = 2 * soc_bmat_y(x, soc_P(soc_inv(x)) * h)
 
 function rsoc_T(v::AbstractVector{T}) where {T}
     out = copy(v)
@@ -75,12 +59,8 @@ function rsoc_TmT(A::AbstractMatrix)
     return B
 end
 
-hkm_hinv(c::Cones.EpiNormEucl, v) = soc_hinv(c.point, v)
-hkm_bmat(c::Cones.EpiNormEucl, h) = soc_bmat(c.point, h)
-hkm_M(c::Cones.EpiNormEucl, zn) = soc_bmat_y(c.point, zn) # triple product, y = zn / 2 times 2
-hkm_hinv(c::Cones.EpiPerSquare, v) = rsoc_T(soc_hinv(rsoc_T(c.point), rsoc_T(v)))
-hkm_bmat(c::Cones.EpiPerSquare, h) = rsoc_TmT(soc_bmat(rsoc_T(c.point), rsoc_T(h)))
-hkm_M(c::Cones.EpiPerSquare, zn) = rsoc_TmT(soc_bmat_y(rsoc_T(c.point), rsoc_T(zn)))
+hkm_M(c::Cones.EpiNormEucl, v) = soc_M(c.point, v)
+hkm_M(c::Cones.EpiPerSquare, v) = rsoc_TmT(soc_M(rsoc_T(c.point), rsoc_T(v)))
 
 # zeta-template data: (zeta, grad zeta, hess zeta, h -> D^3 zeta[h], c)
 function hkm_zeta(cone::Cones.HypoPerLog{T}) where {T}
@@ -163,6 +143,4 @@ function zeta_bmat(cone, h)
     return (B + B') / 2
 end
 
-hkm_hinv(c::Union{Cones.HypoPerLog, Cones.GeneralizedPower}, v) = zeta_hinv(c, v)
-hkm_bmat(c::Union{Cones.HypoPerLog, Cones.GeneralizedPower}, h) = zeta_bmat(c, h)
 hkm_M(c::Union{Cones.HypoPerLog, Cones.GeneralizedPower}, zn) = zeta_bmat(c, zeta_hinv(c, zn))
