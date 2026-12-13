@@ -220,8 +220,7 @@ function update_lhs_fact(
 
     nmp = size(lhs, 1)
     @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] = HKM_ON[] ?
-            (HKM_BLOCKS[cones[k]] isa RootMetric && !own_gram(HKM_BLOCKS[cones[k]])) :
+        use_sqrt_hess_cones[k] = HKM_ON[] ? HKM_BLOCKS[cones[k]] isa RootMetric :
             Cones.use_sqrt_hess_oracles(nmp, cones[k])
     end
 
@@ -252,10 +251,6 @@ function update_lhs_fact(
     @inbounds for k in eachindex(cones)
         use_sqrt_hess_cones[k] && continue
         arr_k = GQ2_k[k]
-        if HKM_ON[] && own_gram(HKM_BLOCKS[cones[k]])
-            root_gram!(lhs, arr_k, HKM_BLOCKS[cones[k]], cones[k])
-            continue
-        end
         prod_k = HGQ2_k[k]
         block_hess_prod!(prod_k, arr_k, cones[k])
         mul!(lhs, arr_k', prod_k, true, true)
