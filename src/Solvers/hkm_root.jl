@@ -9,7 +9,8 @@ B[p, H⁻¹ q] = S'((S p) ∘ (S⁻ᵀ q)).
 
 A family supplies root_load! (d and the factors of L_d), ld_prod! (L_d), ld_sqrt_prod! (W),
 jordan_prod! (∘) and root_adj_prod! (S'), and may fuse W S (root_prod!) or S' L_d S
-(metric_prod!).
+(metric_prod!). Dual-barrier cones take M⁻¹ by products (metric_inv_prod!), and the linear-image
+log-det families (DenseMetric) assemble M densely and enter the KKT by products only.
 =#
 
 abstract type RootMetric{T <: Real} end
@@ -857,7 +858,10 @@ function root_load!(rm::DenseMetric, cone::Cones.Cone, zn::AbstractVector)
     Cones.inv_hess_prod!(rm.v, zn + Cones.grad(cone), cone)
     copyto!(rm.M, Cones.hess(cone).data)
     dense_metric!(rm.M, rm, cone)
-    Cones.use_dual_barrier(cone) && (rm.fact = symm_fact!(Symmetric(copy(rm.M), :U)))
+    if Cones.use_dual_barrier(cone)
+        rm.fact = symm_fact!(Symmetric(copy(rm.M), :U))
+        issuccess(rm.fact) || throw(SingularException(0))
+    end
     return rm
 end
 
@@ -868,13 +872,12 @@ metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseMetric,
     ldiv!(rm.fact, copyto!(prod, arr))
 
 # B[p, y], y = H⁻¹ q: (dder3(a + b) - dder3(a - b)) / 4 for a, b the two arguments scaled to unit
-# metric norm, exact for the quadratic dder3
+# norm, exact for the quadratic dder3
 function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, rm::DenseMetric, cone::Cones.Cone)
     y = similar(out)
     Cones.inv_hess_prod!(y, q, cone)
-    M = Symmetric(rm.M, :U)
-    ny = sqrt(abs(dot(y, M, y)))
-    np = sqrt(abs(dot(p, M, p)))
+    ny = norm(y)
+    np = norm(p)
     (iszero(ny) || iszero(np)) && return fill!(out, 0)
     y ./= ny
     out .= Cones.dder3(cone, y + p / np)
