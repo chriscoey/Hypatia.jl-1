@@ -203,7 +203,8 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     blk = get(HKM_BLOCKS, cone, nothing)
     if HKM_MODE[] === :root
         if blk === nothing
-            rm = root_metric(cone)
+            # the KKT needs M⁻¹ products and inverse root rows for dual-barrier cones: not built
+            rm = Cones.use_dual_barrier(cone) ? nothing : root_metric(cone)
             rm === nothing || (blk = HKM_BLOCKS[cone] = rm)
         end
         blk isa RootMetric && return root_load!(blk, cone, cone.dual_point / rtmu)

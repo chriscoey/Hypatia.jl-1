@@ -242,10 +242,10 @@ eigenvalue of L_d lies in [l, 2c - l] (self-concordance; c = ⟨d, e⟩ / ν and
 certificate, so l ≥ β c on accepted iterates). Clipping D to that interval moves the difference
 exactly into the correction, so with D̃ the clipped base, B = D̃^-½ L_d D̃^-½ = I + Q (C - I) Qᵀ
 (Q an orthonormal basis of D̃^-½ span(U, clipped coordinates), C = Qᵀ B Q from metric products)
-and C = Wcᵀ Wc, the root is W = (I + Q (Wc - I) Qᵀ) D̃^½. When q ≤ k the correction spans R^q,
-so the factor is dense: W = chol(L_d) with no clipping, and the KKT root R = W S is formed once per
-load from q root columns and applied by BLAS. A family supplies ld_kernel!, root_load! (calling
-lowrank_factor!) and root_adj_prod!.
+and C = Wcᵀ Wc, the root is W = (I + Q (Wc - I) Qᵀ) D̃^½. When q ≤ k the correction is no
+smaller than the block, so the factor is dense instead (dense_factor!): L_d from q kernel columns,
+W = chol(L_d) with no clipping, and the KKT root R = W S formed once per load and applied by BLAS.
+A family supplies ld_kernel!, root_load! (calling dense_factor! or lowrank_factor!) and root_adj_prod!.
 =#
 # families whose L_d u is computed for any d by one kernel ld_kernel!(out, d, u, rm), which also gives
 # the Jordan product u ∘ v = L_u v
@@ -260,7 +260,7 @@ mutable struct LowRankFactor{T <: Real}
     rtD::Vector{T}
     Q::Matrix{T}
     Wm::Matrix{T} # Wc - I
-    W::Matrix{T} # q ≤ k: chol(L_d) in the upper triangle
+    W::Matrix{T} # q ≤ k: scratch for chol(L_d)
     R::Matrix{T} # q ≤ k: W S
 end
 
@@ -271,15 +271,17 @@ end
 
 dense_root(rm::LowRankMetric) = (isempty(rm.lr.R) ? nothing : rm.lr.R)
 
-function lowrank_factor!(lr::LowRankFactor{T}, D::Vector{T}, U::Matrix{T}, lo::T, hi::T, ldprod!, cone::Cones.Cone) where {T}
-    if !isempty(lr.R)
-        Id = Matrix{T}(I, size(lr.R))
-        ldprod!(lr.W, Id)
-        cholesky!(Symmetric(lr.W, :U))
-        Cones.sqrt_hess_prod!(lr.R, Id, cone)
-        lmul!(UpperTriangular(lr.W), lr.R)
-        return lr
-    end
+function dense_factor!(rm::LowRankMetric{T}, cone::Cones.Cone) where {T}
+    lr = rm.lr
+    Id = Matrix{T}(I, size(lr.R))
+    ld_kernel!(lr.W, rm.d, Id, rm)
+    cholesky!(Symmetric(lr.W, :U))
+    Cones.sqrt_hess_prod!(lr.R, Id, cone)
+    lmul!(UpperTriangular(lr.W), lr.R)
+    return rm
+end
+
+function lowrank_factor!(lr::LowRankFactor{T}, D::Vector{T}, U::Matrix{T}, lo::T, hi::T, ldprod!) where {T}
     @. lr.rtD = sqrt(clamp(D, lo, hi))
     clip = findall(Di -> !(lo <= Di <= hi), D)
     E = zeros(T, length(D), length(clip))
@@ -300,7 +302,6 @@ end
 
 function ld_sqrt_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::LowRankMetric)
     lr = rm.lr
-    isempty(lr.R) || return lmul!(UpperTriangular(lr.W), copyto!(out, y))
     out .= lr.rtD .* y
     out .+= lr.Q * (lr.Wm * (lr.Q' * out))
     return out
@@ -397,6 +398,7 @@ function root_load!(rm::VarRoot{T}, cone::HypoMeanCone{T}, zn::AbstractVector) w
     @. l = (1 + σ * abs2(rtD)) / (abs2(rtD) * (1 + σ))
     @. p = sqrt(γ) * l
     Cones.inv_sqrt_hess_prod!(rm.d, zn, cone)
+    dense_root(rm) === nothing || return dense_factor!(rm, cone)
     Cones.sqrt_hess_prod!(rm.e, cone.point, cone)
     (lo, hi) = ld_interval(rm.d, rm.e, Cones.get_nu(cone))
     s = var_coefs!(rm, rm.d)
@@ -410,7 +412,7 @@ function root_load!(rm::VarRoot{T}, cone::HypoMeanCone{T}, zn::AbstractVector) w
         @. U[2:end, 5] = B * rm.Δ
     end
     Dg = vcat(s, @. A^2 * rm.b + B^2 * rm.f)
-    lowrank_factor!(rm.lr, Dg, U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm), cone)
+    lowrank_factor!(rm.lr, Dg, U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm))
     return rm
 end
 
@@ -481,6 +483,7 @@ end
 function root_load!(rm::PerLogRoot{T}, cone::Cones.HypoPerLog{T}, zn::AbstractVector) where {T}
     (_, rm.r, rm.κ, rm.ρ, rm.τ, _) = Cones._hypoperlog_root_data(cone)
     Cones.inv_sqrt_hess_prod!(rm.d, zn, cone)
+    dense_root(rm) === nothing || return dense_factor!(rm, cone)
     # e = S x = (1, κ, 1 / ρ) exactly (the oracle would cancel near the boundary)
     rm.e[1] = 1
     rm.e[2] = rm.κ
@@ -497,7 +500,7 @@ function root_load!(rm::PerLogRoot{T}, cone::Cones.HypoPerLog{T}, zn::AbstractVe
     # w block of L_d: (w̃_d + r ((a_d + ṽ_d) / 2 + Δ_d)) / (1 + r)
     vd = rm.d[2] / rm.κ
     @views @. D[3:end] = (rm.Δd + vd + r * ((rm.d[1] + vd) / 2 + rm.Δd)) / (1 + r)
-    lowrank_factor!(rm.lr, D, U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm), cone)
+    lowrank_factor!(rm.lr, D, U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm))
     return rm
 end
 
@@ -600,10 +603,11 @@ function root_load!(rm::GenPowRoot{T}, cone::Cones.GeneralizedPower{T}, zn::Abst
     J = cone.w_idxs
     @views @. G[J] = -sqrt(1 + inv(k)) * (cone.point[J] / sqrt(cone.z))
     Cones.inv_sqrt_hess_prod!(rm.d, zn, cone)
+    dense_root(rm) === nothing || return dense_factor!(rm, cone)
     Cones.sqrt_hess_prod!(rm.e, cone.point, cone)
     (lo, hi) = ld_interval(rm.d, rm.e, Cones.get_nu(cone))
     gp_coefs!(rm, rm.d)
-    lowrank_factor!(rm.lr, rm.D, rm.U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm), cone)
+    lowrank_factor!(rm.lr, rm.D, rm.U, lo, hi, (o, Y) -> ld_kernel!(o, rm.d, Y, rm))
     return rm
 end
 
