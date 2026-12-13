@@ -387,63 +387,35 @@ function lr_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     Hiz = similar(x)
     Cones.inv_hess_prod!(Hiz, zn, cone)
     xz = dot(x, zn)
-    if HKM_MODE[] === :bfgs
-        c = one(T)
-        V = hcat(zn, g)
-        A = hcat(Hiz, -x)
-        J = T[inv(xz) 0; 0 -inv(nu)]
-        # orthonormalize in the H^-1 inner product: G = V'A = R'R, V <- V R^-1, J <- R J R'
-        G = Symmetric(V' * A)
-        F = cholesky(G, check = false)
+    (c, V, A, J) = HKM_MODE[] === :bfgs ? lr_bfgs(x, zn, g, Hiz, xz, nu) :
+        lr_rank3(cone, x, zn, g, Hiz, xz, nu)
+    # re-orthonormalize against the implemented H^-1 (G = V'A = R'R; V J V' is unchanged), so the
+    # Woodbury inverse and the root path agree with the operator c H + V J V'
+    ok = true
+    if size(V, 2) > 0
+        F = cholesky(Symmetric(V' * A), check = false)
         if issuccess(F)
             R = F.U
             V = V / R
             A = A / R
             J = R * J * R'
+            J = (J + J') / 2
+            ok = eigmin(Symmetric(c * I + J)) > sqrt(eps(T)) * c
         else
-            # zn parallel to -g (central): Mhat = H + (c' - 1) g g' / nu, c' = x'zn / nu
-            V = reshape(-g / sqrt(nu), :, 1)
-            A = reshape(x / sqrt(nu), :, 1)
-            J = fill(xz / nu - 1, 1, 1)
+            ok = false
         end
-    else
-        c = xz / nu
-        # ||w||^2 = (zn + c g)' H^-1 (zn + c g), from the differences (no cancellation in w2)
-        V2 = zn + c * g
-        A2 = Hiz - c * x
-        nw = sqrt(abs(dot(V2, A2)))
-        if nw <= LR_TOL[] * c * sqrt(nu)
-            V = zeros(T, d, 0); A = zeros(T, d, 0); J = zeros(T, 0, 0)
+    end
+    if !ok
+        # same fallback as the full metric (hkm_metric!): the PD single-secant metric
+        HKM_STATS[:chol_fail] += 1
+        HKM_STATS[:it_cholfail] += 1
+        (c, V, A, J) = lr_bfgs(x, zn, g, Hiz, xz, nu)
+        F = cholesky(Symmetric(V' * A), check = false)
+        if issuccess(F)
+            R = F.U
+            V = V / R; A = A / R; J = R * J * R'; J = (J + J') / 2
         else
-            rnu = sqrt(nu)
-            V1 = -g / rnu
-            A1 = x / rnu
-            V2 ./= nw
-            A2 ./= nw
-            D2 = copy(Cones.dder3(cone, A2)) # S'(u2 o u2)
-            p1 = dot(A1, D2)
-            p2 = dot(A2, D2)
-            HiD2 = similar(x)
-            Cones.inv_hess_prod!(HiD2, D2, cone)
-            R3 = D2 - p1 * V1 - p2 * V2
-            AR3 = HiD2 - p1 * A1 - p2 * A2
-            nr = sqrt(max(dot(R3, AR3), zero(T)))
-            nD2 = sqrt(max(dot(D2, HiD2), zero(T)))
-            r0 = nw / rnu
-            a0 = nw * p2
-            if d < 3 || nr <= LR_TOL[] * max(nD2, one(T))
-                V = hcat(V1, V2); A = hcat(A1, A2)
-                J = T[0 r0; r0 a0]
-            else
-                V3 = R3 / nr
-                A3 = AR3 / nr
-                b0 = nw * dot(A3, D2)
-                D3 = Cones.dder3(cone, A3)
-                f0 = nw * dot(A2, D3)
-                V = hcat(V1, V2, V3); A = hcat(A1, A2, A3)
-                J = T[0 r0 0; r0 a0 b0; 0 b0 f0]
-            end
-            HKM_STATS[:dder3_calls] += size(V, 2) - 1
+            V = zeros(T, d, 0); A = zeros(T, d, 0); J = zeros(T, 0, 0)
         end
     end
     r = size(V, 2)
@@ -454,14 +426,7 @@ function lr_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     blk.J = J
     if r > 0
         E = eigen(Symmetric(c * I + J))
-        lam = E.values
-        if minimum(lam) <= sqrt(eps(T)) * c
-            HKM_STATS[:chol_fail] += 1
-            HKM_STATS[:it_cholfail] += 1
-            lam = max.(lam, sqrt(eps(T)) * c)
-            J = E.vectors * Diagonal(lam) * E.vectors' - c * I
-            blk.J = J
-        end
+        lam = max.(E.values, sqrt(eps(T)) * c)
         blk.K = E.vectors * Diagonal(inv.(lam)) * E.vectors' - I / c
         blk.K = (blk.K + blk.K') / 2
         rc = sqrt(c)
@@ -471,6 +436,47 @@ function lr_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     end
     LR_DIAG[] && lr_diag!(cone, blk, zn)
     return blk
+end
+
+function lr_bfgs(x::Vector{T}, zn, g, Hiz, xz, nu) where {T}
+    return (one(T), hcat(zn, g), hcat(Hiz, -x), T[inv(xz) 0; 0 -inv(nu)])
+end
+
+function lr_rank3(cone::Cones.Cone{T}, x::Vector{T}, zn, g, Hiz, xz, nu) where {T}
+    d = length(x)
+    c = xz / nu
+    # ||w||^2 = (zn + c g)' H^-1 (zn + c g), from the difference vectors
+    V2 = zn + c * g
+    A2 = Hiz - c * x
+    nw = sqrt(abs(dot(V2, A2)))
+    nw <= LR_TOL[] * c * sqrt(nu) && return (c, zeros(T, d, 0), zeros(T, d, 0), zeros(T, 0, 0))
+    rnu = sqrt(nu)
+    V1 = -g / rnu
+    A1 = x / rnu
+    V2 ./= nw
+    A2 ./= nw
+    D2 = copy(Cones.dder3(cone, A2)) # S'(u2 o u2)
+    p1 = dot(A1, D2)
+    p2 = dot(A2, D2)
+    HiD2 = similar(x)
+    Cones.inv_hess_prod!(HiD2, D2, cone)
+    R3 = D2 - p1 * V1 - p2 * V2
+    AR3 = HiD2 - p1 * A1 - p2 * A2
+    nr = sqrt(max(dot(R3, AR3), zero(T)))
+    nD2 = sqrt(max(dot(D2, HiD2), zero(T)))
+    r0 = nw / rnu
+    a0 = nw * p2
+    HKM_STATS[:dder3_calls] += 1
+    if d < 3 || nr <= LR_TOL[] * max(nD2, one(T))
+        return (c, hcat(V1, V2), hcat(A1, A2), T[0 r0; r0 a0])
+    end
+    V3 = R3 / nr
+    A3 = AR3 / nr
+    b0 = nw * dot(A3, D2)
+    D3 = Cones.dder3(cone, A3)
+    f0 = nw * dot(A2, D3)
+    HKM_STATS[:dder3_calls] += 1
+    return (c, hcat(V1, V2, V3), hcat(A1, A2, A3), T[0 r0 0; r0 a0 b0; 0 b0 f0])
 end
 
 # Mhat arr (or Mhat^-1 arr) without forming Mhat
