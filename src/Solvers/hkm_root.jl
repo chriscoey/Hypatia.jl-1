@@ -429,6 +429,7 @@ end
 
 function ld_kernel!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::PerLogRoot)
     (r, κ, ρ, τ, Δd, δ) = (rm.r, rm.κ, rm.ρ, rm.τ, rm.Δd, rm.tw)
+    n = length(Δd)
     ad = d[1]
     vd = d[2] / κ
     @views @. Δd = d[3:end] / ρ - vd / (1 + r)
@@ -441,11 +442,12 @@ function ld_kernel!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMa
         SΔδ = dot(Δd, δ)
         Sδ = sum(δ)
         ka = ad * α + r / 2 * SΔδ
-        kv = vd * β + r / 2 * (-SΔδ - (α + β) * SΔ - bd * Sδ)
+        # k_v + τ Σ k_w, with the √r-growing terms of k_v and τ Σ k_w cancelled in closed form
+        kvw = (1 + n * τ) * vd * β + r / 2 * SΔδ + τ / 2 * ((β - α) * SΔ + (vd - ad) * Sδ)
         # k_w = w̃_d γ + r ((α + β) Δ_d + b_d δ) / 2 + r Δ_d δ, with w̃_d = Δ_d + ṽ_d, γ = δ + β
         @. δ = (Δd + vd) * (δ + β) + r * ((α + β) * Δd + bd * δ) / 2 + r * Δd * δ
         out[1, j] = ka
-        out[2, j] = (kv + τ * sum(δ)) / κ
+        out[2, j] = kvw / κ
         @. out[3:end, j] = δ / ρ
     end
     return out
@@ -454,7 +456,10 @@ end
 function root_load!(rm::PerLogRoot{T}, cone::Cones.HypoPerLog{T}, zn::AbstractVector) where {T}
     (_, rm.r, rm.κ, rm.ρ, rm.τ, _) = Cones._hypoperlog_root_data(cone)
     Cones.inv_sqrt_hess_prod!(rm.d, zn, cone)
-    Cones.sqrt_hess_prod!(rm.e, cone.point, cone)
+    # e = S x = (1, κ, 1 / ρ) exactly (the oracle would cancel near the boundary)
+    rm.e[1] = 1
+    rm.e[2] = rm.κ
+    @views rm.e[3:end] .= inv(rm.ρ)
     (lo, hi) = ld_interval(rm.d, rm.e, Cones.get_nu(cone))
     q = cone.dim
     U = zeros(T, q, 4)
