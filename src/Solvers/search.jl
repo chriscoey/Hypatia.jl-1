@@ -178,7 +178,8 @@ function search_alpha(
         update_stepper_points(alpha, point, stepper, true)
 
         # NOTE updates cone points and grad
-        if check_cone_points(model, stepper)
+        if curve_check(point, model, stepper, alpha, sched)
+            alpha = T(CURVE_ALPHA[])
             searcher.prev_sched = sched
             STEP_NEXT[] = last_fail
             STEP_ALPHA_GRID[] = alpha

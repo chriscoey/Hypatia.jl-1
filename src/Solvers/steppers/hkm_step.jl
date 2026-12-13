@@ -68,7 +68,7 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(stepper.dir_cent.vec, dir.vec)
     # curve probe: fourth direction R before the search moves the cones off the current point
-    if UB_PROBE[]
+    if UB_PROBE[] || curve_needs_R()
         Pf = Point(model)
         copyto!(Pf.vec, stepper.dir_pred.vec)
         Df = Point(model)
@@ -163,9 +163,17 @@ function hkm_update_points(
         theta = (1 - alpha) * min(one(T), 20 * alpha * sqrt(N))
         if stepper.unadj_only
             @. cand += alpha * P + theta * C
-        else
+        elseif curve_default()
             alpha_sqr = abs2(alpha)
             @. cand += alpha * P + theta * C + alpha_sqr * D
+        else
+            (th, ga, xi) = curve_coefs(alpha, theta)
+            if iszero(xi)
+                @. cand += alpha * P + th * C + ga * D
+            else
+                R = (ztsk_only ? stepper.dir_centadj.ztsk : stepper.dir_centadj.vec)
+                @. cand += alpha * P + th * C + ga * D + xi * R
+            end
         end
     end
     return
@@ -282,4 +290,89 @@ function ub_probe!(solver::Solver{T}, stepper, alpha::T) where {T <: Real}
         Float64(a_pcd), c_pcd[1], c_pcd[2], Float64(a_r), c_r[1], c_r[2], c_r[3],
         sat_def, sat_pcd, sat_r, n_def, n_pcd, UB_CHECKS[]))
     return
+end
+
+# online curve arms (spike, Stage B): candidate coefficients tried at each grid alpha after the
+# default curve; (tr, gr, xr) = (theta / (1 - alpha), gamma / alpha^2, xi / alpha^3), NaN = default
+const CURVE_CANDS = NTuple{3, Float64}[]
+const CURVE_SEL = Ref(0) # 0: default curve
+const CURVE_LAMBDA = Ref(2.0) # default gamma = gamma_lambda(alpha); 2 = alpha^2 (master's)
+const CURVE_R3 = Ref(0.0) # default xi = CURVE_R3 alpha gamma (1 = third-order Taylor weight)
+const CURVE_SCORE = Ref(NaN) # NaN: first passing; else lambda of the reserve-weighted score
+const CURVE_ALPHA = Ref(NaN)
+curve_needs_R() = !iszero(CURVE_R3[]) || any(c -> !iszero(c[3]), CURVE_CANDS)
+curve_default() = (CURVE_SEL[] == 0 && CURVE_LAMBDA[] == 2 && iszero(CURVE_R3[]))
+
+function gamma_lambda(a::T, lam::Float64) where {T <: Real}
+    lam == 2 && return abs2(a)
+    b = 1 - a
+    lam == 1 && return 2 * (b * log(b) + a)
+    return 2 * (b^T(lam) - 1 + T(lam) * a) / T(lam * (lam - 1))
+end
+
+function curve_coefs(alpha::T, theta_def::T) where {T <: Real}
+    gd = gamma_lambda(alpha, CURVE_LAMBDA[])
+    sel = CURVE_SEL[]
+    sel == 0 && return (theta_def, gd, T(CURVE_R3[]) * alpha * gd)
+    (tr, gr, xr) = CURVE_CANDS[sel]
+    th = isnan(tr) ? theta_def : T(tr) * (1 - alpha)
+    ga = isnan(gr) ? gd : T(gr) * abs2(alpha)
+    xi = isnan(xr) ? T(CURVE_R3[]) * alpha * ga : T(xr) * alpha^3
+    return (th, ga, xi)
+end
+
+# acceptance at a grid alpha with candidate curves; sets CURVE_SEL to the chosen curve and
+# CURVE_ALPHA to the chosen alpha (the score may take a lower grid alpha on the default curve)
+function curve_check(point, model, stepper, alpha::T, sched::Int) where {T <: Real}
+    CURVE_ALPHA[] = alpha
+    if CURVE_SEL[] != 0
+        # the caller built the candidate with the previous selection
+        CURVE_SEL[] = 0
+        update_stepper_points(alpha, point, stepper, true)
+    end
+    active = HKM_ON[] && !stepper.unadj_only && !stepper.cent_only && !isempty(CURVE_CANDS)
+    if !active || isnan(CURVE_SCORE[])
+        check_cone_points(model, stepper) && return true
+        active || return false
+        for i in eachindex(CURVE_CANDS)
+            CURVE_SEL[] = i
+            STEP_TRIALS[] += 1
+            update_stepper_points(alpha, point, stepper, true)
+            check_cone_points(model, stepper) && return true
+        end
+        CURVE_SEL[] = 0
+        return false
+    end
+    # reserve-weighted score -log(1 - alpha) + lambda log s_+ over every passing candidate at
+    # this alpha and the default curve at the next two grid alphas
+    lam = CURVE_SCORE[]
+    best = (-Inf, 0, alpha)
+    for i in 0:length(CURVE_CANDS)
+        CURVE_SEL[] = i
+        i > 0 && (STEP_TRIALS[] += 1; update_stepper_points(alpha, point, stepper, true))
+        if check_cone_points(model, stepper)
+            g = -log1p(-Float64(alpha)) + lam * log(max(STEP_RESERVE[], 1e-300))
+            g > best[1] && (best = (g, i, alpha))
+        end
+    end
+    best[2] == 0 && best[1] == -Inf && (CURVE_SEL[] = 0; return false)
+    sched_vals = stepper.searcher.alpha_sched
+    for j in (sched + 1):min(sched + 2, length(sched_vals))
+        a2 = sched_vals[j]
+        CURVE_SEL[] = 0
+        STEP_TRIALS[] += 1
+        update_stepper_points(a2, point, stepper, true)
+        if check_cone_points(model, stepper)
+            g = -log1p(-Float64(a2)) + lam * log(max(STEP_RESERVE[], 1e-300))
+            g > best[1] && (best = (g, 0, a2))
+        end
+    end
+    # reload the chosen point
+    CURVE_SEL[] = best[2]
+    CURVE_ALPHA[] = best[3]
+    STEP_TRIALS[] += 1
+    update_stepper_points(best[3], point, stepper, true)
+    fill!(stepper.searcher.screen_cones, false)
+    check_cone_points(model, stepper) || error("curve score: chosen candidate failed on recheck")
+    return true
 end
