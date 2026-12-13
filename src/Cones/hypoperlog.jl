@@ -243,6 +243,60 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Hyp
     return prod
 end
 
+# with ṽ = v̇ / v, w̃ = ẇ ./ w, r = v / ζ and a = r ((ϕ - n) ṽ + Σ w̃) - u̇ / ζ,
+# H[ṡ, ṡ] = a² + (1 + n r / (1 + r)) ṽ² + (1 + r) Σ (w̃ - r / (1 + r) ṽ)², so
+# S ṡ = (a, √(1 + n r / (1 + r)) ṽ, √(1 + r) (w̃ - r / (1 + r) ṽ)) is a root in O(n)
+use_sqrt_hess_oracles(arr_dim::Int, cone::HypoPerLog) = (arr_dim >= cone.dim)
+
+function _hypoperlog_root_data(cone::HypoPerLog)
+    v = cone.point[2]
+    n = cone.dim - 2
+    r = v / cone.ζ
+    return (v, r, sqrt(1 + n * r / (1 + r)), sqrt(1 + r), r / (1 + r), cone.ϕ - n)
+end
+
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::HypoPerLog{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    (v, r, κ, ρ, τ, ψn) = _hypoperlog_root_data(cone)
+    @views w = cone.point[3:end]
+    @inbounds @views for j in 1:size(arr, 2)
+        u̇ = arr[1, j]
+        ṽ = arr[2, j] / v
+        w̃ = prod[3:end, j]
+        @. w̃ = arr[3:end, j] / w
+        prod[1, j] = r * (ψn * ṽ + sum(w̃)) - u̇ / cone.ζ
+        prod[2, j] = κ * ṽ
+        @. w̃ = ρ * (w̃ - τ * ṽ)
+    end
+    return prod
+end
+
+# S⁻ᵀ z = Jᵀ (-ζ z_u, v ((ϕ - n) z_u + z_v), v z_u + w .* z_w), with
+# Jᵀ (g_a, g_v, g_w) = (g_a, (g_v + τ Σ g_w) / κ, g_w / ρ)
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::HypoPerLog{T},
+) where {T <: Real}
+    @assert cone.grad_updated
+    (v, r, κ, ρ, τ, ψn) = _hypoperlog_root_data(cone)
+    @views w = cone.point[3:end]
+    @inbounds @views for j in 1:size(arr, 2)
+        zu = arr[1, j]
+        gv = v * (ψn * zu + arr[2, j])
+        gw = prod[3:end, j]
+        @. gw = v * zu + w * arr[3:end, j]
+        prod[1, j] = -cone.ζ * zu
+        prod[2, j] = (gv + τ * sum(gw)) / κ
+        gw ./= ρ
+    end
+    return prod
+end
+
 function dder3(cone::HypoPerLog{T}, dir::AbstractVector{T}) where {T <: Real}
     @assert cone.grad_updated
     v = cone.point[2]

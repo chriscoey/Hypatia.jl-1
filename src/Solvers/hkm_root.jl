@@ -394,3 +394,86 @@ function root_adj_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::VarRoot,
     end
     return out
 end
+
+#=
+HypoPerLog (the exponential cone at dimension 3) in the roots of Cones.sqrt_hess_prod!: with
+J û = (â, v̂ / κ, ŵ / ρ + τ v̂ / κ) (the coordinates a, ṽ, w̃ of the root), Δ = w̃ - ṽ and
+-F'''[ṡ, ṡ, ṡ] / 2 = a³ + ṽ³ + Σ w̃³ + 3 r (a + ṽ) Σ Δ² / 2 + r Σ Δ³, L_d = Jᵀ K(J d) J with
+K the Hessian of that cubic over 6: diagonal on w̃ plus two borders (a, ṽ).
+=#
+mutable struct PerLogRoot{T <: Real} <: LowRankMetric{T}
+    d::Vector{T}
+    e::Vector{T}
+    Δd::Vector{T}
+    tw::Vector{T}
+    r::T
+    κ::T
+    ρ::T
+    τ::T
+    lr::LowRankFactor{T}
+end
+
+function root_metric(c::Cones.HypoPerLog{T}) where {T}
+    (q, n) = (c.dim, c.dim - 2)
+    z = zero(T)
+    return PerLogRoot{T}(zeros(T, q), zeros(T, q), zeros(T, n), zeros(T, n), z, z, z, z, LowRankFactor{T}(q))
+end
+
+function lowrank_ld!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::PerLogRoot)
+    (r, κ, ρ, τ, Δd, δ) = (rm.r, rm.κ, rm.ρ, rm.τ, rm.Δd, rm.tw)
+    ad = d[1]
+    vd = d[2] / κ
+    @views @. Δd = d[3:end] / ρ - vd / (1 + r)
+    bd = ad + vd
+    SΔ = sum(Δd)
+    @inbounds @views for j in 1:size(u, 2)
+        α = u[1, j]
+        β = u[2, j] / κ
+        @. δ = u[3:end, j] / ρ - β / (1 + r)
+        SΔδ = dot(Δd, δ)
+        Sδ = sum(δ)
+        ka = ad * α + r / 2 * SΔδ
+        kv = vd * β + r / 2 * (-SΔδ - (α + β) * SΔ - bd * Sδ)
+        # k_w = w̃_d γ + r ((α + β) Δ_d + b_d δ) / 2 + r Δ_d δ, with w̃_d = Δ_d + ṽ_d, γ = δ + β
+        @. δ = (Δd + vd) * (δ + β) + r * ((α + β) * Δd + bd * δ) / 2 + r * Δd * δ
+        out[1, j] = ka
+        out[2, j] = (kv + τ * sum(δ)) / κ
+        @. out[3:end, j] = δ / ρ
+    end
+    return out
+end
+
+function root_load!(rm::PerLogRoot{T}, cone::Cones.HypoPerLog{T}, zn::AbstractVector) where {T}
+    (_, rm.r, rm.κ, rm.ρ, rm.τ, _) = Cones._hypoperlog_root_data(cone)
+    Cones.inv_sqrt_hess_prod!(rm.d, zn, cone)
+    Cones.sqrt_hess_prod!(rm.e, cone.point, cone)
+    (lo, hi) = ld_interval(rm.d, rm.e, Cones.get_nu(cone))
+    q = cone.dim
+    U = zeros(T, q, 4)
+    U[1, 1] = U[2, 2] = 1
+    @views lowrank_ld!(U[:, 3:4], rm.d, U[:, 1:2], rm)
+    D = zeros(T, q)
+    D[1] = U[1, 3]
+    D[2] = U[2, 4]
+    r = rm.r
+    # w block of L_d: (w̃_d + r ((a_d + ṽ_d) / 2 + Δ_d)) / (1 + r)
+    vd = rm.d[2] / rm.κ
+    @views @. D[3:end] = (rm.Δd + vd + r * ((rm.d[1] + vd) / 2 + rm.Δd)) / (1 + r)
+    lowrank_factor!(rm.lr, D, U, lo, hi, (o, Y) -> lowrank_ld!(o, rm.d, Y, rm))
+    return rm
+end
+
+# Sᵀ y = (-y_a / ζ, (r (ϕ - n) y_a + κ y_v - ρ τ Σ y_w) / v, (r y_a + ρ y_w) ./ w)
+function root_adj_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::PerLogRoot, cone::Cones.HypoPerLog)
+    (v, r, κ, ρ, τ, ψn) = Cones._hypoperlog_root_data(cone)
+    @views w = cone.point[3:end]
+    @inbounds @views for j in 1:size(y, 2)
+        ya = y[1, j]
+        yv = y[2, j]
+        sw = sum(y[3:end, j])
+        @. out[3:end, j] = (r * ya + ρ * y[3:end, j]) / w
+        out[2, j] = (r * ψn * ya + κ * yv - ρ * τ * sw) / v
+        out[1, j] = -ya / cone.ζ
+    end
+    return out
+end
