@@ -325,3 +325,24 @@ function log_block(cone::Cones.Nonnegative{T}, ::T, ::T, irtmu::T) where {T <: R
     (lo, hi) = extrema(si * zi * irtmu for (si, zi) in zip(cone.point, cone.dual_point))
     return (lo, lo, hi, hi)
 end
+
+# ceiling probe (spike): PSD supplies its exact smallest normalized eigenvalue
+# lambda_min(X Z) / mu in place of the norm bound
+const ONESIDED_EXACT_PSD = Ref(false)
+
+function psd_lmin(cone::Cones.PosSemidefTri{T}, irtmu::T) where {T <: Real}
+    Z = Cones.svec_to_smat!(similar(cone.mat), cone.dual_point, cone.rt2)
+    U = cone.fact_mat.U
+    W = U * Hermitian(Z, :U) * U'
+    return T(eigmin(Hermitian(W))) * irtmu
+end
+
+function in_onesided(cone::Cones.PosSemidefTri{T}, c::T, proxsqr::T, irtmu::T, beta::T) where {T <: Real}
+    ONESIDED_EXACT_PSD[] || return onesided_lower(c, T(Cones.get_nu(cone)), proxsqr) >= beta * max(1, c)
+    return psd_lmin(cone, irtmu) >= beta * max(1, c)
+end
+
+function log_block(cone::Cones.PosSemidefTri{T}, c::T, proxsqr::T, irtmu::T) where {T <: Real}
+    l = (ONESIDED_EXACT_PSD[] ? psd_lmin(cone, irtmu) : onesided_lower(c, T(Cones.get_nu(cone)), proxsqr))
+    return (l, c, c, l)
+end
