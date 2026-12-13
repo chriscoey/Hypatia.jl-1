@@ -1,0 +1,146 @@
+#=
+Intrinsic HKM directions: dense reference implementation (research spike).
+
+Per cone, in normalized coordinates (x = cone point, zn = opposite variable / sqrt(mu)):
+    M = -1/2 F'''(x)[H^-1 zn, ., .] = H + B_x[H^-1 (zn + g), .],
+where B_x[a, b] = -1/2 F'''(x)[a, b, .] is obtained by polarizing `Cones.dder3`
+(dder3(h) = -1/2 F'''(x)[h, h, .]). M replaces H(x) = mu * H(s) in the KKT system;
+for dual-barrier cones the roles of s and z are exchanged, as in master.
+The (tau, kappa) block uses kappa / tau in place of mu / tau^2.
+=#
+
+const HKM_ON = Ref(false)
+const HKM_BLOCKS = IdDict{Any, Any}()
+const HKM_STATS = Dict{Symbol, Any}()
+
+function hkm_reset_stats()
+    empty!(HKM_STATS)
+    HKM_STATS[:secant] = 0.0 # max relative secant error ||M x - zn||_{H^-1} / ||zn||_{H^-1}
+    HKM_STATS[:gap_id] = 0.0 # max |mu+ / mu - expected| over accepted steps
+    HKM_STATS[:alphas] = Float64[]
+    HKM_STATS[:prox] = Float64[]
+    HKM_STATS[:corr_share] = Float64[]
+    HKM_STATS[:modes] = String[]
+    HKM_STATS[:chol_fail] = 0
+    HKM_STATS[:no_dder3] = 0
+    HKM_STATS[:metric_time] = 0.0
+    HKM_STATS[:dder3_calls] = 0
+    return
+end
+hkm_reset_stats()
+
+# B_x[a, b] = -1/2 F'''(x)[a, b, .] by polarization of dder3, with the two arguments
+# balanced in the local norm given by the dense Hessian H
+function hkm_bilin!(
+    out::AbstractVector{T},
+    cone::Cones.Cone{T},
+    a::AbstractVector{T},
+    b::AbstractVector{T},
+    H::AbstractMatrix{T},
+    t1::Vector{T},
+    t2::Vector{T},
+) where {T <: Real}
+    na = sqrt(abs(dot(a, H, a)))
+    nb = sqrt(abs(dot(b, H, b)))
+    if iszero(na) || iszero(nb) || !isfinite(na) || !isfinite(nb)
+        fill!(out, 0)
+        return out
+    end
+    t = na / nb
+    @. t1 = a + t * b
+    copyto!(t2, Cones.dder3(cone, t1))
+    @. t1 = a - t * b
+    d2 = Cones.dder3(cone, t1)
+    @. out = (t2 - d2) / (4 * t)
+    HKM_STATS[:dder3_calls] += 2
+    return out
+end
+
+mutable struct HKMBlock{T <: Real}
+    H::Matrix{T}
+    M::Matrix{T}
+    fact::Any
+    t1::Vector{T}
+    t2::Vector{T}
+    t3::Vector{T}
+end
+
+function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
+    x = cone.point
+    d = length(x)
+    blk = get(HKM_BLOCKS, cone, nothing)
+    if blk === nothing
+        blk = HKMBlock{T}(zeros(T, d, d), zeros(T, d, d), nothing,
+            zeros(T, d), zeros(T, d), zeros(T, d))
+        HKM_BLOCKS[cone] = blk
+    end
+    H = blk.H
+    M = blk.M
+    copyto!(H, Symmetric(Cones.hess(cone), :U))
+    g = Cones.grad(cone)
+    zn = blk.t3
+    @. zn = cone.dual_point / rtmu
+    copyto!(M, H)
+    if Cones.use_dder3(cone)
+        r = zn + g
+        u = similar(r)
+        Cones.inv_hess_prod!(u, r, cone)
+        col = zeros(T, d)
+        e = zeros(T, d)
+        for j in 1:d
+            e[j] = 1
+            hkm_bilin!(col, cone, u, e, H, blk.t1, blk.t2)
+            @views M[:, j] .+= col
+            e[j] = 0
+        end
+        @inbounds for j in 1:d, i in 1:(j - 1)
+            M[i, j] = M[j, i] = (M[i, j] + M[j, i]) / 2
+        end
+    else
+        HKM_STATS[:no_dder3] += 1
+    end
+    fact = cholesky(Symmetric(M, :U), check = false)
+    if !issuccess(fact)
+        HKM_STATS[:chol_fail] += 1
+        copyto!(M, H)
+        fact = cholesky(Symmetric(M, :U), check = false)
+    end
+    blk.fact = fact
+
+    # secant control: M x = zn
+    sec = M * x - zn
+    w = similar(sec)
+    Cones.inv_hess_prod!(w, sec, cone)
+    w2 = similar(zn)
+    Cones.inv_hess_prod!(w2, zn, cone)
+    rel = sqrt(abs(dot(sec, w))) / sqrt(abs(dot(zn, w2)))
+    HKM_STATS[:secant] = max(HKM_STATS[:secant], rel)
+    return blk
+end
+
+function kkt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
+    if HKM_ON[]
+        mul!(prod, HKM_BLOCKS[cone].M, arr)
+    else
+        Cones.hess_prod!(prod, arr, cone)
+    end
+    return prod
+end
+
+function kkt_hess_prod_slow!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
+    if HKM_ON[]
+        mul!(prod, HKM_BLOCKS[cone].M, arr)
+    else
+        Cones.hess_prod_slow!(prod, arr, cone)
+    end
+    return prod
+end
+
+function kkt_inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
+    if HKM_ON[]
+        ldiv!(prod, HKM_BLOCKS[cone].fact, arr)
+    else
+        Cones.inv_hess_prod!(prod, arr, cone)
+    end
+    return prod
+end

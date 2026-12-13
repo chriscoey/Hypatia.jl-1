@@ -58,6 +58,7 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
 end
 
 function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
+    HKM_ON[] && return step_hkm(stepper, solver)
     point = solver.point
     model = solver.model
     rhs = stepper.rhs
@@ -132,6 +133,7 @@ function update_stepper_points(
     stepper::CombinedStepper{T},
     ztsk_only::Bool,
 ) where {T <: Real}
+    HKM_ON[] && return hkm_update_points(alpha, point, stepper, ztsk_only)
     if ztsk_only
         cand = stepper.temp.ztsk
         copyto!(cand, point.ztsk)
