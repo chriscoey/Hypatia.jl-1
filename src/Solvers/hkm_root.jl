@@ -143,6 +143,8 @@ root_adj_prod!(out, y, ::SpinRoot, cone) = Cones.sqrt_hess_prod!(out, y, cone)
 # with P = U⁻¹ Q: R G = rtW ∘ (Pᴴ G P) (an orthogonal Q-conjugation dropped from W S) and
 # M V = P (W ∘ (Pᴴ V P)) Pᴴ.
 mutable struct MatRoot{T <: Real, R <: Cones.RealOrComplex{T}} <: RootMetric{T}
+    Z::Matrix{R} # Zn, and its upper Cholesky factor Uz (factored Gram only)
+    Uz::Matrix{R}
     P::Matrix{R}
     W::Matrix{T}
     rtW::Matrix{T}
@@ -153,11 +155,18 @@ end
 
 function root_metric(c::Cones.PosSemidefTri{T, R}) where {T, R}
     s = c.side
-    return MatRoot{T, R}(zeros(R, s, s), zeros(T, s, s), zeros(T, s, s), zeros(R, s, s),
-        zeros(R, s, s), c.rt2)
+    return MatRoot{T, R}(zeros(R, s, s), zeros(R, s, s), zeros(R, s, s), zeros(T, s, s),
+        zeros(T, s, s), zeros(R, s, s), zeros(R, s, s), c.rt2)
 end
 
 function root_load!(rm::MatRoot, cone::Cones.PosSemidefTri, zn::AbstractVector)
+    if PSD_KGRAM[]
+        Cones.svec_to_smat!(rm.Z, zn, rm.rt2)
+        LinearAlgebra.copytri!(rm.Z, 'U', true)
+        copyto!(rm.Uz, rm.Z)
+        rm.Uz .= cholesky!(Hermitian(rm.Uz, :U)).U
+        return rm
+    end
     D = rm.m1
     Cones.svec_to_smat!(D, zn, rm.rt2)
     LinearAlgebra.copytri!(D, 'U', true)
@@ -192,6 +201,7 @@ function root_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::MatRoot, 
 end
 
 function metric_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::MatRoot, cone::Cones.PosSemidefTri)
+    PSD_KGRAM[] && return _metric_prod_direct!(prod, arr, rm, cone)
     @inbounds @views for j in 1:size(arr, 2)
         Cones.svec_to_smat!(rm.m1, arr[:, j], rm.rt2)
         LinearAlgebra.copytri!(rm.m1, 'U', true)
@@ -227,4 +237,45 @@ function root_adj_prod!(out::AbstractVector, y::AbstractVector, rm::MatRoot, con
     hermitianpart!(A)
     Cones.smat_to_svec!(out, A, rm.rt2)
     return out
+end
+
+# factored Gram (spike A/B against the eigenbasis root): with Zn = Uzᴴ Uz and X = Uᴴ U,
+# ⟨G_i, M G_j⟩ = Re tr(G_i Zn G_j X⁻¹) = Re⟨K_i, K_j⟩ for K = Uz G U⁻¹, an exact root with
+# side² (complex: 2 side²) rows and two triangular products per column; no eigendecomposition
+const PSD_KGRAM = Ref(false)
+
+own_gram(::RootMetric) = false
+own_gram(::MatRoot) = PSD_KGRAM[]
+
+function root_gram!(lhs::AbstractMatrix, arr::AbstractMatrix, rm::MatRoot{T, R}, cone::Cones.PosSemidefTri) where {T, R}
+    s = size(rm.Z, 1)
+    K = Matrix{R}(undef, s * s, size(arr, 2))
+    U = UpperTriangular(cone.fact_mat.U)
+    Uz = UpperTriangular(rm.Uz)
+    A = rm.m1
+    @inbounds @views for j in 1:size(arr, 2)
+        Cones.svec_to_smat!(A, arr[:, j], rm.rt2)
+        LinearAlgebra.copytri!(A, 'U', true)
+        lmul!(Uz, A)
+        rdiv!(A, U)
+        copyto!(K[:, j], A)
+    end
+    Kr = (R <: Complex ? reinterpret(T, K) : K)
+    outer_prod!(Matrix(Kr), lhs, true, true)
+    return lhs
+end
+
+# M V = (Zn V X⁻¹ + X⁻¹ V Zn) / 2
+function _metric_prod_direct!(prod, arr, rm::MatRoot, cone::Cones.PosSemidefTri)
+    U = cone.fact_mat.U
+    @inbounds @views for j in 1:size(arr, 2)
+        Cones.svec_to_smat!(rm.m1, arr[:, j], rm.rt2)
+        LinearAlgebra.copytri!(rm.m1, 'U', true)
+        rdiv!(rm.m1, U)
+        rdiv!(rm.m1, U')
+        mul!(rm.m2, rm.Z, rm.m1)
+        hermitianpart!(rm.m2)
+        Cones.smat_to_svec!(prod[:, j], rm.m2, rm.rt2)
+    end
+    return prod
 end
