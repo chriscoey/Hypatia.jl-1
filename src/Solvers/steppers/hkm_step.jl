@@ -67,6 +67,16 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(stepper.dir_cent.vec, dir.vec)
+    # curve probe: fourth direction R before the search moves the cones off the current point
+    if UB_PROBE[]
+        Pf = Point(model)
+        copyto!(Pf.vec, stepper.dir_pred.vec)
+        Df = Point(model)
+        copyto!(Df.vec, stepper.dir_predadj.vec)
+        update_rhs_hkmR(solver, rhs, Pf, Df)
+        get_directions(stepper, solver)
+        copyto!(stepper.dir_centadj.vec, dir.vec)
+    end
 
     STEP_TRIALS[] = 0
     mode = "full"
@@ -90,6 +100,15 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     end
 
     STEP_LOG_ON[] && push_step_log!(solver, mode, alpha)
+    if UB_PROBE[]
+        mode == "full" && ub_probe!(solver, stepper, alpha)
+        # reload the cones at the accepted point (the probe's checks moved them)
+        stepper.unadj_only = (mode == "noD")
+        stepper.cent_only = (mode == "cent")
+        hkm_update_points(alpha, point, stepper, true)
+        fill!(stepper.searcher.screen_cones, false)
+        check_cone_points(model, stepper) || error("curve probe: accepted alpha failed on recheck")
+    end
     if !HKM_DIAG[]
         update_stepper_points(alpha, point, stepper, false)
         stepper.prev_alpha = alpha
@@ -149,5 +168,118 @@ function hkm_update_points(
             @. cand += alpha * P + theta * C + alpha_sqr * D
         end
     end
+    return
+end
+
+# curve upper-bound probe (spike, Stage A): at each full step, the largest alpha passing
+# check_cone_points along omega + alpha P + theta C + gamma D (+ xi R) over a small grid of
+# (theta, gamma, xi), by bisection on log(1 - alpha); does not change the trajectory
+const UB_PROBE = Ref(false)
+const UB_LOG = Any[]
+const UB_CHECKS = Ref(0)
+const UB_TR = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0] # theta / (1 - alpha)
+const UB_GR = [1.0, 0.0, 0.5, 1.5, 2.0, 3.0] # gamma / alpha^2
+const UB_XR = [1.0, -1.0, 2.0, -2.0, 4.0, 8.0] # xi / alpha^3
+const UB_LEVELS = Ref(8)
+const UB_CAP = Ref(1e-3) # largest alpha tried: 1 - UB_CAP (1 - alpha_grid)
+
+# R: zero homogeneous RHS, complementarity RHS -(B[P_s, H^-1 D_z] + B[D_s, H^-1 P_z]) / sqrt(mu)
+function update_rhs_hkmR(solver::Solver{T}, rhs::Point{T}, P::Point{T}, D::Point{T}) where {T <: Real}
+    rhs.vec .= 0
+    irtmu = inv(sqrt(solver.mu))
+    for (k, cone_k) in enumerate(solver.model.cones)
+        Cones.use_dder3(cone_k) || continue
+        blk = HKM_BLOCKS[cone_k]
+        wP = zeros(T, length(blk.t3))
+        Cones.inv_hess_prod!(wP, P.dual_views[k], cone_k)
+        wD = zeros(T, length(blk.t3))
+        Cones.inv_hess_prod!(wD, D.dual_views[k], cone_k)
+        Ps = Vector(P.primal_views[k])
+        Ds = Vector(D.primal_views[k])
+        if HKM_MODE[] === :dual
+            out = HKM_EXT_CORR[](cone_k, Ps, wD) .+ HKM_EXT_CORR[](cone_k, Ds, wP)
+        else
+            o1 = similar(wP)
+            o2 = similar(wP)
+            hkm_bilin!(o1, cone_k, Ps, wD, blk.H, blk.t1, blk.t2)
+            hkm_bilin!(o2, cone_k, Ds, wP, blk.H, blk.t1, blk.t2)
+            out = o1 .+ o2
+        end
+        @. rhs.s_views[k] = -irtmu * out
+    end
+    rhs.kap[] = -(P.tau[] * D.kap[] + D.tau[] * P.kap[]) / solver.point.tau[]
+    return rhs
+end
+
+function ub_try(stepper, point, model, alpha::T, th::T, ga::T, xi::T) where {T <: Real}
+    cand = stepper.temp.ztsk
+    copyto!(cand, point.ztsk)
+    P = stepper.dir_pred.ztsk
+    C = stepper.dir_cent.ztsk
+    D = stepper.dir_predadj.ztsk
+    R = stepper.dir_centadj.ztsk
+    if iszero(xi)
+        @. cand += alpha * P + th * C + ga * D
+    else
+        @. cand += alpha * P + th * C + ga * D + xi * R
+    end
+    fill!(stepper.searcher.screen_cones, false)
+    UB_CHECKS[] += 1
+    return check_cone_points(model, stepper)
+end
+
+# first passing coefficients at alpha in the set (:def, :pcd, :pcdr), else nothing
+function ub_any(stepper, point, model, alpha::T, set::Symbol) where {T <: Real}
+    N = stepper.searcher.nup1
+    b = 1 - alpha
+    a2 = abs2(alpha)
+    a3 = alpha * a2
+    thd = b * min(one(T), 20 * alpha * sqrt(N))
+    ub_try(stepper, point, model, alpha, thd, a2, zero(T)) && return (NaN, 1.0, 0.0)
+    set === :def && return nothing
+    for gr in UB_GR, tr in UB_TR
+        ub_try(stepper, point, model, alpha, T(tr) * b, T(gr) * a2, zero(T)) && return (tr, gr, 0.0)
+    end
+    set === :pcd && return nothing
+    for xr in UB_XR, gr in UB_GR, tr in UB_TR
+        ub_try(stepper, point, model, alpha, T(tr) * b, T(gr) * a2, T(xr) * a3) && return (tr, gr, xr)
+    end
+    return nothing
+end
+
+# largest alpha in [alpha_lo, 1 - UB_CAP (1 - alpha_lo)] with passing coefficients, by
+# bisection on v = log(1 - alpha); alpha_lo is known to pass with coef_lo
+function ub_bisect(stepper, point, model, alpha_lo::T, coef_lo, set::Symbol) where {T <: Real}
+    vlo = log1p(-alpha_lo)
+    vhi = vlo + log(T(UB_CAP[]))
+    c = ub_any(stepper, point, model, -expm1(vhi), set)
+    c === nothing || return (-expm1(vhi), c, true)
+    coef = coef_lo
+    for _ in 1:UB_LEVELS[]
+        vm = (vlo + vhi) / 2
+        c = ub_any(stepper, point, model, -expm1(vm), set)
+        if c === nothing
+            vhi = vm
+        else
+            vlo = vm
+            coef = c
+        end
+    end
+    return (-expm1(vlo), coef, false)
+end
+
+function ub_probe!(solver::Solver{T}, stepper, alpha::T) where {T <: Real}
+    point = solver.point
+    model = solver.model
+    UB_CHECKS[] = 0
+    stepper.unadj_only = stepper.cent_only = false
+    (a_def, _, sat_def) = ub_bisect(stepper, point, model, alpha, (NaN, 1.0, 0.0), :def)
+    n_def = UB_CHECKS[]
+    (a_pcd, c_pcd, sat_pcd) = ub_bisect(stepper, point, model, a_def, (NaN, 1.0, 0.0), :pcd)
+    n_pcd = UB_CHECKS[]
+    (a_r, c_r, sat_r) = ub_bisect(stepper, point, model, a_pcd, c_pcd, :pcdr)
+    push!(UB_LOG, (solver.num_iters + 1, Float64(solver.mu), Float64(alpha), Float64(a_def),
+        Float64(a_pcd), c_pcd[1], c_pcd[2], Float64(a_r), c_r[1], c_r[2], c_r[3],
+        sat_def, sat_pcd, sat_r, n_def, n_pcd, UB_CHECKS[]))
     return
 end
