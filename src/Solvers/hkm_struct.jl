@@ -18,6 +18,8 @@ H^-1 v by the bordered system [K a; a' -1] [w; t] = [v; 0], K = Diag(c / x^2) - 
 which never forms the 1/zeta^2 rank-one term.
 =#
 
+const HKM_ZBIG = Ref(false)
+
 hkm_has_struct(::Cones.Cone) = false
 hkm_has_struct(::Cones.EpiNormEucl) = true
 hkm_has_struct(::Cones.EpiPerSquare) = true
@@ -68,6 +70,12 @@ function hkm_zeta(cone::Cones.HypoPerLog{T}) where {T}
     u = x[1]; v = x[2]; w = x[3:end]; d = length(w)
     ϕ = sum(log(wi / v) for wi in w)
     ζ = v * ϕ - u
+    if HKM_ZBIG[] # diagnostic only: zeta and phi of the Float64 point at 256 bits
+        (ϕ, ζ) = setprecision(BigFloat, 256) do
+            ϕb = sum(log(big(wi) / big(v)) for wi in w)
+            (T(ϕb), T(big(v) * ϕb - big(u)))
+        end
+    end
     n = length(x)
     gz = vcat(-one(T), ϕ - d, v ./ w)
     Hz = zeros(T, n, n)
