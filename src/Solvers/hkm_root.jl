@@ -60,65 +60,72 @@ ld_sqrt_prod!(out, y, rm::OrthantRoot) = (out .= rm.rtd .* y)
 jordan_prod!(out, u, v, ::OrthantRoot) = (out .= u .* v)
 root_adj_prod!(out, y, ::OrthantRoot, cone) = Cones.sqrt_hess_prod!(out, y, cone)
 
-# spin factors (EpiNormEucl, EpiPerSquare): any root maps the cone onto a Lorentz cone whose
-# axis is ê = e / |e|; with κ = 1 / |e| and u₀ = ê'u, u ∘ v = κ ((u'v - 2 u₀ v₀) ê + u₀ v + v₀ u).
-# On span{ê, d̂} (d = d₀ ê + r d̂) L_d = κ [d₀ r; r d₀], and κ d₀ on the complement.
-# The roots of both cones are symmetric, so S' = S.
+# spin factors (EpiNormEucl, EpiPerSquare): the cone's root maps it onto a Lorentz cone with a
+# fixed axis ê, and |e|² = x'Hx = ν = 2. With κ = 1 / √2 and u₀ = ê'u,
+# u ∘ v = κ ((u'v - 2 u₀ v₀) ê + u₀ v + v₀ u). With d = d₀ ê + r d̂, the small eigenvalue
+# κ (d₀ - r) of L_d comes from det(d) = d₀² - r² = det_K(x) det_K(zn) / 2 (det_K the cone's
+# quadratic form), not by subtraction. The roots of both cones are symmetric, so S' = S.
 mutable struct SpinRoot{T <: Real} <: RootMetric{T}
     ehat::Vector{T}
     dhat::Vector{T}
     κ::T
     d0::T
     r::T
-    a::T # W = [a b; b a] on span{ê, d̂}, c0 I on the complement
-    b::T
+    rp::T # √(κ (d₀ ± r)) and √(κ d₀): the eigenvalues of W
+    rn::T
     c0::T
 end
 
 const SpinCone{T} = Union{Cones.EpiNormEucl{T}, Cones.EpiPerSquare{T}}
 
-root_metric(c::SpinCone{T}) where {T} =
-    SpinRoot{T}(zeros(T, c.dim), zeros(T, c.dim), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T))
+function root_metric(c::SpinCone{T}) where {T}
+    ehat = zeros(T, c.dim)
+    spin_axis!(ehat, c)
+    return SpinRoot{T}(ehat, zeros(T, c.dim), inv(sqrt(T(2))), zero(T), zero(T), zero(T), zero(T), zero(T))
+end
+
+spin_axis!(ehat, ::Cones.EpiNormEucl) = (ehat[1] = 1; ehat)
+spin_axis!(ehat, ::Cones.EpiPerSquare{T}) where {T} = (ehat[1:2] .= inv(sqrt(T(2))); ehat)
+
+function spin_det(::Cones.EpiNormEucl, v::AbstractVector)
+    @views n = norm(v[2:end])
+    return (v[1] - n) * (v[1] + n)
+end
+spin_det(::Cones.EpiPerSquare, v::AbstractVector) = @views 2 * v[1] * v[2] - sum(abs2, v[3:end])
 
 function root_load!(rm::SpinRoot{T}, cone::SpinCone{T}, zn::AbstractVector) where {T}
-    ehat = rm.ehat
-    dhat = rm.dhat
-    Cones.sqrt_hess_prod!(ehat, cone.point, cone)
-    ne = norm(ehat)
-    ehat ./= ne
-    κ = rm.κ = inv(ne)
+    (ehat, dhat, κ) = (rm.ehat, rm.dhat, rm.κ)
     Cones.inv_sqrt_hess_prod!(dhat, zn, cone)
     d0 = rm.d0 = dot(ehat, dhat)
     @. dhat -= d0 * ehat
     r = rm.r = norm(dhat)
     iszero(r) || (dhat ./= r)
+    # det_K(x) = 2 dist in both cones, so det(d) = dist det_K(zn)
+    dm = cone.dist * spin_det(cone, zn) / (d0 + r)
     rp = sqrt(κ * (d0 + r))
-    rn = sqrt(κ * (d0 - r))
-    rm.a = (rp + rn) / 2
-    rm.b = (rp - rn) / 2
+    rn = sqrt(κ * dm)
+    rm.rp = rp
+    rm.rn = rn
     rm.c0 = sqrt(κ * d0)
     return rm
 end
 
-function ld_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::SpinRoot)
-    (ehat, dhat, κ, d0, r) = (rm.ehat, rm.dhat, rm.κ, rm.d0, rm.r)
+# L_d^p y for p = 1 (ld_prod!) and p = 1/2 (W = ld_sqrt_prod!) in L_d's eigenbasis
+# v± = (ê ± d̂) / √2 (eigenvalues κ (d₀ ± r)) and its complement (κ d₀)
+function _spin_pow!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::SpinRoot, sp, sn, s0)
+    (ehat, dhat) = (rm.ehat, rm.dhat)
     @inbounds @views for j in 1:size(y, 2)
         y0 = dot(ehat, y[:, j])
-        dy = d0 * y0 + r * dot(dhat, y[:, j])
-        @. out[:, j] = κ * (d0 * (y[:, j] - y0 * ehat) + dy * ehat + y0 * r * dhat)
+        yd = dot(dhat, y[:, j])
+        cp = sp * (y0 + yd) / 2
+        cn = sn * (y0 - yd) / 2
+        @. out[:, j] = s0 * (y[:, j] - y0 * ehat - yd * dhat) + (cp + cn) * ehat + (cp - cn) * dhat
     end
     return out
 end
 
-function ld_sqrt_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::SpinRoot)
-    (ehat, dhat, a, b, c0) = (rm.ehat, rm.dhat, rm.a, rm.b, rm.c0)
-    @inbounds @views for j in 1:size(y, 2)
-        y0 = dot(ehat, y[:, j])
-        yd = dot(dhat, y[:, j])
-        @. out[:, j] = c0 * y[:, j] + ((a - c0) * y0 + b * yd) * ehat + ((a - c0) * yd + b * y0) * dhat
-    end
-    return out
-end
+ld_prod!(out, y, rm::SpinRoot) = _spin_pow!(out, y, rm, abs2(rm.rp), abs2(rm.rn), abs2(rm.c0))
+ld_sqrt_prod!(out, y, rm::SpinRoot) = _spin_pow!(out, y, rm, rm.rp, rm.rn, rm.c0)
 
 function jordan_prod!(out::AbstractVector, u::AbstractVector, v::AbstractVector, rm::SpinRoot)
     ehat = rm.ehat
