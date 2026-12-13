@@ -218,6 +218,75 @@ function inv_sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone
     return prod
 end
 
+# weighted-variance root: for positive weights α summing to one, d > 0 and β ≥ 0, with
+# D = d + β α and q = α ./ sqrt.(D), R = (I - β q q' / (1 + σ)) Diagonal(sqrt.(D)) satisfies
+# R'R = Diagonal(d) + β (Diagonal(α) - α α'), where σ² = Σ α d / D equals 1 - β q'q
+# without the subtraction; d and D may be scalars
+variance_root_σ(α, d, D) = sqrt(_bsum((α_i, d_i, D_i) -> α_i * d_i / D_i, α, d, D))
+
+# y = R a, as sqrt.(D) (a - ā) + (d + σ D) / (1 + σ) ā ./ sqrt.(D), given ā = α'a;
+# y may alias a
+function variance_root_prod!(y::AbstractVector, a::AbstractVector, ā, d, D, σ)
+    @. y = sqrt(D) * (a - ā) + (d + σ * D) / (1 + σ) / sqrt(D) * ā
+    return y
+end
+
+# y = R⁻ᵀ b, where sumb = Σ b is computed by the caller before forming the rounded b, so
+# β α'(b ./ D) = sumb - d'(b ./ D) needs no cancelling sum; y may alias b
+function variance_root_inv_adj!(y::AbstractVector, b::AbstractVector, sumb, α, d, D, σ)
+    t = (sumb - _bsum((d_i, b_i, D_i) -> d_i * b_i / D_i, d, b, D)) / (σ * (1 + σ))
+    @. y = (b + α * t) / sqrt(D)
+    return y
+end
+
+_bsum(f, args...) = sum(Broadcast.instantiate(Broadcast.broadcasted(f, args...)))
+
+# x'y with compensated accuracy (Ogita, Rump and Oishi's Dot2)
+function _dot2(x::AbstractVector{T}, y::AbstractVector{T}) where {T <: Real}
+    s = c = zero(T)
+    @inbounds for i in eachindex(x, y)
+        p = x[i] * y[i]
+        ep = fma(x[i], y[i], -p)
+        t = s + p
+        z = t - s
+        c += ((s - (t - z)) + (p - z)) + ep
+        s = t
+    end
+    return s + c
+end
+
+# roots for HypoPowerMean and HypoGeoMean, F = -log(ϕ - u) - Σ log w with ϕ = Π w^α and
+# ζ = ϕ - u: S (p, q) = ((ϕ α'(q ./ w) - p) / ζ, R (q ./ w)) and
+# S⁻ᵀ (b, c) = (-ζ b, R⁻ᵀ (w .* c + b ϕ α)), with R the variance root for d = 1,
+# β = ϕ / ζ and D = 1 .+ β α
+function hypomean_sqrt_hess_prod!(prod, arr, w, ϕ, ζ, α, D)
+    σ = variance_root_σ(α, true, D)
+    @inbounds for j in 1:size(arr, 2)
+        a1 = arr[1, j]
+        @views prod_w = prod[2:end, j]
+        @views @. prod_w = arr[2:end, j] / w
+        ā = _dot2(α, prod_w)
+        prod[1, j] = (ϕ * ā - a1) / ζ
+        variance_root_prod!(prod_w, prod_w, ā, true, D, σ)
+    end
+    return prod
+end
+
+function hypomean_inv_sqrt_hess_prod!(prod, arr, x, ϕ, ζ, α, D)
+    @views w = x[2:end]
+    σ = variance_root_σ(α, true, D)
+    @inbounds for j in 1:size(arr, 2)
+        b = arr[1, j]
+        # Σ (w .* c + b ϕ α) = x'(b, c) + ζ b, read before prod overwrites arr
+        @views sumb = _dot2(x, arr[:, j]) + ζ * b
+        @views prod_w = prod[2:end, j]
+        @views @. prod_w = w * arr[2:end, j] + b * ϕ * α
+        variance_root_inv_adj!(prod_w, prod_w, sumb, α, true, D, σ)
+        prod[1, j] = -ζ * b
+    end
+    return prod
+end
+
 update_hess_aux(cone::Cone) = nothing
 
 function update_use_hess_prod_slow(cone::Cone{T}) where {T <: Real}
