@@ -844,7 +844,7 @@ cones), not by root rows. The mixed corrector polarizes the cone's dder3.
 mutable struct DenseMetric{T <: Real, C} <: RootMetric{T}
     v::Vector{T} # u = H⁻¹ (zn + g)
     M::Matrix{T} # H + B[u]
-    fact::Any # dual-barrier cones: Bunch-Kaufman factor of M
+    fact::Any # dual-barrier cones: symmetric factor of M (Bunch-Kaufman, LU for generic reals)
     w::C # family scratch
 end
 
@@ -857,7 +857,7 @@ function root_load!(rm::DenseMetric, cone::Cones.Cone, zn::AbstractVector)
     Cones.inv_hess_prod!(rm.v, zn + Cones.grad(cone), cone)
     copyto!(rm.M, Cones.hess(cone).data)
     dense_metric!(rm.M, rm, cone)
-    Cones.use_dual_barrier(cone) && (rm.fact = bunchkaufman(Symmetric(rm.M, :U)))
+    Cones.use_dual_barrier(cone) && (rm.fact = symm_fact!(Symmetric(copy(rm.M), :U)))
     return rm
 end
 
