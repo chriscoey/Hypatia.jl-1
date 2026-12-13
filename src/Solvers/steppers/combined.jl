@@ -21,6 +21,8 @@ mutable struct CombinedStepper{T <: Real} <: Stepper{T}
     dir_centadj::Point{T}
     dir_pred::Point{T}
     dir_predadj::Point{T}
+    dir_pred3::Point{T}
+    dir_cent3::Point{T}
     dir_temp::Vector{T}
 
     searcher::StepSearcher{T}
@@ -45,10 +47,12 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     stepper.rhs = Point(model)
     stepper.dir = Point(model)
     stepper.temp = Point(model)
-    stepper.dir_cent = Point(model, ztsk_only = true)
-    stepper.dir_pred = Point(model, ztsk_only = true)
-    stepper.dir_centadj = Point(model, ztsk_only = true)
-    stepper.dir_predadj = Point(model, ztsk_only = true)
+    stepper.dir_cent = Point(model)
+    stepper.dir_pred = Point(model)
+    stepper.dir_centadj = Point(model)
+    stepper.dir_predadj = Point(model)
+    stepper.dir_pred3 = Point(model, ztsk_only = true)
+    stepper.dir_cent3 = Point(model, ztsk_only = true)
     stepper.dir_temp = zeros(T, length(stepper.rhs.vec))
 
     stepper.searcher = StepSearcher{T}(model; stepper.searcher_options...)
@@ -77,6 +81,11 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     solver.time_uprhs += @elapsed update_rhs_centadj(solver, rhs, dir)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(dir_centadj.vec, dir.vec)
+    if MR3_CENT[]
+        solver.time_uprhs += @elapsed update_rhs_third(solver, rhs, dir_cent, dir_centadj, false)
+        solver.time_getdir += @elapsed get_directions(stepper, solver)
+        copyto!(stepper.dir_cent3.vec, dir.vec)
+    end
 
     # calculate affine/prediction direction and adjustment
     solver.time_uprhs += @elapsed update_rhs_pred(solver, rhs)
@@ -85,6 +94,11 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     solver.time_uprhs += @elapsed update_rhs_predadj(solver, rhs, dir)
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(dir_predadj.vec, dir.vec)
+    if MR3_PRED[]
+        solver.time_uprhs += @elapsed update_rhs_third(solver, rhs, dir_pred, dir_predadj, true)
+        solver.time_getdir += @elapsed get_directions(stepper, solver)
+        copyto!(stepper.dir_pred3.vec, dir.vec)
+    end
 
     # search with combined directions and adjustments
     stepper.unadj_only = stepper.cent_only = false
@@ -160,6 +174,10 @@ function update_stepper_points(
         if stepper.cent_only
             # centering
             @. cand += alpha * dir_cent + alpha_sqr * dir_centadj
+            if MR3_CENT[]
+                dir_cent3 = (ztsk_only ? stepper.dir_cent3.ztsk : stepper.dir_cent3.vec)
+                @. cand += alpha^3 * dir_cent3
+            end
         else
             # combined
             dir_predadj = (ztsk_only ? stepper.dir_predadj.ztsk : stepper.dir_predadj.vec)
@@ -170,6 +188,14 @@ function update_stepper_points(
                 alpha_sqr * dir_predadj +
                 alpha_m1 * dir_cent +
                 alpha_m1sqr * dir_centadj
+            if MR3_PRED[]
+                dir_pred3 = (ztsk_only ? stepper.dir_pred3.ztsk : stepper.dir_pred3.vec)
+                @. cand += alpha^3 * dir_pred3
+            end
+            if MR3_CENT[]
+                dir_cent3 = (ztsk_only ? stepper.dir_cent3.ztsk : stepper.dir_cent3.vec)
+                @. cand += alpha_m1^3 * dir_cent3
+            end
         end
     end
 

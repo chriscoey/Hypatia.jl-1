@@ -100,6 +100,7 @@ end
 start_sched(stepper::Stepper, searcher::StepSearcher) = 1
 
 function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {T <: Real}
+    MR3_TRIALS[] += 1
     searcher = stepper.searcher
     cand = stepper.temp
     szk = searcher.szk
