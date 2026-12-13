@@ -93,7 +93,7 @@ hkm_twin(c::Cones.HypoRootdetTri{T, T}) where {T} =
     Cones.HypoRootdetTri{BigFloat, BigFloat}(c.dim; use_dual = c.use_dual_barrier)
 hkm_twin(c::Cones.HypoGeoMean) = Cones.HypoGeoMean{BigFloat}(c.dim; use_dual = c.use_dual_barrier)
 hkm_twin(c::Cones.WSOSInterpNonnegative{T, T}) where {T} = Cones.WSOSInterpNonnegative{BigFloat, BigFloat}(
-    c.U, [big.(P) for P in c.Ps]; use_dual = !c.use_dual_barrier)
+    c.dim, [big.(P) for P in c.Ps]; use_dual = !c.use_dual_barrier)
 
 # M = H + B[H^-1 (zn + g), .] for a loaded cone of any precision
 function hkm_assemble(cone::Cones.Cone{T}, zn::Vector{T}) where {T <: Real}
