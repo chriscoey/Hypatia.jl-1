@@ -11,6 +11,12 @@ The (tau, kappa) block uses kappa / tau in place of mu / tau^2.
 
 const HKM_ON = Ref(false)
 const HKM_BIG = Ref(false) # assemble M and the corrector in BigFloat where a twin cone exists
+# HKM_MODE: :f64 (dense polarization), :big (twin M + corrector), :bigM (twin M only),
+# :bigcorr (twin corrector only), :big_u (twin u = H^-1 (zn + g) only), :big_contr (twin
+# contraction B[u, .] of the Float64 u only), :big_sub (twin H and B[u] rounded separately,
+# summed in Float64), :struct (structured Float64 oracles, hkm_struct.jl)
+const HKM_MODE = Ref(:f64)
+hkm_twin_mode() = HKM_BIG[] || HKM_MODE[] in (:big, :bigM, :bigcorr, :big_u, :big_contr, :big_sub)
 const HKM_BLOCKS = IdDict{Any, Any}()
 const HKM_STATS = Dict{Symbol, Any}()
 
@@ -80,6 +86,14 @@ hkm_twin(c::Cones.EpiNormEucl) = Cones.EpiNormEucl{BigFloat}(c.dim)
 hkm_twin(c::Cones.EpiPerSquare) = Cones.EpiPerSquare{BigFloat}(c.dim)
 hkm_twin(c::Cones.GeneralizedPower) =
     Cones.GeneralizedPower{BigFloat}(big.(c.α), c.n; use_dual = c.use_dual_barrier)
+hkm_twin(c::Cones.PosSemidefTri{T, T}) where {T} = Cones.PosSemidefTri{BigFloat, BigFloat}(c.dim)
+hkm_twin(c::Cones.HypoPerLogdetTri{T, T}) where {T} =
+    Cones.HypoPerLogdetTri{BigFloat, BigFloat}(c.dim; use_dual = c.use_dual_barrier)
+hkm_twin(c::Cones.HypoRootdetTri{T, T}) where {T} =
+    Cones.HypoRootdetTri{BigFloat, BigFloat}(c.dim; use_dual = c.use_dual_barrier)
+hkm_twin(c::Cones.HypoGeoMean) = Cones.HypoGeoMean{BigFloat}(c.dim; use_dual = c.use_dual_barrier)
+hkm_twin(c::Cones.WSOSInterpNonnegative{T, T}) where {T} = Cones.WSOSInterpNonnegative{BigFloat, BigFloat}(
+    c.U, [big.(P) for P in c.Ps]; use_dual = !c.use_dual_barrier)
 
 # M = H + B[H^-1 (zn + g), .] for a loaded cone of any precision
 function hkm_assemble(cone::Cones.Cone{T}, zn::Vector{T}) where {T <: Real}
@@ -106,7 +120,7 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     blk = get(HKM_BLOCKS, cone, nothing)
     if blk === nothing
         blk = HKMBlock{T}(zeros(T, d, d), zeros(T, d, d), nothing,
-            zeros(T, d), zeros(T, d), zeros(T, d), HKM_BIG[] ? hkm_twin(cone) : nothing, nothing)
+            zeros(T, d), zeros(T, d), zeros(T, d), hkm_twin_mode() ? hkm_twin(cone) : nothing, nothing)
         HKM_BLOCKS[cone] = blk
     end
     H = blk.H
@@ -116,6 +130,8 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     zn = blk.t3
     @. zn = cone.dual_point / rtmu
     copyto!(M, H)
+    mode = HKM_BIG[] ? :big : HKM_MODE[]
+    twin_M = false
     if blk.twin !== nothing
         tw = blk.twin
         setprecision(BigFloat, 256) do
@@ -124,10 +140,57 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
             Cones.load_dual_point(tw, big.(cone.dual_point))
             Cones.reset_data(tw)
             Cones.is_feas(tw) || error("twin infeasible")
-            (Hb, Mb) = hkm_assemble(tw, big.(cone.dual_point) / big(rtmu))
-            blk.Hbig = Hb
-            M .= Float64.(Mb)
+            zb = big.(cone.dual_point) / big(rtmu)
+            if mode in (:big, :bigM, :bigcorr)
+                (Hb, Mb) = hkm_assemble(tw, zb)
+                blk.Hbig = Hb
+                mode === :bigcorr || (M .= Float64.(Mb); twin_M = true)
+            elseif mode in (:big_u, :big_contr, :big_sub)
+                gb = Cones.grad(tw)
+                Hb = Matrix(Symmetric(Cones.hess(tw), :U))
+                blk.Hbig = Hb
+                if mode === :big_contr
+                    u64 = similar(zn)
+                    Cones.inv_hess_prod!(u64, zn + g, cone)
+                    ub = big.(u64)
+                else
+                    ub = zeros(BigFloat, d)
+                    Cones.inv_hess_prod!(ub, zb + gb, tw)
+                end
+                if mode === :big_u
+                    u = Float64.(ub)
+                    col = zeros(T, d); e = zeros(T, d)
+                    for j in 1:d
+                        e[j] = 1
+                        hkm_bilin!(col, cone, u, e, H, blk.t1, blk.t2)
+                        @views M[:, j] .+= col
+                        e[j] = 0
+                    end
+                else
+                    Bb = zeros(BigFloat, d, d)
+                    colb = zeros(BigFloat, d); eb = zeros(BigFloat, d)
+                    t1b = zeros(BigFloat, d); t2b = zeros(BigFloat, d)
+                    for j in 1:d
+                        eb[j] = 1
+                        hkm_bilin!(colb, tw, ub, eb, Hb, t1b, t2b)
+                        @views Bb[:, j] .= colb
+                        eb[j] = 0
+                    end
+                    # :big_contr adds the twin contraction to the Float64 H;
+                    # :big_sub rounds the exact H and B[u] separately before adding
+                    mode === :big_sub && (M .= Float64.(Hb))
+                    M .+= Float64.(Bb)
+                end
+                twin_M = true
+            end
         end
+    end
+    if twin_M
+        @inbounds for j in 1:d, i in 1:(j - 1)
+            M[i, j] = M[j, i] = (M[i, j] + M[j, i]) / 2
+        end
+    elseif mode === :struct && hkm_has_struct(cone)
+        M .= hkm_M(cone, zn)
     elseif Cones.use_dder3(cone)
         r = zn + g
         u = similar(r)
