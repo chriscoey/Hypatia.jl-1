@@ -18,8 +18,12 @@ const STEP_LOG = Any[]
 # the arm factors (H for the stock stepper, M under HKM) at the current point
 function step_log_norm(solver::Solver{T}, dir) where {T <: Real}
     acc = zero(T)
-    for (k, cone_k) in enumerate(solver.model.cones)
-        v = dir.primal_views[k]
+    model = solver.model
+    q = model.q
+    for (k, cone_k) in enumerate(model.cones)
+        idxs = model.cone_idxs[k]
+        # ztsk layout: z (q), tau, s (q), kap
+        v = Cones.use_dual_barrier(cone_k) ? dir.ztsk[idxs] : dir.ztsk[q + 1 .+ idxs]
         tmp = similar(v)
         kkt_hess_prod!(tmp, v, cone_k)
         acc += dot(v, tmp)
