@@ -93,6 +93,7 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     if !HKM_DIAG[]
         update_stepper_points(alpha, point, stepper, false)
         stepper.prev_alpha = alpha
+        STEP_LOG_ON[] && log_post_step!(solver, alpha, solver.mu)
         return true
     end
     # corrector share and gap identity at the accepted step

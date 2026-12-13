@@ -23,6 +23,8 @@ const STEP_TRIALS = Ref(0)
 const STEP_FAIL = Ref{Any}(("none", "", 0.0, NaN, NaN))
 const STEP_NEXT = Ref{Any}(("none", "", 0.0, NaN, NaN))
 const STEP_ACC = Ref{Any}(ntuple(_ -> NaN, 7))
+# reserve at the accepted point: min over blocks (and Nonnegative / tau-kappa coordinates) of l / max(1, c)
+const STEP_RESERVE = Ref(NaN)
 const KKT_REF = Ref(0)
 const KKT_RES0 = Ref(0.0)
 const KKT_FALLBACK = Ref(0)
@@ -58,7 +60,8 @@ end
 function push_step_log!(solver, mode, alpha)
     push!(STEP_LOG, (solver.num_iters + 1, mode, alpha, STEP_TRIALS[], solver.mu,
         STEP_NEXT[]..., STEP_ACC[]..., KKT_REF[], KKT_RES0[], solver.worst_dir_res,
-        solver.res_norm_cutoff, KKT_FALLBACK[], KKT_DIAGRATIO[], STEP_ALPHA_GRID[], STEP_HI[]...))
+        solver.res_norm_cutoff, KKT_FALLBACK[], KKT_DIAGRATIO[], STEP_ALPHA_GRID[], STEP_HI[]...,
+        STEP_RESERVE[]))
     KKT_REF[] = 0
     KKT_RES0[] = 0.0
     KKT_FALLBACK[] = 0
@@ -286,6 +289,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     aggfun = (use_max_prox ? max : +)
     # log: (l_min, its cone, its c, c_max, its cone, its l, prox max)
     acc = Any[taukap_rel, "taukap", taukap_rel, taukap_rel, "taukap", taukap_rel, NaN]
+    reserve = taukap_rel / max(1, taukap_rel)
 
     for k in cone_order
         cone_k = cones[k]
@@ -321,6 +325,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
                 if cmk > acc[4]
                     acc[4:6] .= (cmk, cone_tag(cone_k), lcmk)
                 end
+                reserve = min(reserve, log_reserve(cone_k, c_k, proxsqr_k, irtmu))
             end
             # if the exact check factorized the Hessian, try the cheaper lower bound first
             # at later trials
@@ -332,7 +337,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     end
 
     searcher.prox = sqrt(agg_proxsqr)
-    STEP_LOG_ON[] && (acc[7] = searcher.prox; STEP_ACC[] = Tuple(acc))
+    STEP_LOG_ON[] && (acc[7] = searcher.prox; STEP_ACC[] = Tuple(acc); STEP_RESERVE[] = reserve)
     if track && onesided
         empty!(SLACK_LAST)
         for (kk, v) in SLACK_TRIAL
@@ -403,4 +408,18 @@ onesided_l(cone::Cones.PosSemidefTri{T}, c::T, proxsqr::T, irtmu::T) where {T <:
 function log_block(cone::Cones.PosSemidefTri{T}, c::T, proxsqr::T, irtmu::T) where {T <: Real}
     l = (ONESIDED_EXACT_PSD[] ? psd_lmin(cone, irtmu) : onesided_lower(c, T(Cones.get_nu(cone)), proxsqr))
     return (l, c, c, l)
+end
+
+log_reserve(cone::Cones.Cone{T}, c::T, proxsqr::T, irtmu::T) where {T <: Real} =
+    onesided_l(cone, c, proxsqr, irtmu) / max(1, c)
+
+log_reserve(cone::Cones.Nonnegative{T}, ::T, ::T, irtmu::T) where {T <: Real} =
+    minimum(si * zi * irtmu / max(1, si * zi * irtmu) for (si, zi) in zip(cone.point, cone.dual_point))
+
+# after the step: gap-identity defect mu_+ / ((1 - alpha) mu) - 1, appended to the last log row
+function log_post_step!(solver::Solver{T}, alpha::T, mu_old::T) where {T <: Real}
+    pt = solver.point
+    mu_new = (dot(pt.z, pt.s) + pt.tau[] * pt.kap[]) / (solver.model.nu + 1)
+    STEP_LOG[end] = (STEP_LOG[end]..., Float64(mu_new / ((1 - alpha) * mu_old) - 1))
+    return
 end

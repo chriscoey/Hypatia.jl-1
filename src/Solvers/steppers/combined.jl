@@ -127,6 +127,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     # step
     update_stepper_points(alpha, point, stepper, false)
     stepper.prev_alpha = alpha
+    STEP_LOG_ON[] && log_post_step!(solver, alpha, solver.mu)
 
     return true
 end
