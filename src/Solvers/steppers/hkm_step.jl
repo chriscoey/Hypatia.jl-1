@@ -136,6 +136,7 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     if mode == "full"
         tot = alpha * stepper.dir_pred.ztsk + theta * stepper.dir_cent.ztsk +
               abs2(alpha) * stepper.dir_predadj.ztsk
+        CURVE_R3[] && (tot += alpha^3 * stepper.dir_centadj.ztsk)
         push!(HKM_STATS[:corr_share], abs2(alpha) * norm(stepper.dir_predadj.ztsk) / norm(tot))
     end
     mu_old = solver.mu
