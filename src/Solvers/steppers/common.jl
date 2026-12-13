@@ -157,7 +157,7 @@ function update_rhs_third(
         dot1 = dot(dder3_k, cone_k.point)
         dot2 = dot(Ph, HPh)
         viol = abs(dot1 - dot2) / (rteps + abs(dot2))
-        t34 = (hook === nothing || viol >= T(1e-4)) ? nothing : hook(cone_k, Ph, Dh)
+        t34 = (hook === nothing || !(viol < T(1e-4))) ? nothing : hook(cone_k, Ph, Dh)
         if t34 === nothing
             MR3_SKIPS[] += 1
             continue
