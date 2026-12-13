@@ -551,8 +551,19 @@ function lr_diag!(cone::Cones.Cone{T}, blk, zn) where {T}
             agree = NaN
         end
     end
+    # J against the full metric's compression U' L_d U - c I = A' M A - c I, and their min eigenvalues
+    if Mf === nothing || blk.rank == 0
+        jdef = NaN; lmh = NaN; lmf = NaN
+    else
+        Jf = Symmetric(blk.A' * Mf * blk.A - c * I)
+        jdef = opnorm(Matrix(Jf) - blk.J) / max(opnorm(Matrix(Jf) + c * I), floatmin(T))
+        lmh = eigmin(Symmetric(blk.J + c * I)) / c
+        lmf = eigmin(Symmetric(Matrix(Jf) + c * I)) / c
+    end
+    orth = blk.rank == 0 ? NaN : opnorm(blk.V' * blk.A - I)
     push!(LR_ROWS, (length(HKM_STATS[:trace]) + 1, string(nameof(typeof(cone))), d, blk.rank,
-        Cones.use_dual_barrier(cone), sec, nact, agree, sqrt(abs(dot(aw, Hd * aw))) / sqrt(nu) / c))
+        Cones.use_dual_barrier(cone), sec, nact, agree, sqrt(abs(dot(aw, Hd * aw))) / sqrt(nu) / c,
+        jdef, lmh, lmf, orth))
     return
 end
 
