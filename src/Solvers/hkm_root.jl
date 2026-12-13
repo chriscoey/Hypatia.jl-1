@@ -837,15 +837,17 @@ end
 #=
 Barriers built from -logdet of a linear image Λ = A(x) (LinMatrixIneq, WSOSInterpNonnegative,
 PosSemidefTriSparse, and DoublyNonnegativeTri's PSD term): H = K(Λ⁻¹, Λ⁻¹) with K(P, Q)[U, V] =
-tr(P U Q V) on the image, and -F'''/2 polarizes it: with v = H⁻¹ zn and Y = Λ⁻¹ A(v) Λ⁻¹,
-M = B[v] = (K(Y, Λ⁻¹) + K(Λ⁻¹, Y)) / 2. In whitened coordinates (Ã = L⁻¹ A L⁻ᴴ, Λ = L Lᴴ) this is
-Jordan multiplication by ω = L⁻¹ A(v) L⁻ᴴ, positive definite on the image when ω ≻ 0, which (N) gives
-(‖ω - I‖ = ‖v - x‖_x < 1). Each family assembles M in the form of its own Hessian (dense_metric!), and
-R = chol(M) is applied by BLAS. The mixed corrector polarizes the cone's dder3.
+tr(P U Q V) on the image, and -F'''/2 polarizes it: B[u] = (K(Y, Λ⁻¹) + K(Λ⁻¹, Y)) / 2 with
+Y = Λ⁻¹ A(u) Λ⁻¹. In whitened coordinates (Ã = L⁻¹ A L⁻ᴴ, Λ = L Lᴴ) B[v] is Jordan multiplication by
+ω = L⁻¹ A(v) L⁻ᴴ, so M = B[H⁻¹ zn] ≻ 0 when ω ≻ 0, which (N) gives (λ_min(ω) ≥ l). Since B[x] = H, M is
+assembled as H + B[u], u = H⁻¹ (zn + g): the cone's own Hessian carries the dominant part and each
+family adds the polarized correction in the form of its Hessian (dense_metric!); forming B[H⁻¹ zn]
+directly loses the PD-ness to rounding near the boundary (Y ≈ Λ⁻¹ through Λ⁻¹ Λ Λ⁻¹). R = chol(M) is
+applied by BLAS. The mixed corrector polarizes the cone's dder3.
 =#
 mutable struct DenseRoot{T <: Real, C} <: RootMetric{T}
-    v::Vector{T}
-    M::Matrix{T} # B[v], overwritten by its Cholesky factor R
+    v::Vector{T} # u = H⁻¹ (zn + g)
+    M::Matrix{T} # H + B[u], overwritten by its Cholesky factor R
     w::C # family scratch
 end
 
@@ -855,7 +857,8 @@ dense_root(rm::DenseRoot) = UpperTriangular(rm.M)
 inv_root(::DenseRoot) = true
 
 function root_load!(rm::DenseRoot, cone::Cones.Cone, zn::AbstractVector)
-    Cones.inv_hess_prod!(rm.v, zn, cone)
+    Cones.inv_hess_prod!(rm.v, zn + Cones.grad(cone), cone)
+    copyto!(rm.M, Cones.hess(cone).data)
     dense_metric!(rm.M, rm, cone)
     cholesky!(Symmetric(rm.M, :U))
     return rm
@@ -887,7 +890,8 @@ function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, r
     return out
 end
 
-# LinMatrixIneq: the cone keeps the whitened Ãᵢ = L⁻¹ Aᵢ L⁻ᴴ, so M_ij = Re tr(Ãᵢ ω Ãⱼ), ω = Σ vᵢ Ãᵢ
+# dense_metric!(M, rm, cone) adds B[rm.v] to the upper triangle of M
+# LinMatrixIneq: the cone keeps the whitened Ãᵢ = L⁻¹ Aᵢ L⁻ᴴ, so B[u]_ij = Re tr(Ãᵢ ω Ãⱼ), ω = Σ uᵢ Ãᵢ
 function root_metric(c::Cones.LinMatrixIneq{T, R}) where {T, R}
     return DenseRoot{T}(c.dim, (zeros(R, c.side, c.side), zeros(R, c.side, c.side)))
 end
@@ -902,15 +906,15 @@ function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.LinMatrixIneq)
     @inbounds for j in eachindex(As)
         mul!(C, ω, As[j])
         for i in 1:j
-            M[i, j] = real(dot(As[i], C))
+            M[i, j] += real(dot(As[i], C))
         end
     end
     return M
 end
 
 # WSOSInterpNonnegative: Λₖ = Pₖ' Diag(x) Pₖ with Aₖ = Lₖ⁻¹ Pₖ' gives rank-one whitened columns
-# aᵢaᵢᴴ, so M = Σₖ Re(conj(Kₖ) ∘ Gₖ), Kₖ = AₖᴴAₖ (master's Hessian is Σₖ |Kₖ|²) and
-# Gₖ = Aₖᴴ ωₖ Aₖ, ωₖ = Aₖ Diag(v) Aₖᴴ
+# aᵢaᵢᴴ, so B[u] = Σₖ Re(conj(Kₖ) ∘ Gₖ), Kₖ = AₖᴴAₖ (master's Hessian is Σₖ |Kₖ|²) and
+# Gₖ = Aₖᴴ ωₖ Aₖ, ωₖ = Aₖ Diag(u) Aₖᴴ
 function root_metric(c::Cones.WSOSInterpNonnegative{T, R}) where {T, R}
     U = c.dim
     w = ([zeros(R, size(P, 2), U) for P in c.Ps], [zeros(R, size(P, 2), size(P, 2)) for P in c.Ps],
@@ -920,7 +924,6 @@ end
 
 function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.WSOSInterpNonnegative)
     (LUs, LLs, K, G) = rm.w
-    fill!(M, 0)
     @inbounds for k in eachindex(cone.Ps)
         A = cone.ΛFLP[k]
         Cones.partial_lambda!(LUs[k], rm.v, LLs[k], A)
@@ -932,7 +935,7 @@ function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.WSOSInterpNonnegati
 end
 
 # real smat images on an index pattern (rows[k], cols[k]) of the svec coordinates: Λ⁻¹ = Li,
-# W = smat(v), Y = Li W Li, and M = (K(Y, Li) + K(Li, Y)) / 2 entrywise, the polarized form of
+# W = smat(u), Y = Li W Li, and B[u] = (K(Y, Li) + K(Li, Y)) / 2 entrywise, the polarized form of
 # master's pattern Hessian
 struct PatternPSD{T <: Real}
     rows::Vector{Int}
@@ -954,7 +957,7 @@ function pattern_metric!(M::Matrix{T}, w::PatternPSD{T}, Li::Matrix{T}, v::Abstr
     mul!(Y, Li, W * Li)
     @inbounds for (k2, (i2, j2)) in enumerate(zip(rows, cols)), k1 in 1:k2
         (i1, j1) = (rows[k1], cols[k1])
-        M[k1, k2] = if (i1 == j1) && (i2 == j2)
+        M[k1, k2] += if (i1 == j1) && (i2 == j2)
             Y[i1, i2] * Li[i1, i2]
         elseif xor(i1 == j1, i2 == j2)
             rt2 * (Y[i1, i2] * Li[j1, j2] + Li[i1, i2] * Y[j1, j2]) / 2
