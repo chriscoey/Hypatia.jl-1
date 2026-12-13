@@ -160,7 +160,7 @@ end
 function root_load!(rm::MatRoot, cone::Cones.PosSemidefTri, zn::AbstractVector)
     D = rm.m1
     Cones.svec_to_smat!(D, zn, rm.rt2)
-    copytri!(D, 'U', true)
+    LinearAlgebra.copytri!(D, 'U', true)
     U = cone.fact_mat.U
     rmul!(D, U')
     lmul!(U, D)
@@ -184,7 +184,7 @@ end
 function root_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::MatRoot, cone::Cones.PosSemidefTri)
     @inbounds @views for j in 1:size(arr, 2)
         Cones.svec_to_smat!(rm.m1, arr[:, j], rm.rt2)
-        copytri!(rm.m1, 'U', true)
+        LinearAlgebra.copytri!(rm.m1, 'U', true)
         _congr_weight!(rm.m1, copy(rm.m1), rm, rm.rtW)
         Cones.smat_to_svec!(prod[:, j], rm.m1, rm.rt2)
     end
@@ -194,7 +194,7 @@ end
 function metric_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::MatRoot, cone::Cones.PosSemidefTri)
     @inbounds @views for j in 1:size(arr, 2)
         Cones.svec_to_smat!(rm.m1, arr[:, j], rm.rt2)
-        copytri!(rm.m1, 'U', true)
+        LinearAlgebra.copytri!(rm.m1, 'U', true)
         Y = _congr_weight!(similar(rm.m1), rm.m1, rm, rm.W)
         mul!(rm.m2, rm.P, Y)
         mul!(rm.m1, rm.m2, rm.P')
@@ -208,9 +208,9 @@ function jordan_prod!(out::AbstractVector, u::AbstractVector, v::AbstractVector,
     A = rm.m1
     B = rm.m2
     Cones.svec_to_smat!(A, u, rm.rt2)
-    copytri!(A, 'U', true)
+    LinearAlgebra.copytri!(A, 'U', true)
     Cones.svec_to_smat!(B, v, rm.rt2)
-    copytri!(B, 'U', true)
+    LinearAlgebra.copytri!(B, 'U', true)
     C = A * B
     C .= (C .+ C') ./ 2
     Cones.smat_to_svec!(out, C, rm.rt2)
@@ -220,7 +220,7 @@ end
 function root_adj_prod!(out::AbstractVector, y::AbstractVector, rm::MatRoot, cone::Cones.PosSemidefTri)
     A = rm.m1
     Cones.svec_to_smat!(A, y, rm.rt2)
-    copytri!(A, 'U', true)
+    LinearAlgebra.copytri!(A, 'U', true)
     U = cone.fact_mat.U
     ldiv!(U, A)
     rdiv!(A, U')
