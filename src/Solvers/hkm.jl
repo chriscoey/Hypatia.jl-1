@@ -18,6 +18,13 @@ const HKM_BIG = Ref(false) # assemble M and the corrector in BigFloat where a tw
 const HKM_MODE = Ref(:f64)
 hkm_twin_mode() = HKM_BIG[] || HKM_MODE[] in (:big, :bigM, :bigcorr, :big_u, :big_contr, :big_sub)
 const HKM_BLOCKS = IdDict{Any, Any}()
+# HKM_DIAG: per-iteration secant/gap diagnostics and traces (off for CPU timing)
+const HKM_DIAG = Ref(true)
+# :dual mode: M = H + B[u, .] and the corrector B[p, w] from a caller-supplied derivative of
+# dder3 (HKM_EXT_M[](cone, u, H) -> M, HKM_EXT_CORR[](cone, p, w) -> B[p, w]); keeps
+# the AD dependency out of the package
+const HKM_EXT_M = Ref{Any}(nothing)
+const HKM_EXT_CORR = Ref{Any}(nothing)
 const HKM_STATS = Dict{Symbol, Any}()
 
 function hkm_reset_stats()
@@ -266,6 +273,10 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
         end
     elseif mode === :struct && hkm_has_struct(cone)
         M .= hkm_M(cone, zn)
+    elseif mode === :dual && Cones.use_dder3(cone)
+        u = similar(zn)
+        Cones.inv_hess_prod!(u, zn + g, cone)
+        M .= HKM_EXT_M[](cone, u, H)
     elseif Cones.use_dder3(cone)
         r = zn + g
         u = similar(r)
@@ -298,6 +309,7 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     end
     blk.fact = fact
 
+    HKM_DIAG[] || return blk
     # secant control: M x = zn
     sec = M * x - zn
     w = similar(sec)

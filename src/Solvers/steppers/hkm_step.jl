@@ -16,7 +16,9 @@ function update_rhs_hkmcorr(solver::Solver{T}, rhs::Point{T}, dir::Point{T}) whe
         Cones.inv_hess_prod!(w, dir.dual_views[k], cone_k)
         out = similar(w)
         mode = HKM_BIG[] ? :big : HKM_MODE[]
-        if mode === :struct && hkm_has_struct(cone_k)
+        if mode === :dual
+            out .= HKM_EXT_CORR[](cone_k, Ps, w)
+        elseif mode === :struct && hkm_has_struct(cone_k)
             out .= hkm_M(cone_k, Vector(dir.dual_views[k])) * Ps
         elseif blk.twin !== nothing && mode in (:big, :bigcorr)
             setprecision(BigFloat, 256) do
@@ -66,6 +68,12 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
     solver.time_getdir += @elapsed get_directions(stepper, solver)
     copyto!(stepper.dir_cent.vec, dir.vec)
 
+    if STEP_LOG_ON[]
+        STEP_TRIALS[] = 0
+        log_prox0 = stepper.searcher.prox
+        log_norms = (step_log_norm(solver, stepper.dir_pred), step_log_norm(solver, stepper.dir_cent),
+            step_log_norm(solver, stepper.dir_predadj), NaN)
+    end
     mode = "full"
     stepper.unadj_only = stepper.cent_only = false
     solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
@@ -86,6 +94,13 @@ function step_hkm(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Re
         end
     end
 
+    STEP_LOG_ON[] && push!(STEP_LOG, (solver.num_iters + 1, mode, alpha, STEP_TRIALS[], log_prox0,
+        stepper.searcher.prox, solver.mu, log_norms...))
+    if !HKM_DIAG[]
+        update_stepper_points(alpha, point, stepper, false)
+        stepper.prev_alpha = alpha
+        return true
+    end
     # corrector share and gap identity at the accepted step
     N = T(model.nu + 1)
     theta = (1 - alpha) * min(one(T), 20 * alpha * sqrt(N))

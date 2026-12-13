@@ -9,6 +9,24 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 step distance search helpers for s,z
 =#
 
+# per-iteration step log (research spike): trials, alpha, proximity, direction local norms
+const STEP_LOG_ON = Ref(false)
+const STEP_TRIALS = Ref(0)
+const STEP_LOG = Any[]
+
+# sqrt(sum_k v_k' W_k v_k / mu): local norm of a direction's barrier-side part in the metric W
+# the arm factors (H for the stock stepper, M under HKM) at the current point
+function step_log_norm(solver::Solver{T}, dir) where {T <: Real}
+    acc = zero(T)
+    for (k, cone_k) in enumerate(solver.model.cones)
+        v = dir.primal_views[k]
+        tmp = similar(v)
+        kkt_hess_prod!(tmp, v, cone_k)
+        acc += dot(v, tmp)
+    end
+    return sqrt(abs(acc) / solver.mu)
+end
+
 mutable struct StepSearcher{T <: Real}
     min_prox::T
     prox_bound::T
@@ -81,6 +99,7 @@ function search_alpha(
 
     while sched <= length(searcher.alpha_sched)
         alpha = searcher.alpha_sched[sched]
+        STEP_TRIALS[] += 1
         # update ztsk only in stepper.temp
         update_stepper_points(alpha, point, stepper, true)
 
