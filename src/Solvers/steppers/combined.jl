@@ -87,6 +87,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     copyto!(dir_predadj.vec, dir.vec)
 
     # search with combined directions and adjustments
+    STEP_TRIALS[] = 0
     stepper.unadj_only = stepper.cent_only = false
     solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
 
@@ -115,6 +116,18 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
                 end
             end
         end
+    end
+
+    if STEP_LOG_ON[]
+        log_mode = stepper.cent_only ? (stepper.unadj_only ? "cent_noadj" : "cent") :
+            (stepper.unadj_only ? "noadj" : "full")
+        push!(STEP_LOG, (solver.num_iters + 1, log_mode, alpha, STEP_TRIALS[], solver.mu,
+            STEP_NEXT[]..., STEP_ACC[]..., KKT_REF[], KKT_RES0[], solver.worst_dir_res,
+            solver.res_norm_cutoff, KKT_FALLBACK[], KKT_DIAGRATIO[]))
+        KKT_REF[] = 0
+        KKT_RES0[] = 0.0
+        KKT_FALLBACK[] = 0
+        KKT_DIAGRATIO[] = NaN
     end
 
     # step

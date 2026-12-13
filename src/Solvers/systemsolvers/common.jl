@@ -41,6 +41,7 @@ function get_directions(
     apply_lhs(stepper, solver) # modifies res
     res.vec .-= rhs.vec
     res_norm = norm(res.vec, Inf)
+    KKT_RES0[] = max(KKT_RES0[], Float64(res_norm))
 
     # use iterative refinement if residual norm exceeds cutoff
     if res_norm > res_norm_cutoff
@@ -49,6 +50,7 @@ function get_directions(
 
         for i in 1:max_ref_steps
             # compute refined direction
+            KKT_REF[] += 1
             solve_system(syssolver, solver, dir, res)
             axpby!(true, dir_temp, -1, dir.vec)
 
