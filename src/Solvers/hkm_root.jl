@@ -872,12 +872,13 @@ metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseMetric,
     ldiv!(rm.fact, copyto!(prod, arr))
 
 # B[p, y], y = H⁻¹ q: (dder3(a + b) - dder3(a - b)) / 4 for a, b the two arguments scaled to unit
-# norm, exact for the quadratic dder3
+# metric norm (balancing in the Euclidean norm instead loses accuracy), exact for the quadratic dder3
 function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, rm::DenseMetric, cone::Cones.Cone)
     y = similar(out)
     Cones.inv_hess_prod!(y, q, cone)
-    ny = norm(y)
-    np = norm(p)
+    M = Symmetric(rm.M, :U)
+    ny = sqrt(abs(dot(y, M, y)))
+    np = sqrt(abs(dot(p, M, p)))
     (iszero(ny) || iszero(np)) && return fill!(out, 0)
     y ./= ny
     out .= Cones.dder3(cone, y + p / np)
