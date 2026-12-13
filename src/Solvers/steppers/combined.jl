@@ -46,9 +46,9 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     stepper.dir = Point(model)
     stepper.temp = Point(model)
     stepper.dir_cent = Point(model, ztsk_only = true)
-    stepper.dir_pred = Point(model, ztsk_only = true)
+    stepper.dir_pred = Point(model)
     stepper.dir_centadj = Point(model, ztsk_only = true)
-    stepper.dir_predadj = Point(model, ztsk_only = true)
+    stepper.dir_predadj = Point(model)
     stepper.dir_temp = zeros(T, length(stepper.rhs.vec))
 
     stepper.searcher = StepSearcher{T}(model; stepper.searcher_options...)
