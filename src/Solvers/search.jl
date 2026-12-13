@@ -133,6 +133,23 @@ function default_alpha_sched(T::Type{<:Real})
     ]
 end
 
+# exact step with an interior margin (spike): the bisection accepts alpha only if the
+# neighborhood test passes with a margin eta times the current point's slack; under the
+# two-sided bound prox <= b - eta (b - prox_0), under (N) per block (and Nonnegative or
+# tau-kappa coordinate) l - beta max(1, c) >= eta (l_0 - beta max(1, c_0))
+const MARGIN_ETA = Ref(NaN)
+const MARGIN_ON = Ref(false)
+const RHO0 = Ref(0.0)
+const SLACK_LAST = Dict{Int, Vector{Float64}}() # key 0: tau-kappa
+const SLACK_TRIAL = Dict{Int, Vector{Float64}}()
+const SLACK0 = Dict{Int, Vector{Float64}}()
+margin_track() = !isnan(MARGIN_ETA[])
+function margin_req(k::Int, j::Int, beta)
+    MARGIN_ON[] || return 0.0
+    s0 = haskey(SLACK0, k) ? SLACK0[k][j] : 1 - Float64(beta)
+    return MARGIN_ETA[] * max(0.0, s0)
+end
+
 # backwards search on alphas in alpha schedule
 function search_alpha(
     point::Point{T},
@@ -144,6 +161,13 @@ function search_alpha(
 
     last_fail = ("top", "", 0.0, NaN, NaN)
     sched0 = sched
+    if margin_track()
+        RHO0[] = searcher.prox
+        empty!(SLACK0)
+        for (k, v) in SLACK_LAST
+            SLACK0[k] = copy(v)
+        end
+    end
     while sched <= length(searcher.alpha_sched)
         alpha = searcher.alpha_sched[sched]
         STEP_TRIALS[] += 1
@@ -160,6 +184,14 @@ function search_alpha(
             # exact checks only (the screen makes check_cone_points depend on earlier trials)
             lo = alpha
             hi = (sched > sched0 ? searcher.alpha_sched[sched - 1] : one(T))
+            if margin_track()
+                MARGIN_ON[] = true
+                fill!(searcher.screen_cones, false)
+                if !check_cone_points(model, stepper)
+                    STEP_HI[] = STEP_FAIL[]
+                    (lo, hi) = (zero(T), alpha)
+                end
+            end
             for _ in 1:60
                 (hi - lo) <= T(1e-3) * (1 - lo) && break
                 mid = (lo + hi) / 2
@@ -175,13 +207,15 @@ function search_alpha(
             # reload the cones at the accepted alpha
             update_stepper_points(lo, point, stepper, true)
             fill!(searcher.screen_cones, false)
-            if !check_cone_points(model, stepper)
+            if iszero(lo) || !check_cone_points(model, stepper)
+                MARGIN_ON[] = false
                 PERFECT_FALLBACK[] += 1
                 lo = alpha
                 update_stepper_points(lo, point, stepper, true)
                 fill!(searcher.screen_cones, false)
                 check_cone_points(model, stepper) || error("perfect step: grid alpha failed on recheck")
             end
+            MARGIN_ON[] = false
             return lo
         end
         last_fail = STEP_FAIL[]
@@ -202,7 +236,14 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     cones = model.cones
     min_prox = searcher.min_prox
     use_max_prox = searcher.use_max_prox
-    proxsqr_bound = abs2(searcher.prox_bound)
+    beta = T(ONESIDED_BETA[])
+    onesided = !isnan(beta)
+    prox_bound = searcher.prox_bound
+    if MARGIN_ON[] && !onesided
+        prox_bound -= T(MARGIN_ETA[]) * (prox_bound - T(RHO0[]))
+    end
+    proxsqr_bound = abs2(prox_bound)
+    track = margin_track()
 
     taukap = cand.tau[] * cand.kap[]
     (min(cand.tau[], cand.kap[], taukap) < eps(T)) && return fail_at!("gap_taukap")
@@ -214,8 +255,6 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     mu = (sum(szk) + taukap) / searcher.nup1
     (mu < eps(T)) && return fail_at!("gap_mu")
 
-    beta = T(ONESIDED_BETA[])
-    onesided = !isnan(beta)
     c_min = (onesided ? max(min_prox, beta) : min_prox)
 
     taukap_rel = taukap / mu
@@ -223,6 +262,11 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     taukap_proxsqr = abs2(taukap_rel - 1)
     (!onesided && taukap_proxsqr > proxsqr_bound) &&
         return fail_at!("prox_pre", nothing, taukap_rel, taukap_rel)
+    if onesided
+        (taukap_rel - beta < margin_req(0, 1, beta)) &&
+            return fail_at!("nbhd", nothing, taukap_rel, taukap_rel)
+        track && (SLACK_TRIAL[0] = [Float64(taukap_rel - beta)])
+    end
 
     for k in eachindex(cones)
         nu_k = Cones.get_nu(cones[k])
@@ -256,7 +300,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
             fail_at!("primal_feas", cone_k, c_k)
         elseif !Cones.is_dual_feas(cone_k)
             fail_at!("dual_feas", cone_k, c_k)
-        elseif searcher.screen_cones[k] && screen_fails(cone_k, k, agg_proxsqr, irtmu, mu, searcher)
+        elseif searcher.screen_cones[k] && screen_fails(cone_k, k, agg_proxsqr, irtmu, mu, searcher, proxsqr_bound)
             fail_at!("screen", cone_k, c_k)
         elseif !Cones.check_numerics(cone_k)
             fail_at!("numerics", cone_k, c_k)
@@ -264,7 +308,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
             proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
             agg_proxsqr = aggfun(agg_proxsqr, proxsqr_k)
             in_prox_k = if onesided
-                in_onesided(cone_k, c_k, proxsqr_k, irtmu, beta)
+                in_onesided(cone_k, c_k, proxsqr_k, irtmu, beta, k, track)
             else
                 (agg_proxsqr < proxsqr_bound)
             end
@@ -289,30 +333,46 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
 
     searcher.prox = sqrt(agg_proxsqr)
     STEP_LOG_ON[] && (acc[7] = searcher.prox; STEP_ACC[] = Tuple(acc))
+    if track && onesided
+        empty!(SLACK_LAST)
+        for (kk, v) in SLACK_TRIAL
+            SLACK_LAST[kk] = copy(v)
+        end
+    end
     return true
 end
 
 # whether the proximity lower bound already rules the cone out
-function screen_fails(cone::Cones.Cone{T}, k::Int, agg_proxsqr::T, irtmu::T, mu::T, searcher) where {T <: Real}
+function screen_fails(cone::Cones.Cone{T}, k::Int, agg_proxsqr::T, irtmu::T, mu::T, searcher, proxsqr_bound::T) where {T <: Real}
     lb = Cones.proxsqr_lower_bound(cone, irtmu)
     beta = T(ONESIDED_BETA[])
     if isnan(beta)
         aggfun = (searcher.use_max_prox ? max : +)
-        return aggfun(agg_proxsqr, lb) >= abs2(searcher.prox_bound)
+        return aggfun(agg_proxsqr, lb) >= proxsqr_bound
     end
+    cone isa Cones.Nonnegative && return false
     nu = T(Cones.get_nu(cone))
     c = searcher.szk[k] / (mu * nu)
-    return onesided_lower(c, nu, lb) < beta * max(1, c)
+    return onesided_lower(c, nu, lb) - beta * max(1, c) < margin_req(k, 1, beta)
 end
 
-function in_onesided(cone::Cones.Cone{T}, c::T, proxsqr::T, ::T, beta::T) where {T <: Real}
-    nu = T(Cones.get_nu(cone))
-    return onesided_lower(c, nu, proxsqr) >= beta * max(1, c)
+function in_onesided(cone::Cones.Cone{T}, c::T, proxsqr::T, irtmu::T, beta::T, k::Int, track::Bool) where {T <: Real}
+    slack = onesided_l(cone, c, proxsqr, irtmu) - beta * max(1, c)
+    track && (SLACK_TRIAL[k] = [Float64(slack)])
+    return slack >= margin_req(k, 1, beta)
 end
+
+onesided_l(cone::Cones.Cone{T}, c::T, proxsqr::T, ::T) where {T <: Real} =
+    onesided_lower(c, T(Cones.get_nu(cone)), proxsqr)
 
 # per coordinate: s_j z_j >= beta mu (the point is loaded scaled by irtmu)
-function in_onesided(cone::Cones.Nonnegative{T}, ::T, ::T, irtmu::T, beta::T) where {T <: Real}
-    return all(si * zi * irtmu >= beta for (si, zi) in zip(cone.point, cone.dual_point))
+function in_onesided(cone::Cones.Nonnegative{T}, ::T, ::T, irtmu::T, beta::T, k::Int, track::Bool) where {T <: Real}
+    if !track
+        return all(si * zi * irtmu >= beta for (si, zi) in zip(cone.point, cone.dual_point))
+    end
+    sl = [Float64(si * zi * irtmu - beta) for (si, zi) in zip(cone.point, cone.dual_point)]
+    SLACK_TRIAL[k] = sl
+    return all(sl[j] >= margin_req(k, j, beta) for j in eachindex(sl))
 end
 
 # (l, c at the tightest coordinate, largest c, l there) for the step log
@@ -337,10 +397,8 @@ function psd_lmin(cone::Cones.PosSemidefTri{T}, irtmu::T) where {T <: Real}
     return T(eigmin(Hermitian(W))) * irtmu
 end
 
-function in_onesided(cone::Cones.PosSemidefTri{T}, c::T, proxsqr::T, irtmu::T, beta::T) where {T <: Real}
-    ONESIDED_EXACT_PSD[] || return onesided_lower(c, T(Cones.get_nu(cone)), proxsqr) >= beta * max(1, c)
-    return psd_lmin(cone, irtmu) >= beta * max(1, c)
-end
+onesided_l(cone::Cones.PosSemidefTri{T}, c::T, proxsqr::T, irtmu::T) where {T <: Real} =
+    (ONESIDED_EXACT_PSD[] ? psd_lmin(cone, irtmu) : onesided_lower(c, T(Cones.get_nu(cone)), proxsqr))
 
 function log_block(cone::Cones.PosSemidefTri{T}, c::T, proxsqr::T, irtmu::T) where {T <: Real}
     l = (ONESIDED_EXACT_PSD[] ? psd_lmin(cone, irtmu) : onesided_lower(c, T(Cones.get_nu(cone)), proxsqr))
