@@ -260,6 +260,15 @@ function update_lhs_fact(
     if !issuccess(syssolver.fact)
         println("positive definite linear system factorization failed")
     end
+    if STEP_LOG_ON[]
+        fact = syssolver.fact
+        if fact isa Cholesky && issuccess(fact)
+            d = abs.(diag(fact.factors))
+            KKT_DIAGRATIO[] = isempty(d) ? NaN : Float64(abs2(maximum(d) / minimum(d)))
+        else
+            KKT_FALLBACK[] += 1
+        end
+    end
 
     return
 end
