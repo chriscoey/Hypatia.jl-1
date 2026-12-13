@@ -9,6 +9,18 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 step distance search helpers for s,z
 =#
 
+# one-sided neighborhood (spike): NaN keeps the two-sided proximity bound; a value beta
+# accepts a block iff c - sqrt((nu - 1) / nu) * ||w|| >= beta * max(1, c), where c is the
+# block's relative gap s'z / (nu mu) and ||w||^2 = prox^2 - nu (c - 1)^2 is the part of the
+# proximity residual orthogonal to the gradient; Nonnegative and tau-kappa per coordinate
+const ONESIDED_BETA = Ref(NaN)
+
+# lower bound on the block's smallest normalized eigenvalue, given its squared proximity
+function onesided_lower(c::T, nu::T, proxsqr::T) where {T <: Real}
+    w2 = max(proxsqr - nu * abs2(c - 1), zero(T))
+    return c - sqrt((nu - 1) / nu * w2)
+end
+
 mutable struct StepSearcher{T <: Real}
     min_prox::T
     prox_bound::T
@@ -118,17 +130,20 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     mu = (sum(szk) + taukap) / searcher.nup1
     (mu < eps(T)) && return false
 
+    beta = T(ONESIDED_BETA[])
+    onesided = !isnan(beta)
+    c_min = (onesided ? max(min_prox, beta) : min_prox)
+
     taukap_rel = taukap / mu
-    (taukap_rel < min_prox) && return false
+    (taukap_rel < c_min) && return false
     taukap_proxsqr = abs2(taukap_rel - 1)
-    (taukap_proxsqr > proxsqr_bound) && return false
+    (!onesided && taukap_proxsqr > proxsqr_bound) && return false
 
     for k in eachindex(cones)
         nu_k = Cones.get_nu(cones[k])
         sz_rel_k = szk[k] / (mu * nu_k)
-        if (sz_rel_k < min_prox) || (nu_k * abs2(sz_rel_k - 1) > proxsqr_bound)
-            return false
-        end
+        (sz_rel_k < c_min) && return false
+        (!onesided && nu_k * abs2(sz_rel_k - 1) > proxsqr_bound) && return false
     end
 
     # order the cones by how long it takes to check proximity condition and
@@ -150,15 +165,15 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
         in_prox_k = false
         if Cones.is_feas(cone_k) &&
            Cones.is_dual_feas(cone_k) &&
-           !(
-               searcher.screen_cones[k] &&
-               aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k, irtmu)) >=
-               proxsqr_bound
-           ) &&
+           !(searcher.screen_cones[k] && screen_fails(cone_k, k, agg_proxsqr, irtmu, mu, searcher)) &&
            Cones.check_numerics(cone_k)
             proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
             agg_proxsqr = aggfun(agg_proxsqr, proxsqr_k)
-            in_prox_k = (agg_proxsqr < proxsqr_bound)
+            in_prox_k = if onesided
+                in_onesided(cone_k, szk[k] / (mu * Cones.get_nu(cone_k)), proxsqr_k, irtmu, beta)
+            else
+                (agg_proxsqr < proxsqr_bound)
+            end
             # if the exact check factorized the Hessian, try the cheaper lower bound first
             # at later trials
             searcher.screen_cones[k] =
@@ -170,4 +185,27 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
 
     searcher.prox = sqrt(agg_proxsqr)
     return true
+end
+
+# whether the proximity lower bound already rules the cone out
+function screen_fails(cone::Cones.Cone{T}, k::Int, agg_proxsqr::T, irtmu::T, mu::T, searcher) where {T <: Real}
+    lb = Cones.proxsqr_lower_bound(cone, irtmu)
+    beta = T(ONESIDED_BETA[])
+    if isnan(beta)
+        aggfun = (searcher.use_max_prox ? max : +)
+        return aggfun(agg_proxsqr, lb) >= abs2(searcher.prox_bound)
+    end
+    nu = T(Cones.get_nu(cone))
+    c = searcher.szk[k] / (mu * nu)
+    return onesided_lower(c, nu, lb) < beta * max(1, c)
+end
+
+function in_onesided(cone::Cones.Cone{T}, c::T, proxsqr::T, ::T, beta::T) where {T <: Real}
+    nu = T(Cones.get_nu(cone))
+    return onesided_lower(c, nu, proxsqr) >= beta * max(1, c)
+end
+
+# per coordinate: s_j z_j >= beta mu (the point is loaded scaled by irtmu)
+function in_onesided(cone::Cones.Nonnegative{T}, ::T, ::T, irtmu::T, beta::T) where {T <: Real}
+    return all(si * zi * irtmu >= beta for (si, zi) in zip(cone.point, cone.dual_point))
 end
