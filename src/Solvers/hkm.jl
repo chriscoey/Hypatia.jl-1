@@ -18,6 +18,8 @@ const HKM_BIG = Ref(false) # assemble M and the corrector in BigFloat where a tw
 const HKM_MODE = Ref(:f64)
 hkm_twin_mode() = HKM_BIG[] || HKM_MODE[] in (:big, :bigM, :bigcorr, :big_u, :big_contr, :big_sub)
 const HKM_BLOCKS = IdDict{Any, Any}()
+# :root measures cones without a structured L_d through the :dual route
+hkm_dense_mode() = (HKM_MODE[] === :root ? :dual : HKM_MODE[])
 # HKM_DIAG: per-iteration secant/gap diagnostics and traces (off for CPU timing)
 const HKM_DIAG = Ref(true)
 # :dual mode: M = H + B[u, .] and the corrector B[p, w] from a caller-supplied derivative of
@@ -199,6 +201,13 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     x = cone.point
     d = length(x)
     blk = get(HKM_BLOCKS, cone, nothing)
+    if HKM_MODE[] === :root
+        if blk === nothing
+            rm = root_metric(cone)
+            rm === nothing || (blk = HKM_BLOCKS[cone] = rm)
+        end
+        blk isa RootMetric && return root_load!(blk, cone, cone.dual_point / rtmu)
+    end
     if blk === nothing
         blk = HKMBlock{T}(zeros(T, d, d), zeros(T, d, d), nothing,
             zeros(T, d), zeros(T, d), zeros(T, d), hkm_twin_mode() ? hkm_twin(cone) : nothing, nothing)
@@ -212,7 +221,7 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     @. zn = cone.dual_point / rtmu
     copyto!(M, H)
     HKM_PROBE[] && hkm_probe!(cone, x, zn, g, H)
-    mode = HKM_BIG[] ? :big : HKM_MODE[]
+    mode = HKM_BIG[] ? :big : hkm_dense_mode()
     twin_M = false
     if blk.twin !== nothing
         tw = blk.twin
@@ -330,7 +339,8 @@ end
 
 function kkt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
     if HKM_ON[]
-        mul!(prod, HKM_BLOCKS[cone].M, arr)
+        blk = HKM_BLOCKS[cone]
+        blk isa RootMetric ? metric_prod!(prod, arr, blk, cone) : mul!(prod, blk.M, arr)
     else
         Cones.hess_prod!(prod, arr, cone)
     end
@@ -339,7 +349,8 @@ end
 
 function kkt_hess_prod_slow!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cones.Cone)
     if HKM_ON[]
-        mul!(prod, HKM_BLOCKS[cone].M, arr)
+        blk = HKM_BLOCKS[cone]
+        blk isa RootMetric ? metric_prod!(prod, arr, blk, cone) : mul!(prod, blk.M, arr)
     else
         Cones.hess_prod_slow!(prod, arr, cone)
     end

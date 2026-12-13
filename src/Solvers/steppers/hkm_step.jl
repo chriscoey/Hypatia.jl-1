@@ -12,10 +12,15 @@ function update_rhs_hkmcorr(solver::Solver{T}, rhs::Point{T}, dir::Point{T}) whe
         Cones.use_dder3(cone_k) || continue
         blk = HKM_BLOCKS[cone_k]
         Ps = dir.primal_views[k]
+        if blk isa RootMetric
+            root_corr!(rhs.s_views[k], Ps, dir.dual_views[k], blk, cone_k)
+            rhs.s_views[k] .*= -irtmu
+            continue
+        end
         w = similar(blk.t3)
         Cones.inv_hess_prod!(w, dir.dual_views[k], cone_k)
         out = similar(w)
-        mode = HKM_BIG[] ? :big : HKM_MODE[]
+        mode = HKM_BIG[] ? :big : hkm_dense_mode()
         if mode === :dual
             out .= HKM_EXT_CORR[](cone_k, Ps, w)
         elseif mode === :struct && hkm_has_struct(cone_k)
