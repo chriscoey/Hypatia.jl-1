@@ -789,6 +789,9 @@ include("process.jl")
 
 include("search.jl")
 
+include("hkm.jl")
+include("hkm_struct.jl")
+
 include("steppers/common.jl")
 
 include("systemsolvers/common.jl")

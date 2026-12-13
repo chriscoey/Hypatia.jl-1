@@ -58,6 +58,7 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
 end
 
 function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
+    HKM_ON[] && return step_hkm(stepper, solver)
     point = solver.point
     model = solver.model
     rhs = stepper.rhs
@@ -87,6 +88,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     copyto!(dir_predadj.vec, dir.vec)
 
     # search with combined directions and adjustments
+    STEP_TRIALS[] = 0
     stepper.unadj_only = stepper.cent_only = false
     solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
 
@@ -117,9 +119,15 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
         end
     end
 
+    if STEP_LOG_ON[]
+        log_mode = stepper.cent_only ? (stepper.unadj_only ? "cent_noadj" : "cent") :
+            (stepper.unadj_only ? "noadj" : "full")
+        push_step_log!(solver, log_mode, alpha)
+    end
     # step
     update_stepper_points(alpha, point, stepper, false)
     stepper.prev_alpha = alpha
+    STEP_LOG_ON[] && log_post_step!(solver, alpha, solver.mu)
 
     return true
 end
@@ -132,6 +140,7 @@ function update_stepper_points(
     stepper::CombinedStepper{T},
     ztsk_only::Bool,
 ) where {T <: Real}
+    HKM_ON[] && return hkm_update_points(alpha, point, stepper, ztsk_only)
     if ztsk_only
         cand = stepper.temp.ztsk
         copyto!(cand, point.ztsk)
