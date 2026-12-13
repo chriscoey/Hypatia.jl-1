@@ -728,3 +728,81 @@ function root_adj_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::EntRoot,
     end
     return out
 end
+
+#=
+EpiNormInf (real): F = -Σ log(u² - w_i²) + (n - 1) log u is a sum of pieces -log(s₁) - log(s₂),
+s₁ = u - w_i, s₂ = u + w_i, sharing u, so with v = H⁻¹ zn, M = B[v] is an arrowhead:
+c₁ e₁e₁ᵀ + c₂ e₂e₂ᵀ on each (u, w_i) (e₁ = (1, -1), e₂ = (1, 1), c₁ = (v_u - v_i) / s₁³,
+c₂ = (v_u + v_i) / s₂³) and -(n - 1) v_u / u³ on (u, u). The root R (RᵀR = M) is its arrowhead
+Cholesky with u last (Schur terms 4 c₁ c₂ / (c₁ + c₂)), O(n) per column; no S or L_d is formed.
+=#
+mutable struct ArrowRoot{T <: Real} <: RootMetric{T}
+    s1::Vector{T}
+    s2::Vector{T}
+    v::Vector{T}
+    c1::Vector{T}
+    c2::Vector{T}
+    a::Vector{T} # root diagonal on w
+    b::Vector{T} # root coupling of w_i to u
+    ruu::T
+    muu::T
+end
+
+function root_metric(c::Cones.EpiNormInf{T, T}) where {T}
+    n = c.dim - 1
+    return ArrowRoot{T}([zeros(T, n) for _ in 1:2]..., zeros(T, c.dim), [zeros(T, n) for _ in 1:4]..., zero(T), zero(T))
+end
+
+function root_load!(rm::ArrowRoot{T}, cone::Cones.EpiNormInf{T, T}, zn::AbstractVector) where {T}
+    u = cone.point[1]
+    @views w = cone.point[2:end]
+    @. rm.s1 = u - w
+    @. rm.s2 = u + w
+    Cones.inv_hess_prod!(rm.v, zn, cone)
+    vu = rm.v[1]
+    @views @. rm.c1 = (vu - rm.v[2:end]) / rm.s1^3
+    @views @. rm.c2 = (vu + rm.v[2:end]) / rm.s2^3
+    g = (length(w) - 1) * vu / u^3
+    rm.muu = sum(rm.c1) + sum(rm.c2) - g
+    @. rm.a = sqrt(rm.c1 + rm.c2)
+    @. rm.b = (rm.c2 - rm.c1) / rm.a
+    rm.ruu = sqrt(sum(4 * c1 * c2 / (c1 + c2) for (c1, c2) in zip(rm.c1, rm.c2)) - g)
+    return rm
+end
+
+function root_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::ArrowRoot, ::Cones.EpiNormInf)
+    @inbounds @views for j in 1:size(arr, 2)
+        xu = arr[1, j]
+        @. prod[2:end, j] = rm.a * arr[2:end, j] + rm.b * xu
+        prod[1, j] = rm.ruu * xu
+    end
+    return prod
+end
+
+function metric_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::ArrowRoot, ::Cones.EpiNormInf)
+    @inbounds @views for j in 1:size(arr, 2)
+        xu = arr[1, j]
+        x = arr[2:end, j]
+        pu = rm.muu * xu + sum((c2 - c1) * xi for (c1, c2, xi) in zip(rm.c1, rm.c2, x))
+        @. prod[2:end, j] = (rm.c2 - rm.c1) * xu + (rm.c1 + rm.c2) * x
+        prod[1, j] = pu
+    end
+    return prod
+end
+
+# B[p, H⁻¹ q]: the arrowhead pieces with v replaced by y = H⁻¹ q, applied to p
+function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, rm::ArrowRoot, cone::Cones.EpiNormInf)
+    y = similar(out)
+    Cones.inv_hess_prod!(y, q, cone)
+    u = cone.point[1]
+    n = length(rm.s1)
+    ou = -(n - 1) * p[1] * y[1] / u^3
+    @inbounds for i in 1:n
+        k1 = (p[1] - p[1 + i]) * (y[1] - y[1 + i]) / rm.s1[i]^3
+        k2 = (p[1] + p[1 + i]) * (y[1] + y[1 + i]) / rm.s2[i]^3
+        ou += k1 + k2
+        out[1 + i] = k2 - k1
+    end
+    out[1] = ou
+    return out
+end
