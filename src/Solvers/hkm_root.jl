@@ -173,7 +173,7 @@ function root_load!(rm::MatRoot, cone::Cones.PosSemidefTri, zn::AbstractVector)
     return rm
 end
 
-# Pᴴ V P, weighted elementwise
+# w ∘ (Pᴴ V P); out_mat may alias V
 function _congr_weight!(out_mat, V, rm::MatRoot, w::Matrix)
     mul!(rm.m2, V, rm.P)
     mul!(out_mat, rm.P', rm.m2)
@@ -185,7 +185,7 @@ function root_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::MatRoot, 
     @inbounds @views for j in 1:size(arr, 2)
         Cones.svec_to_smat!(rm.m1, arr[:, j], rm.rt2)
         LinearAlgebra.copytri!(rm.m1, 'U', true)
-        _congr_weight!(rm.m1, copy(rm.m1), rm, rm.rtW)
+        _congr_weight!(rm.m1, rm.m1, rm, rm.rtW)
         Cones.smat_to_svec!(prod[:, j], rm.m1, rm.rt2)
     end
     return prod
@@ -195,8 +195,8 @@ function metric_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::MatRoot
     @inbounds @views for j in 1:size(arr, 2)
         Cones.svec_to_smat!(rm.m1, arr[:, j], rm.rt2)
         LinearAlgebra.copytri!(rm.m1, 'U', true)
-        Y = _congr_weight!(similar(rm.m1), rm.m1, rm, rm.W)
-        mul!(rm.m2, rm.P, Y)
+        _congr_weight!(rm.m1, rm.m1, rm, rm.W)
+        mul!(rm.m2, rm.P, rm.m1)
         mul!(rm.m1, rm.m2, rm.P')
         hermitianpart!(rm.m1)
         Cones.smat_to_svec!(prod[:, j], rm.m1, rm.rt2)
