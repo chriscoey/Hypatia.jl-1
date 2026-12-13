@@ -84,10 +84,11 @@ hkm_twin(c::Cones.GeneralizedPower) =
 # M = H + B[H^-1 (zn + g), .] for a loaded cone of any precision
 function hkm_assemble(cone::Cones.Cone{T}, zn::Vector{T}) where {T <: Real}
     d = length(zn)
+    g = Cones.grad(cone)
     H = Matrix(Symmetric(Cones.hess(cone), :U))
     M = copy(H)
     u = zeros(T, d)
-    Cones.inv_hess_prod!(u, zn + Cones.grad(cone), cone)
+    Cones.inv_hess_prod!(u, zn + g, cone)
     col = zeros(T, d); e = zeros(T, d); t1 = zeros(T, d); t2 = zeros(T, d)
     for j in 1:d
         e[j] = 1
