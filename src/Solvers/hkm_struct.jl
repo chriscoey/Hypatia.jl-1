@@ -144,3 +144,31 @@ function zeta_bmat(cone, h)
 end
 
 hkm_M(c::Union{Cones.HypoPerLog, Cones.GeneralizedPower}, zn) = zeta_bmat(c, zeta_hinv(c, zn))
+
+# real PSD: M(V) = svec((X^-1 V Z + Z V X^-1) / 2), Z = smat(v), the HKM operator; formed by
+# columns here (O(d n^3)), entrywise as a two-factor symmetric Kronecker product when shipped
+hkm_has_struct(::Cones.PosSemidefTri{T, T}) where {T} = true
+function hkm_M(c::Cones.PosSemidefTri{T, T}, v) where {T}
+    n = c.side
+    d = length(v)
+    rt2 = sqrt(T(2))
+    X = zeros(T, n, n)
+    Cones.svec_to_smat!(X, c.point, rt2)
+    Z = zeros(T, n, n)
+    Cones.svec_to_smat!(Z, v, rt2)
+    Z = Matrix(Symmetric(Z, :U))
+    Xi = Matrix(inv(cholesky(Symmetric(X, :U))))
+    M = zeros(T, d, d)
+    E = zeros(T, n, n)
+    e = zeros(T, d)
+    col = zeros(T, d)
+    for j in 1:d
+        e[j] = 1
+        Cones.svec_to_smat!(E, e, rt2)
+        P = Xi * Matrix(Symmetric(E, :U)) * Z
+        Cones.smat_to_svec!(col, (P + P') / 2, rt2)
+        M[:, j] .= col
+        e[j] = 0
+    end
+    return (M + M') / 2
+end
