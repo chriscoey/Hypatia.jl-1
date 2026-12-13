@@ -811,24 +811,20 @@ function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, r
     return out
 end
 
-# dual-barrier cones: the Gram takes rows of R⁻ᵀ (R⁻¹R⁻ᵀ = M⁻¹) and the RHS M⁻¹, by back-substitution
-# through a triangular R; families whose R is not triangular stay off the root path for these cones
-inv_root(::RootMetric) = false
-inv_root(::ArrowRoot) = true
+# a dual-barrier cone's KKT block is M⁻¹, applied by products (as master does for cones without a
+# Cholesky Hessian factor); families with an inverse (inv_metric) take such cones on the root path
+inv_metric(::RootMetric) = false
+inv_metric(::ArrowRoot) = true
 
-# R = [Diag(a) b; 0 ruu] with u last: R⁻ᵀ y and M⁻¹ y = R⁻¹ R⁻ᵀ y in O(n) per column
-function root_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::ArrowRoot, ::Cones.EpiNormInf)
+# the Gram takes root rows (RᵀR = M) only for primal-barrier blocks with a root
+gram_rows(rm, cone::Cones.Cone) = rm isa RootMetric && has_root(rm) && !Cones.use_dual_barrier(cone)
+has_root(::RootMetric) = true
+
+# R = [Diag(a) b; 0 ruu] with u last: M⁻¹ y = R⁻¹ R⁻ᵀ y by back-substitution, O(n) per column
+function metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::ArrowRoot, ::Cones.EpiNormInf)
     @inbounds @views for j in 1:size(arr, 2)
         @. prod[2:end, j] = arr[2:end, j] / rm.a
-        prod[1, j] = (arr[1, j] - dot(rm.b, prod[2:end, j])) / rm.ruu
-    end
-    return prod
-end
-
-function metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::ArrowRoot, cone::Cones.EpiNormInf)
-    root_inv_prod!(prod, arr, rm, cone)
-    @inbounds @views for j in 1:size(arr, 2)
-        prod[1, j] /= rm.ruu
+        prod[1, j] = (arr[1, j] - dot(rm.b, prod[2:end, j])) / rm.ruu^2
         @. prod[2:end, j] = (prod[2:end, j] - rm.b * prod[1, j]) / rm.a
     end
     return prod
@@ -841,60 +837,59 @@ B[u] = (K(Y, Λ⁻¹) + K(Λ⁻¹, Y)) / 2 with Y = Λ⁻¹ A(u) Λ⁻¹. In whi
 Λ = L Lᴴ) B[v] is Jordan multiplication by ω = L⁻¹ A(v) L⁻ᴴ, so M = B[H⁻¹ zn] ≻ 0 when ω ≻ 0, which (N)
 gives (λ_min(ω) ≥ l). Since B[x] = H, M is assembled as H + B[u], u = H⁻¹ (zn + g): the cone's own
 Hessian carries the dominant part and each family adds the polarized correction in the form of its
-Hessian (dense_metric!). R = chol(M) is applied by BLAS. The mixed corrector polarizes the cone's dder3.
+Hessian (dense_metric!). The assembled M shares H's rounding floor, under which its Cholesky fails near
+the boundary, so M enters the KKT by products (M, or M⁻¹ from a Bunch-Kaufman factor for dual-barrier
+cones), not by root rows. The mixed corrector polarizes the cone's dder3.
 =#
-mutable struct DenseRoot{T <: Real, C} <: RootMetric{T}
+mutable struct DenseMetric{T <: Real, C} <: RootMetric{T}
     v::Vector{T} # u = H⁻¹ (zn + g)
-    M::Matrix{T} # H + B[u], overwritten by its Cholesky factor R
+    M::Matrix{T} # H + B[u]
+    fact::Any # dual-barrier cones: Bunch-Kaufman factor of M
     w::C # family scratch
 end
 
-DenseRoot{T}(d::Int, w) where {T} = DenseRoot{T, typeof(w)}(zeros(T, d), zeros(T, d, d), w)
+DenseMetric{T}(d::Int, w) where {T} = DenseMetric{T, typeof(w)}(zeros(T, d), zeros(T, d, d), nothing, w)
 
-dense_root(rm::DenseRoot) = UpperTriangular(rm.M)
-inv_root(::DenseRoot) = true
+has_root(::DenseMetric) = false
+inv_metric(::DenseMetric) = true
 
-function root_load!(rm::DenseRoot, cone::Cones.Cone, zn::AbstractVector)
+function root_load!(rm::DenseMetric, cone::Cones.Cone, zn::AbstractVector)
     Cones.inv_hess_prod!(rm.v, zn + Cones.grad(cone), cone)
     copyto!(rm.M, Cones.hess(cone).data)
     dense_metric!(rm.M, rm, cone)
-    cholesky!(Symmetric(rm.M, :U))
+    Cones.use_dual_barrier(cone) && (rm.fact = bunchkaufman(Symmetric(rm.M, :U)))
     return rm
 end
 
-function root_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseRoot, ::Cones.Cone)
-    copyto!(prod, arr)
-    return ldiv!(dense_root(rm)', prod)
-end
+metric_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseMetric, ::Cones.Cone) =
+    mul!(prod, Symmetric(rm.M, :U), arr)
 
-function metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseRoot, cone::Cones.Cone)
-    root_inv_prod!(prod, arr, rm, cone)
-    return ldiv!(dense_root(rm), prod)
-end
+metric_inv_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, rm::DenseMetric, ::Cones.Cone) =
+    ldiv!(rm.fact, copyto!(prod, arr))
 
-# B[p, y], y = H⁻¹ q: (dder3(y + t p) - dder3(y - t p)) / 4t, exact for the quadratic dder3, with
-# t balancing the two arguments in the metric norm
-function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, rm::DenseRoot, cone::Cones.Cone)
+# B[p, y], y = H⁻¹ q: (dder3(a + b) - dder3(a - b)) / 4 for a, b the two arguments scaled to unit
+# metric norm, exact for the quadratic dder3
+function root_corr!(out::AbstractVector, p::AbstractVector, q::AbstractVector, rm::DenseMetric, cone::Cones.Cone)
     y = similar(out)
     Cones.inv_hess_prod!(y, q, cone)
-    R = dense_root(rm)
-    ny = norm(R * y)
-    np = norm(R * p)
+    M = Symmetric(rm.M, :U)
+    ny = sqrt(abs(dot(y, M, y)))
+    np = sqrt(abs(dot(p, M, p)))
     (iszero(ny) || iszero(np)) && return fill!(out, 0)
-    t = ny / np
-    out .= Cones.dder3(cone, y + t * p)
-    out .-= Cones.dder3(cone, y - t * p)
-    out ./= 4 * t
+    y ./= ny
+    out .= Cones.dder3(cone, y + p / np)
+    out .-= Cones.dder3(cone, y - p / np)
+    out .*= ny * np / 4
     return out
 end
 
 # dense_metric!(M, rm, cone) adds B[rm.v] to the upper triangle of M
 # LinMatrixIneq: the cone keeps the whitened Ãᵢ = L⁻¹ Aᵢ L⁻ᴴ, so B[u]_ij = Re tr(Ãᵢ ω Ãⱼ), ω = Σ uᵢ Ãᵢ
 function root_metric(c::Cones.LinMatrixIneq{T, R}) where {T, R}
-    return DenseRoot{T}(c.dim, (zeros(R, c.side, c.side), zeros(R, c.side, c.side)))
+    return DenseMetric{T}(c.dim, (zeros(R, c.side, c.side), zeros(R, c.side, c.side)))
 end
 
-function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.LinMatrixIneq)
+function dense_metric!(M::Matrix, rm::DenseMetric, cone::Cones.LinMatrixIneq)
     As = (cone.is_sparse ? cone.sparsesumAinvAs : cone.densesumAinvAs)
     (ω, C) = rm.w
     fill!(ω, 0)
@@ -917,10 +912,10 @@ function root_metric(c::Cones.WSOSInterpNonnegative{T, R}) where {T, R}
     U = c.dim
     w = ([zeros(R, size(P, 2), U) for P in c.Ps], [zeros(R, size(P, 2), size(P, 2)) for P in c.Ps],
         zeros(R, U, U), zeros(R, U, U))
-    return DenseRoot{T}(U, w)
+    return DenseMetric{T}(U, w)
 end
 
-function dense_metric!(M::Matrix, rm::DenseRoot, cone::Cones.WSOSInterpNonnegative)
+function dense_metric!(M::Matrix, rm::DenseMetric, cone::Cones.WSOSInterpNonnegative)
     (LUs, LLs, K, G) = rm.w
     @inbounds for k in eachindex(cone.Ps)
         A = cone.ΛFLP[k]
