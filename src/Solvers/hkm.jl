@@ -114,6 +114,80 @@ function hkm_assemble(cone::Cones.Cone{T}, zn::Vector{T}) where {T <: Real}
     return (H, M)
 end
 
+const HKM_PROBE = Ref(false)
+const HKM_PROBE_ROWS = Any[]
+
+# error of a Float64 M against the 256-bit Mb of the same Float64 iterate, in Mb's norm
+function hkm_merr(Mv::AbstractMatrix, Lb)
+    E = Lb \ (big.(Mv) - Lb * Lb') / Lb'
+    return Float64(maximum(abs, eigvals(Symmetric((E + E') / 2))))
+end
+
+# at the solver's own iterate, M by each piece swap vs the 256-bit reference
+function hkm_probe!(cone::Cones.Cone{T}, x, zn, g, H) where {T <: Real}
+    tw = hkm_twin(cone)
+    tw === nothing && return
+    d = length(x)
+    setprecision(BigFloat, 256) do
+        Cones.setup_data!(tw)
+        Cones.load_point(tw, big.(x))
+        Cones.reset_data(tw)
+        Cones.is_feas(tw) || return
+        zb = big.(zn)
+        gb = Cones.grad(tw)
+        Hb = Matrix(Symmetric(Cones.hess(tw), :U))
+        ub = zeros(BigFloat, d)
+        Cones.inv_hess_prod!(ub, zb + gb, tw)
+        function Bbig(u)
+            B = zeros(BigFloat, d, d)
+            col = zeros(BigFloat, d); e = zeros(BigFloat, d)
+            for j in 1:d
+                e[j] = 1
+                hkm_bilin!(col, tw, u, e, Hb, zeros(BigFloat, d), zeros(BigFloat, d))
+                B[:, j] .= col
+                e[j] = 0
+            end
+            return (B + B') / 2
+        end
+        function B64(u)
+            B = zeros(T, d, d)
+            col = zeros(T, d); e = zeros(T, d)
+            for j in 1:d
+                e[j] = 1
+                hkm_bilin!(col, cone, u, e, H, zeros(T, d), zeros(T, d))
+                B[:, j] .= col
+                e[j] = 0
+            end
+            return (B + B') / 2
+        end
+        Bb = Bbig(ub)
+        Mb = Hb + Bb
+        Fb = cholesky(Symmetric(Mb), check = false)
+        issuccess(Fb) || return
+        Lb = Fb.L
+        u64 = zeros(T, d)
+        Cones.inv_hess_prod!(u64, zn + g, cone)
+        uerr = Float64(sqrt(abs(dot(big.(u64) - ub, Hb, big.(u64) - ub))))
+        unrm = Float64(sqrt(abs(dot(ub, Hb, ub))))
+        Hr = Float64.(Hb)
+        vars = (
+            f64 = H + B64(u64),
+            big_u = H + B64(Float64.(ub)),
+            big_contr = H + Float64.(Bbig(big.(u64))),
+            big_sub = Hr + Float64.(Bb),
+            H64_exactB = H + Float64.(Bb),
+            round = Float64.(Mb),
+            str = hkm_has_struct(cone) ? hkm_M(cone, zn) : Float64.(Mb) .* NaN,
+        )
+        errs = map(Mv -> any(isnan, Mv) ? NaN : hkm_merr(Mv, Lb), vars)
+        chol = map(Mv -> any(isnan, Mv) ? -1 : Int(!issuccess(cholesky(Symmetric(Mv), check = false))), vars)
+        Herr = Float64(maximum(abs, eigvals(Symmetric((Lb \ (big.(H) - Hb) / Lb' + (Lb \ (big.(H) - Hb) / Lb')') / 2))))
+        push!(HKM_PROBE_ROWS, (length(HKM_STATS[:trace]) + 1, string(nameof(typeof(cone))), d,
+            uerr, unrm, Herr, errs, chol))
+    end
+    return
+end
+
 function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     x = cone.point
     d = length(x)
@@ -130,6 +204,7 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     zn = blk.t3
     @. zn = cone.dual_point / rtmu
     copyto!(M, H)
+    HKM_PROBE[] && hkm_probe!(cone, x, zn, g, H)
     mode = HKM_BIG[] ? :big : HKM_MODE[]
     twin_M = false
     if blk.twin !== nothing
