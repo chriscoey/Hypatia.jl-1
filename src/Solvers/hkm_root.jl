@@ -228,3 +228,169 @@ function root_adj_prod!(out::AbstractVector, y::AbstractVector, rm::MatRoot, con
     Cones.smat_to_svec!(out, A, rm.rt2)
     return out
 end
+
+#=
+Diagonal-plus-low-rank metrics, L_d = Diag(D) + U J Uᵀ with D possibly indefinite. Every
+eigenvalue of L_d lies in [l, 2c - l] (self-concordance; c = ⟨d, e⟩ / ν and l the (N)
+certificate, so l ≥ β c on accepted iterates). Clipping D to that interval moves the difference
+exactly into the correction, so with D̃ the clipped base, B = D̃^-½ L_d D̃^-½ = I + Q (C - I) Qᵀ
+(Q an orthonormal basis of D̃^-½ span(U, clipped coordinates), C = Qᵀ B Q from metric products)
+and C = Wcᵀ Wc, the root is W = (I + Q (Wc - I) Qᵀ) D̃^½. A family supplies root_load!
+(calling lowrank_factor!), ld_prod!, jordan_prod! and root_adj_prod!.
+=#
+abstract type LowRankMetric{T <: Real} <: RootMetric{T} end
+
+mutable struct LowRankFactor{T <: Real}
+    rtD::Vector{T}
+    Q::Matrix{T}
+    Wm::Matrix{T} # Wc - I
+end
+
+LowRankFactor{T}(q::Int) where {T} = LowRankFactor{T}(zeros(T, q), zeros(T, q, 0), zeros(T, 0, 0))
+
+function lowrank_factor!(lr::LowRankFactor{T}, D::Vector{T}, U::Matrix{T}, lo::T, hi::T, ldprod!) where {T}
+    @. lr.rtD = sqrt(clamp(D, lo, hi))
+    clip = findall(Di -> !(lo <= Di <= hi), D)
+    V = hcat(U, Matrix{T}(I, length(D), length(D))[:, clip]) ./ lr.rtD
+    Q = Matrix(qr(V).Q)
+    Y = Q ./ lr.rtD
+    LY = similar(Y)
+    ldprod!(LY, Y)
+    C = Q' * (LY ./ lr.rtD)
+    Wc = cholesky!(Symmetric((C + C') / 2, :U)).U
+    lr.Q = Q
+    lr.Wm = Wc - I
+    return lr
+end
+
+function ld_sqrt_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::LowRankMetric)
+    lr = rm.lr
+    out .= lr.rtD .* y
+    out .+= lr.Q * (lr.Wm * (lr.Q' * out))
+    return out
+end
+
+ld_prod!(out, y, rm::LowRankMetric) = lowrank_ld!(out, rm.d, y, rm)
+jordan_prod!(out, u, v, rm::LowRankMetric) = lowrank_ld!(out, u, v, rm)
+
+# the (N) interval [l, 2c - l] of L_d's spectrum, from d = S⁻ᵀ zn and e = S x
+function ld_interval(d::AbstractVector{T}, e::AbstractVector{T}, nu) where {T}
+    c = dot(d, e) / nu
+    l = c - sqrt((nu - 1) / nu) * norm(d - c * e)
+    return (l, 2c - l)
+end
+
+#=
+HypoGeoMean and HypoPowerMean in the variance roots of Cones.hypomean_sqrt_hess_prod!
+(γ = ϕ α / ζ, D = 1 + γ, σ the variance root's scale). With A = D^-½, B = √(γ / D),
+r = α A / σ, h = γ / (D (1 + σ)), l = (1 + σ D) / (D (1 + σ)), p = √γ l, and u = (t, y),
+m = rᵀy, a = A y + h m, v = B y - p m, L_d is the polarization of
+Q(u) = s t² + Σ b a² + Σ f v² + (t + m) Δᵀv, linear in d = (s, z): with Mz = rᵀz,
+b = A z + h Mz, Δ = B z - p Mz, f = (s + Mz) / 2 + A z - l Mz. Base diagonal
+(s, A² b + B² f); correction span {e_t, r, A b h, B f p, B Δ}.
+=#
+mutable struct VarRoot{T <: Real} <: LowRankMetric{T}
+    d::Vector{T}
+    e::Vector{T}
+    α::Vector{T}
+    γ::Vector{T}
+    rtD::Vector{T}
+    A::Vector{T}
+    B::Vector{T}
+    r::Vector{T}
+    h::Vector{T}
+    l::Vector{T}
+    p::Vector{T}
+    b::Vector{T}
+    Δ::Vector{T}
+    f::Vector{T}
+    ta::Vector{T}
+    tv::Vector{T}
+    σ::T
+    lr::LowRankFactor{T}
+end
+
+const HypoMeanCone{T} = Union{Cones.HypoGeoMean{T}, Cones.HypoPowerMean{T}}
+
+function root_metric(c::HypoMeanCone{T}) where {T}
+    (q, n) = (c.dim, c.dim - 1)
+    vs = [zeros(T, n) for _ in 1:14]
+    return VarRoot{T}(zeros(T, q), zeros(T, q), vs..., zero(T), LowRankFactor{T}(q))
+end
+
+hypomean_α!(α, c::Cones.HypoGeoMean) = fill!(α, c.di)
+hypomean_α!(α, c::Cones.HypoPowerMean) = copyto!(α, c.α)
+
+function var_coefs!(rm::VarRoot, d::AbstractVector)
+    (A, B, r, h, l, p) = (rm.A, rm.B, rm.r, rm.h, rm.l, rm.p)
+    s = d[1]
+    @views z = d[2:end]
+    Mz = dot(r, z)
+    @. rm.b = A * z + h * Mz
+    @. rm.Δ = B * z - p * Mz
+    @. rm.f = (s + Mz) / 2 + A * z - l * Mz
+    return s
+end
+
+function lowrank_ld!(out::AbstractVecOrMat, d::AbstractVector, u::AbstractVecOrMat, rm::VarRoot)
+    (A, B, r, h, p, a, v) = (rm.A, rm.B, rm.r, rm.h, rm.p, rm.ta, rm.tv)
+    s = var_coefs!(rm, d)
+    (b, Δ, f) = (rm.b, rm.Δ, rm.f)
+    @inbounds @views for j in 1:size(u, 2)
+        t = u[1, j]
+        y = u[2:end, j]
+        m = dot(r, y)
+        @. a = b * (A * y + h * m)
+        @. v = B * y - p * m
+        Δv = dot(Δ, v)
+        @. v = f * v + Δ * (t + m) / 2
+        k = dot(h, a) - dot(p, v) + Δv / 2
+        out[1, j] = s * t + Δv / 2
+        @. out[2:end, j] = A * a + B * v + r * k
+    end
+    return out
+end
+
+function root_load!(rm::VarRoot{T}, cone::HypoMeanCone{T}, zn::AbstractVector) where {T}
+    (α, γ, rtD, A, B, r, h, l, p) = (rm.α, rm.γ, rm.rtD, rm.A, rm.B, rm.r, rm.h, rm.l, rm.p)
+    hypomean_α!(α, cone)
+    @. γ = cone.ϕ / cone.ζ * α
+    σ = rm.σ = sqrt(first(Cones.variance_root_data(α, true, 1 .+ γ)))
+    @. rtD = sqrt(1 + γ)
+    @. A = inv(rtD)
+    @. B = sqrt(γ) / rtD
+    @. r = α * A / σ
+    @. h = γ / (abs2(rtD) * (1 + σ))
+    @. l = (1 + σ * abs2(rtD)) / (abs2(rtD) * (1 + σ))
+    @. p = sqrt(γ) * l
+    Cones.inv_sqrt_hess_prod!(rm.d, zn, cone)
+    Cones.sqrt_hess_prod!(rm.e, cone.point, cone)
+    (lo, hi) = ld_interval(rm.d, rm.e, Cones.get_nu(cone))
+    s = var_coefs!(rm, rm.d)
+    q = cone.dim
+    U = zeros(T, q, 5)
+    U[1, 1] = 1
+    @views begin
+        U[2:end, 2] .= r
+        @. U[2:end, 3] = A * rm.b * h
+        @. U[2:end, 4] = B * rm.f * p
+        @. U[2:end, 5] = B * rm.Δ
+    end
+    Dg = vcat(s, @. A^2 * rm.b + B^2 * rm.f)
+    lowrank_factor!(rm.lr, Dg, U, lo, hi, (o, Y) -> lowrank_ld!(o, rm.d, Y, rm))
+    return rm
+end
+
+# Sᵀ (y₁, y₂) = (-y₁ / ζ, (ϕ α y₁ / ζ + Rᵀ y₂) ./ w), Rᵀ y₂ = √D y₂ - α Σ γ y₂ / ((1 + σ) √D)
+function root_adj_prod!(out::AbstractVecOrMat, y::AbstractVecOrMat, rm::VarRoot, cone::HypoMeanCone)
+    (α, γ, rtD, σ) = (rm.α, rm.γ, rm.rtD, rm.σ)
+    @views w = cone.point[2:end]
+    βϕ = cone.ϕ / cone.ζ
+    @inbounds @views for j in 1:size(y, 2)
+        y1 = y[1, j]
+        k = sum(γ .* y[2:end, j] ./ rtD) / (1 + σ)
+        @. out[2:end, j] = (rtD * y[2:end, j] + α * (βϕ * y1 - k)) / w
+        out[1, j] = -y1 / cone.ζ
+    end
+    return out
+end
