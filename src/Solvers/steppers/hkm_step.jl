@@ -15,7 +15,19 @@ function update_rhs_hkmcorr(solver::Solver{T}, rhs::Point{T}, dir::Point{T}) whe
         w = similar(blk.t3)
         Cones.inv_hess_prod!(w, dir.dual_views[k], cone_k)
         out = similar(w)
-        hkm_bilin!(out, cone_k, Vector(Ps), w, blk.H, blk.t1, blk.t2)
+        if blk.twin !== nothing
+            setprecision(BigFloat, 256) do
+                tw = blk.twin
+                d = length(w)
+                wb = zeros(BigFloat, d)
+                Cones.inv_hess_prod!(wb, big.(dir.dual_views[k]), tw)
+                ob = zeros(BigFloat, d)
+                hkm_bilin!(ob, tw, big.(Ps), wb, blk.Hbig, zeros(BigFloat, d), zeros(BigFloat, d))
+                out .= Float64.(ob)
+            end
+        else
+            hkm_bilin!(out, cone_k, Vector(Ps), w, blk.H, blk.t1, blk.t2)
+        end
         @. rhs.s_views[k] = -irtmu * out
     end
     rhs.kap[] = -dir.tau[] * dir.kap[] / solver.point.tau[]

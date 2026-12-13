@@ -10,6 +10,7 @@ The (tau, kappa) block uses kappa / tau in place of mu / tau^2.
 =#
 
 const HKM_ON = Ref(false)
+const HKM_BIG = Ref(false) # assemble M and the corrector in BigFloat where a twin cone exists
 const HKM_BLOCKS = IdDict{Any, Any}()
 const HKM_STATS = Dict{Symbol, Any}()
 
@@ -69,6 +70,33 @@ mutable struct HKMBlock{T <: Real}
     t1::Vector{T}
     t2::Vector{T}
     t3::Vector{T}
+    twin::Any
+    Hbig::Any
+end
+
+hkm_twin(::Cones.Cone) = nothing
+hkm_twin(c::Cones.HypoPerLog) = Cones.HypoPerLog{BigFloat}(c.dim; use_dual = c.use_dual_barrier)
+hkm_twin(c::Cones.EpiNormEucl) = Cones.EpiNormEucl{BigFloat}(c.dim)
+hkm_twin(c::Cones.EpiPerSquare) = Cones.EpiPerSquare{BigFloat}(c.dim)
+hkm_twin(c::Cones.GeneralizedPower) =
+    Cones.GeneralizedPower{BigFloat}(big.(c.α), c.n; use_dual = c.use_dual_barrier)
+
+# M = H + B[H^-1 (zn + g), .] for a loaded cone of any precision
+function hkm_assemble(cone::Cones.Cone{T}, zn::Vector{T}) where {T <: Real}
+    d = length(zn)
+    H = Matrix(Symmetric(Cones.hess(cone), :U))
+    M = copy(H)
+    u = zeros(T, d)
+    Cones.inv_hess_prod!(u, zn + Cones.grad(cone), cone)
+    col = zeros(T, d); e = zeros(T, d); t1 = zeros(T, d); t2 = zeros(T, d)
+    for j in 1:d
+        e[j] = 1
+        hkm_bilin!(col, cone, u, e, H, t1, t2)
+        @views M[:, j] .+= col
+        e[j] = 0
+    end
+    M = (M + M') / 2
+    return (H, M)
 end
 
 function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
@@ -77,7 +105,7 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     blk = get(HKM_BLOCKS, cone, nothing)
     if blk === nothing
         blk = HKMBlock{T}(zeros(T, d, d), zeros(T, d, d), nothing,
-            zeros(T, d), zeros(T, d), zeros(T, d))
+            zeros(T, d), zeros(T, d), zeros(T, d), HKM_BIG[] ? hkm_twin(cone) : nothing, nothing)
         HKM_BLOCKS[cone] = blk
     end
     H = blk.H
@@ -87,7 +115,19 @@ function hkm_metric!(cone::Cones.Cone{T}, rtmu::T) where {T <: Real}
     zn = blk.t3
     @. zn = cone.dual_point / rtmu
     copyto!(M, H)
-    if Cones.use_dder3(cone)
+    if blk.twin !== nothing
+        tw = blk.twin
+        setprecision(BigFloat, 256) do
+            Cones.setup_data!(tw)
+            Cones.load_point(tw, big.(x))
+            Cones.load_dual_point(tw, big.(cone.dual_point))
+            Cones.reset_data(tw)
+            Cones.is_feas(tw) || error("twin infeasible")
+            (Hb, Mb) = hkm_assemble(tw, big.(cone.dual_point) / big(rtmu))
+            blk.Hbig = Hb
+            M .= Float64.(Mb)
+        end
+    elseif Cones.use_dder3(cone)
         r = zn + g
         u = similar(r)
         Cones.inv_hess_prod!(u, r, cone)
