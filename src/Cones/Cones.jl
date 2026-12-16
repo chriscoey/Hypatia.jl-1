@@ -198,6 +198,9 @@ end
 function use_sqrt_hess_oracles(arr_dim::Int, cone::Cone)
     if !cone.hess_fact_updated
         (arr_dim < dimension(cone)) && return false # array is small
+        # a dual barrier needs the inverse Hessian, which near the boundary is dominated by small
+        # curvatures that an assembled Hessian loses to rounding, so do not factorize it here
+        use_dual_barrier(cone) && return false
         update_hess_fact(cone) || return false
     end
     return (cone.hess_fact isa Cholesky)
