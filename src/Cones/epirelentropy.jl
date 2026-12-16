@@ -301,25 +301,81 @@ function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiRelE
     return prod
 end
 
-function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiRelEntropy)
-    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+# H = S' S with O(dim) nonzeros in S: the first row of S is the gradient of z over z,
+# (1 / z, σ', τ'), and each (v, w) pair adds q² + r² + t (q - r)² =
+# (q + r)² / 2 + (t + 1 / 2) (q - r)², with q = dv / v, r = dw / w and t = w / z, so S maps
+# the pair to (q + r) / √2 and √(t + 1 / 2) (q - r); solving with S' first removes the first
+# input entry's multiple of the gradient of z from each pair
+use_sqrt_hess_oracles(arr_dim::Int, cone::EpiRelEntropy) = (arr_dim >= cone.dim)
 
-    @inbounds @views begin
-        u_arr = arr[1, :]
-        u_prod = prod[1, :]
-        v_arr = arr[cone.v_idxs, :]
-        v_prod = prod[cone.v_idxs, :]
-        w_arr = arr[cone.w_idxs, :]
-        w_prod = prod[cone.w_idxs, :]
-        @. u_prod = cone.Hiuu * u_arr
-        mul!(u_prod, v_arr', cone.Hiuv, true, true)
-        mul!(u_prod, w_arr', cone.Hiuw, true, true)
-        mul!(v_prod, cone.Hiuv, u_arr')
-        mul!(w_prod, cone.Hiuw, u_arr')
-        @. v_prod += cone.Hivv * v_arr + cone.Hivw * w_arr
-        @. w_prod += cone.Hivw * v_arr + cone.Hiww * w_arr
+# √(t + 1 / 2) = √((2w + z) / (2z)), scaled so that neither t nor 2z can overflow
+relent_diff_scale(z::T, w::T) where {T <: Real} = sqrt(w / 2 + z / 4) / sqrt(z / 2)
+
+function sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiRelEntropy)
+    @assert cone.grad_updated
+    z = cone.z
+    @views w = cone.point[cone.w_idxs]
+    scal = cone.temp2
+    @. scal = relent_diff_scale(z, w)
+    rt2i = inv(sqrt(eltype(prod)(2)))
+    @inbounds for j in axes(arr, 2)
+        p = arr[1, j] / z
+        for (l, i, k) in zip(1:(cone.w_dim), cone.v_idxs, cone.w_idxs)
+            q = arr[i, j] / cone.point[i]
+            r = arr[k, j] / cone.point[k]
+            p += cone.sigma[l] * arr[i, j] + cone.tau[l] * arr[k, j]
+            prod[i, j] = rt2i * (q + r)
+            prod[k, j] = scal[l] * (q - r)
+        end
+        prod[1, j] = p
     end
+    return prod
+end
 
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat,
+    arr::AbstractVecOrMat,
+    cone::EpiRelEntropy,
+)
+    @assert cone.grad_updated
+    z = cone.z
+    @views w = cone.point[cone.w_idxs]
+    scal = cone.temp2
+    @. scal = relent_diff_scale(z, w)
+    rt2i = inv(sqrt(eltype(prod)(2)))
+    @inbounds for j in axes(arr, 2)
+        y = prod[1, j] = z * arr[1, j]
+        for (l, i, k) in zip(1:(cone.w_dim), cone.v_idxs, cone.w_idxs)
+            a = cone.point[i] * (arr[i, j] - cone.sigma[l] * y)
+            b = cone.point[k] * (arr[k, j] - cone.tau[l] * y)
+            prod[i, j] = rt2i * (a + b)
+            prod[k, j] = (a - b) / (2 * scal[l])
+        end
+    end
+    return prod
+end
+
+# S⁻¹ S⁻ᵀ: each pair keeps its sum and its difference shrinks by z / (z + 2w); the
+# weights w / (z + 2w) and z / (z + 2w) avoid cancelling a pure difference or a small w
+function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiRelEntropy)
+    @assert cone.grad_updated
+    z = cone.z
+    @inbounds for j in axes(arr, 2)
+        y = z * arr[1, j]
+        x = y
+        for (l, i, k) in zip(1:(cone.w_dim), cone.v_idxs, cone.w_idxs)
+            v, w = cone.point[i], cone.point[k]
+            a = v * (arr[i, j] - cone.sigma[l] * y)
+            b = w * (arr[k, j] - cone.tau[l] * y)
+            den = z + 2 * w
+            ab = (w / den) * (a + b)
+            zd = z / den
+            prod[i, j] = v * (ab + zd * a)
+            prod[k, j] = w * (ab + zd * b)
+            x -= cone.sigma[l] * prod[i, j] + cone.tau[l] * prod[k, j]
+        end
+        prod[1, j] = z * x
+    end
     return prod
 end
 

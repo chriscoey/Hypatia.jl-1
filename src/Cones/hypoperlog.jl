@@ -231,13 +231,14 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Hyp
         q = arr[2, j]
         @. @views rw = arr[3:end, j] * w
 
-        trrw = sum(rw)
-        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + trrw) / c1
+        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + sum(rw)) / c1
         c3 = (c2 + ζ * v * p) / ζv
-
-        prod[1, j] = ζ * ((v * (d * p * v + trrw) - d * c2) / ζv + ζ * p) + ϕ * c2
+        @. rw = c3 + ζζvi * rw
+        @. prod[3:end, j] = rw * w
         prod[2, j] = c2
-        @. prod[3:end, j] = (c3 + ζζvi * rw) * w
+        # the first entry takes tr(W⁻¹ Z) = Σ (c3 + ζ / (ζ + v) rᵢ wᵢ) from the computed
+        # block, so the terms of size v / ζ cancel within each entry before the sum
+        prod[1, j] = ζ * (ζ * p) + (ϕ - d) * c2 + v * sum(rw)
     end
 
     return prod

@@ -292,24 +292,27 @@ function inv_hess_prod!(
         svec_to_smat!(w_aux, r, cone.rt2)
         copytri!(w_aux, 'U', true)
 
-        trrw = dot(w, r)
-        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + trrw) / c1
+        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + dot(w, r)) / c1
         c3 = (c2 + ζ * v * p) / ζv
 
-        prod[1, j] = ζ * ((v * (d * p * v + trrw) - d * c2) / ζv + ζ * p) + ϕ * c2
         prod[2, j] = c2
 
-        # W R W as Uᴴ (U R Uᴴ) U, then the Hermitian part: near the boundary of W, two
-        # dense products with W, or reading one triangle, can lose all accuracy for a
-        # Hessian-scaled input (relative error ≥ 1 in the local norm ‖z‖_H = √(z'Hz))
+        # with W = Uᴴ U, the block is Uᴴ Y U for Y = c3 I + ζ / (ζ + v) U R Uᴴ, and the first
+        # entry needs tr(W⁻¹ Uᴴ Y U) = tr(Y); forming Y in these coordinates and reading one
+        # triangle only after the products keeps both accurate near the boundary of W
         rmul!(w_aux, FU')
         lmul!(FU, w_aux)
+        lmul!(ζζvi, w_aux)
+        for i in 1:d
+            w_aux[i, i] += c3
+        end
+        trY = real(tr(w_aux))
         rmul!(w_aux, FU)
         lmul!(FU', w_aux)
         hermitianpart!(w_aux)
         @views prod_w = prod[3:end, j]
         smat_to_svec!(prod_w, w_aux, cone.rt2)
-        axpby!(c3, w, ζζvi, prod_w)
+        prod[1, j] = ζ * (ζ * p) + (ϕ - d) * c2 + v * trY
     end
 
     return prod
