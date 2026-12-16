@@ -274,6 +274,33 @@ function show_time_alloc(
     return
 end
 
+# With slack ζ, the Hessian is ∇ζ ∇ζ' / ζ² plus a matrix with a zero row for u, so for
+# b = c ∇ζ / ζ the inverse Hessian satisfies b' H⁻¹ b = c². Near the boundary the product
+# H⁻¹ b sums terms of size 1 / ζ that cancel; the gradient obeys g' H⁻¹ g = ν
+function test_slack_normal(
+    cone::Cones.Cone{T},
+    point::Vector{T},
+    normal::Vector{T};
+    test_grad::Bool = false,
+) where {T <: Real}
+    Cones.setup_data!(cone)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    grad = Cones.grad(cone)
+    ζ = inv(abs(grad[1]))
+    @test ζ < 2 * sqrt(eps(T))
+
+    c = T(9) / 8
+    b = (c / ζ) * normal
+    @test dot(b, Cones.inv_hess_prod!(zero(b), b, cone)) ≈ c^2 rtol = eps(T)^(3 / 4)
+    if test_grad
+        inv_hess_grad = Cones.inv_hess_prod!(zero(grad), grad, cone)
+        @test dot(grad, inv_hess_grad) ≈ Cones.get_nu(cone) rtol = 10 * sqrt(eps(T))
+    end
+    return
+end
+
 function perturb_scale!(point::Vector{T}, noise::T, scale::T) where {T <: Real}
     if !iszero(noise)
         @. point += 2 * noise * rand(T) - noise
@@ -814,13 +841,24 @@ function show_time_alloc(C::Type{Cones.HypoRootdetTri{T, R}}) where {T, R}
 end
 
 # HypoPerLog
-function test_oracles(C::Type{<:Cones.HypoPerLog})
+function test_oracles(C::Type{Cones.HypoPerLog{T}}) where {T}
     for dw in [1, 2, 5]
         test_oracles(C(2 + dw), init_tol = 1e-5)
     end
     for dw in [15, 40, 100]
         test_oracles(C(2 + dw), init_tol = 1e-1, init_only = true)
     end
+
+    # slack of size √eps
+    v = T(3) / 2
+    w = T[7, 13, 21] / 10
+    ϕ = sum(log(wi / v) for wi in w)
+    u = v * ϕ - sqrt(eps(T))
+    return test_slack_normal(
+        C(2 + length(w)),
+        vcat(u, v, w),
+        vcat(-1, ϕ - length(w), v ./ w),
+    )
 end
 
 function test_barrier(C::Type{<:Cones.HypoPerLog})
@@ -841,6 +879,21 @@ function test_oracles(C::Type{Cones.HypoPerLogdetTri{T, R}}) where {T, R}
     for dW in [8, 12]
         test_oracles(C(2 + Cones.svec_length(R, dW)), init_tol = 1e-1, init_only = true)
     end
+
+    # slack of size √eps
+    dW = 3
+    v = T(3) / 2
+    W = Matrix{R}(T[2 1//2 1//10; 1//2 3//2 3//10; 1//10 3//10 6//5])
+    if R <: Complex
+        W += im * T[0 1//5 1//10; -1//5 0 -1//20; -1//10 1//20 0]
+    end
+    ϕ = logdet_pd(Hermitian(W)) - dW * log(v)
+    u = v * ϕ - sqrt(eps(T))
+    rt2 = sqrt(T(2))
+    w = Cones.smat_to_svec!(zeros(T, Cones.svec_length(R, dW)), W, rt2)
+    Wi = Matrix(inv(Hermitian(W)))
+    normal = vcat(-1, ϕ - dW, Cones.smat_to_svec!(zero(w), v * Wi, rt2))
+    return test_slack_normal(C(2 + length(w)), vcat(u, v, w), normal)
 end
 
 function test_barrier(C::Type{Cones.HypoPerLogdetTri{T, R}}) where {T, R}
@@ -913,13 +966,21 @@ function show_time_alloc(C::Type{<:Cones.EpiPerSepSpectral{<:Cones.MatrixCSqr}})
 end
 
 # EpiRelEntropy
-function test_oracles(C::Type{<:Cones.EpiRelEntropy})
+function test_oracles(C::Type{Cones.EpiRelEntropy{T}}) where {T}
     for dw in [1, 2, 4]
         test_oracles(C(1 + 2 * dw), init_tol = 1e-5)
     end
     for dw in [15, 40, 100]
         test_oracles(C(1 + 2 * dw), init_tol = 1e-1, init_only = true)
     end
+
+    # slack of size √eps
+    v = T[3 // 2, 3 // 4, 5 // 2]
+    w = T[7, 13, 21] / 10
+    lwv = log.(w ./ v)
+    u = dot(w, lwv) + sqrt(eps(T))
+    normal = vcat(1, w ./ v, -(lwv .+ 1))
+    return test_slack_normal(C(1 + 2 * length(w)), vcat(u, v, w), normal, test_grad = true)
 end
 
 function test_barrier(C::Type{Cones.EpiRelEntropy{T}}) where {T}
@@ -949,7 +1010,6 @@ function test_barrier(C::Type{Cones.EpiRelEntropy{T}}) where {T}
     @test Cones.is_feas(cone)
     out = Cones.inv_hess_prod!(zero(dir), T[0, 1, 1], cone)
     @test out[3] ≈ abs2(δ) * (2 + δ) / (1 + 2δ)
-
 
     dw = 2
     function barrier(s)
