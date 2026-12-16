@@ -400,19 +400,28 @@ function get_central_ray_epirelentropy(d::T) where {T <: AbstractFloat}
     end
     counter == maxiter && error("Failed to compute initial point.")
     w = √w2
-    rt = sqrt(w2 + d * w2 * (1 - w2) + d^2 * w2^2 / 4)
-    v = sqrt(1 - d * w2 / 2 + rt)
+    (v2m1, _) = _central_ray_v2m1_relent(w2, d)
+    v = sqrt(1 + v2m1)
+    # positive root of u^2 - D * u - 1 = 0, where D < 0
     D = d * w * log(w / v)
-    u = D / 2 + sqrt(1 + D^2 / 4)
+    u = 2 / (sqrt(4 + D^2) - D)
     return (u, v, w)
 end
 
+# v^2 - 1 = rt - d * w2 / 2 and rt, rationalized to avoid cancellation for large d
+function _central_ray_v2m1_relent(w2, d)
+    a = d * w2 / 2
+    b = w2 * (1 + d * (1 - w2))
+    rt = sqrt(a^2 + b)
+    return (b / (rt + a), rt)
+end
+
 function _newton_ratio_relent(w2, d)
-    rt = sqrt(w2 + d * w2 * (1 - w2) + d^2 * w2^2 / 4)
-    v2 = 1 - d * w2 / 2 + rt
-    f = 1 + (w2 - 1) / (v2 - 1) + log(w2 / v2) / 2
-    dv2 = -d / 2 + (1 + d * (1 - 2w2) + d^2 * w2 / 2) / 2rt
-    df = 1 / (v2 - 1) - (w2 - 1) * dv2 / (v2 - 1)^2 + (1 / w2 - dv2 / v2) / 2
+    (v2m1, rt) = _central_ray_v2m1_relent(w2, d)
+    v2 = 1 + v2m1
+    f = 1 + (w2 - 1) / v2m1 + log(w2 / v2) / 2
+    dv2 = (1 + d * (1 - 2 * w2) - d * v2m1) / (2 * rt)
+    df = 1 / v2m1 - (w2 - 1) * dv2 / v2m1^2 + (1 / w2 - dv2 / v2) / 2
     return f / df
 end
 

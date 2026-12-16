@@ -289,16 +289,23 @@ function get_central_ray_hypoperlog(d::T) where {T <: AbstractFloat}
         end
     end
     counter == maxiter && error("Failed to compute initial point.")
-    u = v * d / 2 - sqrt(2 + v^2 * (d^2 / 4 - 1))
+    (u, _) = _central_ray_u_log(v, d)
     w = sqrt(1 - u * v)
     return (u, v, w)
 end
 
+# negative root u of u^2 - v * d * u + v^2 - 2 = 0 and the square root of its
+# discriminant, rationalized to avoid cancellation for large d
+function _central_ray_u_log(v, d)
+    c = v * d / 2
+    rt = sqrt(c^2 + 2 - v^2)
+    return ((v^2 - 2) / (c + rt), rt)
+end
+
 function _newton_ratio_log(v, d)
-    rt = sqrt(2 + v^2 * (d^2 / 4 - 1))
-    u = v * d / 2 - rt
+    (u, rt) = _central_ray_u_log(v, d)
     f = v^2 - 1 + u * v * d * (log((1 - u * v) / v^2) / 2 - 1)
-    du = d / 2 - v * (d^2 / 4 - 1) / rt
+    du = (2 * v - d * u) / (2 * rt)
     df =
         2 * v +
         d * (v * du + u) * (log((1 - u * v) / v^2) / 2 - 1) +

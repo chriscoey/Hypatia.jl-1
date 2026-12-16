@@ -814,7 +814,20 @@ function show_time_alloc(C::Type{Cones.HypoRootdetTri{T, R}}) where {T, R}
 end
 
 # HypoPerLog
-function test_oracles(C::Type{<:Cones.HypoPerLog})
+# check x = -grad F(x) at the central ray of a long vector, without allocating the cone
+function test_central_ray(ray::Function, neg_grad::Function, T::Type{<:Real})
+    for d in [10^5, 10^6]
+        x = big.(collect(ray(T(d))))
+        @test x ≈ neg_grad(x..., d) rtol = sqrt(eps(T))
+    end
+end
+
+function test_oracles(C::Type{<:Cones.HypoPerLog{T}}) where {T}
+    function neg_grad(u, v, w, d)
+        z = v * d * log(w / v) - u
+        return [-1 / z, (d * log(w / v) - d) / z + 1 / v, (1 + v / z) / w]
+    end
+    test_central_ray(Cones.get_central_ray_hypoperlog, neg_grad, T)
     for dw in [1, 2, 5]
         test_oracles(C(2 + dw), init_tol = 1e-5)
     end
@@ -913,7 +926,12 @@ function show_time_alloc(C::Type{<:Cones.EpiPerSepSpectral{<:Cones.MatrixCSqr}})
 end
 
 # EpiRelEntropy
-function test_oracles(C::Type{<:Cones.EpiRelEntropy})
+function test_oracles(C::Type{<:Cones.EpiRelEntropy{T}}) where {T}
+    function neg_grad(u, v, w, d)
+        z = u - d * w * log(w / v)
+        return [1 / z, w / v / z + 1 / v, 1 / w - (log(w / v) + 1) / z]
+    end
+    test_central_ray(Cones.get_central_ray_epirelentropy, neg_grad, T)
     for dw in [1, 2, 4]
         test_oracles(C(1 + 2 * dw), init_tol = 1e-5)
     end
