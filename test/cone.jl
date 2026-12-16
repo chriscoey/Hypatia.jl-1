@@ -56,7 +56,7 @@ function test_oracles(
     @test Cones.get_proxsqr(cone, one(T), false) <= dim # sum proximity
 
     # feasibility is invariant to positive scaling
-    for t in (eps(T), inv(eps(T)))
+    for t in (eps(T)^2, inv(eps(T))^2)
         Cones.load_point(cone, t * point)
         Cones.load_dual_point(cone, t * dual_point)
         Cones.reset_data(cone)
