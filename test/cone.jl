@@ -975,12 +975,10 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     @test Δ3[3, 4, 5] ≈ dd3(λ[3:5]...) rtol = 1e-12
     @test Cones.Δ4_ij!(zeros(T, 5, 5), 2, 1, Δ3, λ)[3, 4] ≈ dd4(λ[1:4]...) rtol = 1e-8
     @test Cones.Δ4_ij!(zeros(T, 5, 5), 2, 3, Δ3, λ)[1, 4] ≈ dd4(λ[1:4]...) rtol = 1e-8
-    # near the boundary, where the slack is 1e-10 relative to the relative entropy, so
-    # rounding the slack limits the local accuracy of the inverse Hessian to about 1e-6
+    # near the boundary, where the slack is 1e-10 relative to the relative entropy
     T == Float64 || return
-    Random.seed!(1)
-    V = exp(new_herm(randn(T, dw), dW, R))
-    W = exp(new_herm(randn(T, dw), dW, R))
+    V = Hermitian(R[2 1 0; 1 2 1; 0 1 2])
+    W = Hermitian(R[4 1 0; 1 2 1; 0 1 1])
     point = zeros(T, 1 + 2 * dw)
     Cones.smat_to_svec!(view(point, 1 .+ (1:dw)), V, sqrt(T(2)))
     Cones.smat_to_svec!(view(point, (2 + dw):length(point)), W, sqrt(T(2)))
@@ -994,11 +992,20 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     Cones.reset_data(cone)
     Cones.load_point(cone, point)
     @test Cones.is_feas(cone)
-    # the inverse Hessian maps the gradient to minus the point, which has local norm √ν
-    e = big.(Cones.inv_hess_prod!(zero(point), Cones.grad(cone), cone)) + x
-    chunk = ForwardDiff.Chunk{1}()
-    H = ForwardDiff.hessian(barrier, x, ForwardDiff.HessianConfig(barrier, x, chunk))
-    @test sqrt(dot(e, H * e) / Cones.get_nu(cone)) < 1e-3
+    # local norm of inv_hess_prod!(grad) + point, which is zero in exact arithmetic
+    function inv_hess_err()
+        e = big.(Cones.inv_hess_prod!(zero(point), Cones.grad(cone), cone)) + x
+        f(t) = barrier(x + t * e)
+        eHe = ForwardDiff.derivative(s -> ForwardDiff.derivative(f, s), zero(BigFloat))
+        return sqrt(eHe / Cones.get_nu(cone))
+    end
+    Cones.grad(cone)
+    @test Cones.update_hess_fact(cone)
+    @test inv_hess_err() < 1e-3
+    # recomputing the Hessian keeps the cached factorization
+    Cones.update_hess(cone)
+    @test cone.hess_fact_updated
+    @test inv_hess_err() < 1e-3
     return
 end
 
