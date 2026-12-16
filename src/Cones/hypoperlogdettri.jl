@@ -292,11 +292,9 @@ function inv_hess_prod!(
         svec_to_smat!(w_aux, r, cone.rt2)
         copytri!(w_aux, 'U', true)
 
-        trrw = dot(w, r)
-        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + trrw) / c1
+        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + dot(w, r)) / c1
         c3 = (c2 + ζ * v * p) / ζv
 
-        prod[1, j] = ζ * ((v * (d * p * v + trrw) - d * c2) / ζv + ζ * p) + ϕ * c2
         prod[2, j] = c2
 
         # W R W as Uᴴ (U R Uᴴ) U, then the Hermitian part: near the boundary of W, two
@@ -310,6 +308,9 @@ function inv_hess_prod!(
         @views prod_w = prod[3:end, j]
         smat_to_svec!(prod_w, w_aux, cone.rt2)
         axpby!(c3, w, ζζvi, prod_w)
+        # the first entry is formed from the computed block: tr(W⁻¹ Z) sums its entries
+        # elementwise, so that the terms of size v / ζ cancel before they are added
+        prod[1, j] = ζ^2 * p + (ϕ - d) * c2 + v * dot(cone.Wi_vec, prod_w)
     end
 
     return prod

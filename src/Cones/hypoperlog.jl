@@ -214,34 +214,31 @@ function update_inv_hess(cone::HypoPerLog)
     return cone.inv_hess
 end
 
-# eliminate u: the (v, w) block solves against arr plus arr[1] times the gradient of ζ,
-# then u follows from the computed (v, w) part, so no term of size 1 / ζ cancels
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::HypoPerLog)
     @assert cone.grad_updated
     v = cone.point[2]
     @views w = cone.point[3:end]
     d = length(w)
     ζ = cone.ζ
-    σ = cone.ϕ - d
+    ϕ = cone.ϕ
     ζv = ζ + v
-    c1 = d * v + ζv
+    ζζvi = ζ / ζv
+    c1 = ζv / v + d
+    rw = cone.tempw
 
     @inbounds for j in 1:size(arr, 2)
         p = arr[1, j]
-        q = arr[2, j] + σ * p
-        s = zero(eltype(prod))
-        for i in 1:d
-            s += w[i] * arr[2 + i, j] + v * p
-        end
-        c2 = v^2 * (ζv * q + s) / c1
-        t = zero(eltype(prod))
-        for i in 1:d
-            h = arr[2 + i, j] + v * p / w[i]
-            prod[2 + i, j] = w[i] * (ζ * w[i] * h + c2) / ζv
-            t += prod[2 + i, j] / w[i]
-        end
+        q = arr[2, j]
+        @. @views rw = arr[3:end, j] * w
+
+        c2 = v * (ζv * (ϕ * p + q) - d * ζ * p + sum(rw)) / c1
+        c3 = (c2 + ζ * v * p) / ζv
+        @. rw = c3 + ζζvi * rw
+        @. prod[3:end, j] = rw * w
         prod[2, j] = c2
-        prod[1, j] = ζ^2 * p + σ * c2 + v * t
+        # the first entry is formed from the computed block, summed elementwise so that the
+        # terms of size v / ζ cancel before they are added
+        prod[1, j] = ζ^2 * p + (ϕ - d) * c2 + v * sum(rw)
     end
 
     return prod
