@@ -385,35 +385,31 @@ function inv_hess_nz_idxs_col_tril(cone::EpiRelEntropy, j::Int)
     return (j == 1 ? (1:(cone.dim)) : (j <= (1 + cone.w_dim) ? [j, j + cone.w_dim] : [j]))
 end
 
+# with x = log(v / w) and g = u * w, the central ray satisfies v^2 = 1 + g,
+# w^2 = 1 - (1 - x) * g and u^2 + d * g * x = 1, so g = expm1(2x) / (1 + (1 - x) * exp(2x));
+# the last residual is increasing and convex in x on (0, 1], with its root below
+# 1 / sqrt(1 + d), so Newton from that bound decreases monotonically to the root
 function get_central_ray_epirelentropy(d::T) where {T <: AbstractFloat}
-    w2 = (1 - 1 / sqrt(4d) + 1 / 4d)^2
+    x = inv(sqrt(1 + d))
     tol = sqrt(eps(T))
-    maxiter = 2ceil(log2(-log2(tol)))
-    counter = 0
-    while counter < maxiter
-        counter += 1
-        step = _newton_ratio_relent(w2, d)
-        w2 -= step
-        if abs(step) < tol
+    for _ in 1:(2 * ceil(Int, log2(precision(T))) + 2)
+        p = expm1(2x)
+        e = 1 + p
+        den = 1 + (1 - x) * e
+        g = p / den
+        a = g * e / (1 + g)
+        f = g * (a + d * x) - 1
+        dg = e * (e + 3 - 2x) / den^2
+        df = g * (2a + d) + dg * (d * x + a * (2 + g) / (1 + g))
+        step = f / df
+        x -= step
+        if abs(step) <= tol * x
             break
         end
     end
-    counter == maxiter && error("Failed to compute initial point.")
-    w = √w2
-    rt = sqrt(w2 + d * w2 * (1 - w2) + d^2 * w2^2 / 4)
-    v = sqrt(1 - d * w2 / 2 + rt)
-    D = d * w * log(w / v)
-    u = D / 2 + sqrt(1 + D^2 / 4)
-    return (u, v, w)
-end
-
-function _newton_ratio_relent(w2, d)
-    rt = sqrt(w2 + d * w2 * (1 - w2) + d^2 * w2^2 / 4)
-    v2 = 1 - d * w2 / 2 + rt
-    f = 1 + (w2 - 1) / (v2 - 1) + log(w2 / v2) / 2
-    dv2 = -d / 2 + (1 + d * (1 - 2w2) + d^2 * w2 / 2) / 2rt
-    df = 1 / (v2 - 1) - (w2 - 1) * dv2 / (v2 - 1)^2 + (1 / w2 - dv2 / v2) / 2
-    return f / df
+    g = expm1(2x) / (1 + (1 - x) * exp(2x))
+    w = sqrt(1 - (1 - x) * g)
+    return (g / w, sqrt(1 + g), w)
 end
 
 function pretty_name(cone::EpiRelEntropy)
