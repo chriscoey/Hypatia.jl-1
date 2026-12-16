@@ -67,6 +67,7 @@ function test_oracles(
     Cones.load_dual_point(cone, dual_point)
     Cones.reset_data(cone)
     @test Cones.is_feas(cone)
+    @test Cones.grad(cone) == -dual_point
 
     # test centrality of initial point
     if isfinite(init_tol)
