@@ -143,19 +143,6 @@ function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiNorm
     return prod
 end
 
-function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiNormEucl)
-    @assert cone.is_feas
-
-    @inbounds for j in 1:size(prod, 2)
-        @views pa = dot(cone.point, arr[:, j])
-        @. @views prod[:, j] = pa * cone.point
-    end
-    @. @views prod[1, :] -= cone.dist * arr[1, :]
-    @. @views prod[2:end, :] += cone.dist * arr[2:end, :]
-
-    return prod
-end
-
 function sqrt_hess_prod!(
     prod::AbstractVecOrMat{T},
     arr::AbstractVecOrMat{T},
@@ -203,28 +190,6 @@ function inv_sqrt_hess_prod!(
     end
 
     return prod
-end
-
-function dder3(cone::EpiNormEucl, dir::AbstractVector)
-    @assert cone.grad_updated
-    dim = cone.dim
-    dder3 = cone.dder3
-    point = cone.point
-    u = point[1]
-    u_dir = dir[1]
-    @views w = point[2:end]
-    @views w_dir = dir[2:end]
-
-    jdotpd = u * u_dir - dot(w, w_dir)
-    hess_prod!(dder3, dir, cone)
-    dotdHd = -dot(dir, dder3)
-    dotpHd = dot(point, dder3)
-    dder3 .*= jdotpd
-    @. @views dder3[2:end] += dotdHd * w + dotpHd * w_dir
-    dder3[1] += -dotdHd * u - dotpHd * u_dir
-    dder3 ./= 2 * cone.dist
-
-    return dder3
 end
 
 pretty_name(cone::EpiNormEucl) = "Euclidean norm"
