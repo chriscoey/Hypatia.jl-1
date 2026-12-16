@@ -1006,6 +1006,14 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     Cones.update_hess(cone)
     @test cone.hess_fact_updated
     @test inv_hess_err() < 1e-3
+    # where 1 + 1/z rounds to 1/z, the cached factorization reports the same result
+    cone = C(3)
+    Cones.setup_data!(cone)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, T[2^-54, 1, 1])
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.update_hess_fact(cone) == Cones.update_hess_fact(cone)
     return
 end
 
