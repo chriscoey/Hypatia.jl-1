@@ -929,6 +929,7 @@ function test_barrier(C::Type{Cones.EpiRelEntropy{T}}) where {T}
     Cones.setup_data!(cone)
     Cones.load_point(cone, T[δ, 1, 1])
     @test Cones.is_feas(cone)
+    Cones.grad(cone)
     dir = T[0, 1, -1]
     ref = T[-2, 1, -1] .* (δ / (δ + 2))
     @test Cones.inv_hess_prod!(zero(dir), dir, cone) ≈ ref
@@ -939,6 +940,7 @@ function test_barrier(C::Type{Cones.EpiRelEntropy{T}}) where {T}
     Cones.reset_data(cone)
     Cones.load_point(cone, T[δ, 3, 3])
     @test Cones.is_feas(cone)
+    Cones.grad(cone)
     dir ./= 3
     ref = T[-2, 1, -1] .* (9 * dir[2] * δ / (δ + 6))
     @test Cones.inv_hess_prod!(zero(dir), dir, cone) ≈ ref
@@ -947,6 +949,7 @@ function test_barrier(C::Type{Cones.EpiRelEntropy{T}}) where {T}
     Cones.reset_data(cone)
     Cones.load_point(cone, T[1 + δ * log(δ), 1, δ])
     @test Cones.is_feas(cone)
+    Cones.grad(cone)
     out = Cones.inv_hess_prod!(zero(dir), T[0, 1, 1], cone)
     @test out[3] ≈ abs2(δ) * (2 + δ) / (1 + 2δ)
 
