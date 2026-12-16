@@ -275,35 +275,38 @@ function dder3(cone::HypoPerLog{T}, dir::AbstractVector{T}) where {T <: Real}
     return dder3
 end
 
+# with t = log(w / v), the central ray has closed forms in t, and t is the root of
+# r(t) = (1 + d(1 - t)) (1 + d(1 - t) e - d t m) - m^2, where e = exp(2t), m = e - 1
 function get_central_ray_hypoperlog(d::T) where {T <: AbstractFloat}
-    v = 0.553978 + 0.251124 / d
+    # the root of t + (1 - 2t) exp(2t), which is the limit of t as d → ∞
+    t = T(0.5906297618500837)
     tol = sqrt(eps(T))
     maxiter = 2ceil(log2(-log2(tol)))
     counter = 0
     while counter < maxiter
         counter += 1
-        step = _newton_ratio_log(v, d)
-        v -= step
+        step = _newton_ratio_log(t, d)
+        t -= step
         if abs(step) < tol
             break
         end
     end
     counter == maxiter && error("Failed to compute initial point.")
-    u = v * d / 2 - sqrt(2 + v^2 * (d^2 / 4 - 1))
-    w = sqrt(1 - u * v)
-    return (u, v, w)
+    a = d * (1 - t)
+    den = 1 + a * exp(2t)
+    v = sqrt((1 + a) / den)
+    u = -expm1(2t) / den / v
+    return (u, v, v * exp(t))
 end
 
-function _newton_ratio_log(v, d)
-    rt = sqrt(2 + v^2 * (d^2 / 4 - 1))
-    u = v * d / 2 - rt
-    f = v^2 - 1 + u * v * d * (log((1 - u * v) / v^2) / 2 - 1)
-    du = d / 2 - v * (d^2 / 4 - 1) / rt
-    df =
-        2 * v +
-        d * (v * du + u) * (log((1 - u * v) / v^2) / 2 - 1) +
-        u * d * (-2 + u * v - v^2 * du) / (2 - 2 * u * v)
-    return f / df
+function _newton_ratio_log(t, d)
+    e = exp(2t)
+    m = expm1(2t)
+    a = 1 + d * (1 - t)
+    b = 1 + d * (t + (1 - 2t) * e)
+    r = a * b - m^2
+    dr = a * d * (1 - 4t * e) - d * b - 4 * m * e
+    return r / dr
 end
 
 pretty_name(cone::HypoPerLog) = (use_dual_barrier(cone) ? "dual " : "") * "sum-log"

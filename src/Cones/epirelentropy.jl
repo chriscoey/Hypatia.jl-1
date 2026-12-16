@@ -385,35 +385,37 @@ function inv_hess_nz_idxs_col_tril(cone::EpiRelEntropy, j::Int)
     return (j == 1 ? (1:(cone.dim)) : (j <= (1 + cone.w_dim) ? [j, j + cone.w_dim] : [j]))
 end
 
+# with x = log(v / w), the central ray has closed forms in x, and x is the root of
+# r(x) = (2 - x) (1 + (1 - x) e - d x m) - m^2, where e = exp(2x), m = e - 1
 function get_central_ray_epirelentropy(d::T) where {T <: AbstractFloat}
-    w2 = (1 - 1 / sqrt(4d) + 1 / 4d)^2
+    # an upper bound on the root
+    x = inv(sqrt(1 + d))
     tol = sqrt(eps(T))
     maxiter = 2ceil(log2(-log2(tol)))
     counter = 0
     while counter < maxiter
         counter += 1
-        step = _newton_ratio_relent(w2, d)
-        w2 -= step
-        if abs(step) < tol
+        step = _newton_ratio_relent(x, d)
+        x -= step
+        if abs(step) < tol * x
             break
         end
     end
     counter == maxiter && error("Failed to compute initial point.")
-    w = √w2
-    rt = sqrt(w2 + d * w2 * (1 - w2) + d^2 * w2^2 / 4)
-    v = sqrt(1 - d * w2 / 2 + rt)
-    D = d * w * log(w / v)
-    u = D / 2 + sqrt(1 + D^2 / 4)
-    return (u, v, w)
+    g = expm1(2x) / (1 + (1 - x) * exp(2x))
+    v = sqrt(1 + g)
+    w = v / exp(x)
+    return (g / w, v, w)
 end
 
-function _newton_ratio_relent(w2, d)
-    rt = sqrt(w2 + d * w2 * (1 - w2) + d^2 * w2^2 / 4)
-    v2 = 1 - d * w2 / 2 + rt
-    f = 1 + (w2 - 1) / (v2 - 1) + log(w2 / v2) / 2
-    dv2 = -d / 2 + (1 + d * (1 - 2w2) + d^2 * w2 / 2) / 2rt
-    df = 1 / (v2 - 1) - (w2 - 1) * dv2 / (v2 - 1)^2 + (1 / w2 - dv2 / v2) / 2
-    return f / df
+function _newton_ratio_relent(x, d)
+    e = exp(2x)
+    m = expm1(2x)
+    a = 2 - x
+    b = 1 + (1 - x) * e - d * x * m
+    r = a * b - m^2
+    dr = a * (e * (1 - 2x) - d * (m + 2x * e)) - b - 4 * m * e
+    return r / dr
 end
 
 function pretty_name(cone::EpiRelEntropy)
