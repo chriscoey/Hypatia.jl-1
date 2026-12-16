@@ -440,6 +440,22 @@ function test_oracles(C::Type{Cones.PosSemidefTri{T, R}}) where {T, R}
     for dW in [1, 2, 3, 5]
         test_oracles(C(Cones.svec_length(R, dW)))
     end
+
+    # the explicit inverse Hessian only needs a feasible point, with or without a
+    # gradient at a previous point
+    cone = C(Cones.svec_length(R, 2))
+    Cones.setup_data!(cone)
+    basis = Matrix{T}(I, cone.dim, cone.dim)
+    point = zeros(T, cone.dim)
+    off = (R <: Complex ? R(1, 1) : one(R))
+    for z in (off, -off)
+        Cones.smat_to_svec!(point, R[2 z; conj(z) 2], cone.rt2)
+        Cones.reset_data(cone)
+        Cones.load_point(cone, point)
+        @test Cones.is_feas(cone)
+        @test Cones.inv_hess(cone) ≈ Cones.inv_hess_prod!(similar(basis), basis, cone)
+        Cones.grad(cone)
+    end
 end
 
 function test_barrier(C::Type{Cones.PosSemidefTri{T, R}}) where {T, R}

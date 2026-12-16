@@ -34,7 +34,6 @@ mutable struct PosSemidefTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     inv_hess::Symmetric{T, Matrix{T}}
 
     mat::Matrix{R}
-    mat2::Matrix{R}
     mat3::Matrix{R}
     mat4::Matrix{R}
     inv_mat::Matrix{R}
@@ -66,7 +65,6 @@ function setup_extra_data!(
     cone::PosSemidefTri{T, R},
 ) where {T <: Real, R <: RealOrComplex{T}}
     cone.mat = zeros(R, cone.side, cone.side)
-    cone.mat2 = zero(cone.mat)
     cone.mat3 = zero(cone.mat)
     cone.mat4 = zero(cone.mat)
     cone.inv_mat = zero(cone.mat)
@@ -90,8 +88,7 @@ function update_feas(cone::PosSemidefTri)
     @assert !cone.feas_updated
 
     svec_to_smat!(cone.mat, cone.point, cone.rt2)
-    copyto!(cone.mat2, cone.mat)
-    cone.fact_mat = cholesky!(Hermitian(cone.mat2, :U), check = false)
+    cone.fact_mat = cholesky!(Hermitian(cone.mat, :U), check = false)
     cone.is_feas = isposdef(cone.fact_mat)
 
     cone.feas_updated = true
@@ -109,7 +106,6 @@ function update_grad(cone::PosSemidefTri)
     inv_fact!(cone.inv_mat, cone.fact_mat)
     smat_to_svec!(cone.grad, cone.inv_mat, cone.rt2)
     cone.grad .*= -1
-    copytri!(cone.mat, 'U', true)
 
     cone.grad_updated = true
     return cone.grad
@@ -127,7 +123,10 @@ end
 function update_inv_hess(cone::PosSemidefTri)
     @assert is_feas(cone)
     isdefined(cone, :inv_hess) || alloc_inv_hess!(cone)
-    symm_kron!(cone.inv_hess.data, cone.mat, cone.rt2)
+    # the point matrix has been overwritten by its factorization
+    svec_to_smat!(cone.mat4, cone.point, cone.rt2)
+    copytri!(cone.mat4, 'U', true)
+    symm_kron!(cone.inv_hess.data, cone.mat4, cone.rt2)
     cone.inv_hess_updated = true
     return cone.inv_hess
 end
