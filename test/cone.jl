@@ -975,20 +975,30 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     @test Δ3[3, 4, 5] ≈ dd3(λ[3:5]...) rtol = 1e-12
     @test Cones.Δ4_ij!(zeros(T, 5, 5), 2, 1, Δ3, λ)[3, 4] ≈ dd4(λ[1:4]...) rtol = 1e-8
     @test Cones.Δ4_ij!(zeros(T, 5, 5), 2, 3, Δ3, λ)[1, 4] ≈ dd4(λ[1:4]...) rtol = 1e-8
-    # near the boundary, where the slack is 1e-8 relative to the relative entropy, so
-    # rounding the slack limits the inverse Hessian's local accuracy to about 1e-8
+    # near the boundary, where the slack is 1e-10 relative to the relative entropy, so
+    # rounding the slack limits the local accuracy of the inverse Hessian to about 1e-6
     T == Float64 || return
     Random.seed!(1)
+    V = exp(new_herm(randn(T, dw), dW, R))
+    W = exp(new_herm(randn(T, dw), dW, R))
     point = zeros(T, 1 + 2 * dw)
-    point[2:end] = randn(T, 2 * dw)
-    V = new_herm(point[1 .+ (1:dw)], dW, R)^2 + I
-    W = new_herm(point[(2 + dw):end], dW, R)^2 + I
     Cones.smat_to_svec!(view(point, 1 .+ (1:dw)), V, sqrt(T(2)))
     Cones.smat_to_svec!(view(point, (2 + dw):length(point)), W, sqrt(T(2)))
-    Vb = new_herm(big.(point[1 .+ (1:dw)]), dW, R)
-    Wb = new_herm(big.(point[(2 + dw):end]), dW, R)
-    point[1] = (1 + 1e-8) * real(dot(Wb, log(Wb) - log(Vb)))
-    @test local_norm_errors(C(length(point)), barrier, point).inv_hess < 1e-4
+    x = big.(point)
+    Vb = new_herm(x[1 .+ (1:dw)], dW, R)
+    Wb = new_herm(x[(2 + dw):end], dW, R)
+    point[1] = (1 + 1e-10) * real(dot(Wb, log(Wb) - log(Vb)))
+    x[1] = point[1]
+    cone = C(length(point))
+    Cones.setup_data!(cone)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    # the inverse Hessian maps the gradient to minus the point, which has local norm √ν
+    e = big.(Cones.inv_hess_prod!(zero(point), Cones.grad(cone), cone)) + x
+    chunk = ForwardDiff.Chunk{1}()
+    H = ForwardDiff.hessian(barrier, x, ForwardDiff.HessianConfig(barrier, x, chunk))
+    @test sqrt(dot(e, H * e) / Cones.get_nu(cone)) < 1e-3
     return
 end
 
