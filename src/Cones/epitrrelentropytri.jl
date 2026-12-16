@@ -268,9 +268,12 @@ function update_hess_aux(cone::EpiTrRelEntropyTri)
     return cone.hess_aux_updated
 end
 
-function update_hess(cone::EpiTrRelEntropyTri)
+function update_hess(cone::EpiTrRelEntropyTri{T}) where {T <: Real}
     cone.hess_aux_updated || update_hess_aux(cone)
     isdefined(cone, :hess) || alloc_hess!(cone)
+    if !isdefined(cone, :hess_fact_mat)
+        cone.hess_fact_mat = Symmetric(zeros(T, cone.dim, cone.dim), :U)
+    end
     rt2 = cone.rt2
     V_idxs = cone.V_idxs
     W_idxs = cone.W_idxs
@@ -287,37 +290,59 @@ function update_hess(cone::EpiTrRelEntropyTri)
     mat = cone.mat
     mat2 = cone.mat2
     mat3 = cone.mat3
-    H = cone.hess.data
 
-    # u
-    H[1, 1] = abs2(zi)
-    @. H[1, V_idxs] = zi * dzdV
-    @. H[1, W_idxs] = zi * dzdW
+    # the Hessian is a a' + [0 0; 0 M] with a = (1/z, dzdV, dzdW) and M
+    # positive definite; keep M for update_hess_fact, since subtracting the
+    # outer product from the stored Hessian cancels M near the boundary
+    M = cone.hess_fact_mat.data
 
     # vv
     d2zdV2!(d2zdV2, V_vecs, cone.Wsim_Δ3, mat, mat2, mat3, rt2)
-
-    @. d2zdV2 *= -1
-    @views Hvv = H[V_idxs, V_idxs]
-    symm_kron!(Hvv, cone.Vi, rt2)
-    mul!(Hvv, dzdV, dzdV', true, true)
-    @. Hvv += zi * d2zdV2
+    @views Mvv = M[V_idxs, V_idxs]
+    symm_kron!(Mvv, cone.Vi, rt2)
+    @. Mvv -= zi * d2zdV2
 
     # vw
     eig_dot_kron!(d2zdVW, Δ2_V, V_vecs, mat, mat2, mat3, rt2)
-    @views Hvw = H[V_idxs, W_idxs]
-    @. Hvw = -zi * d2zdVW
-    mul!(Hvw, dzdV, dzdW', true, true)
+    @. @views M[V_idxs, W_idxs] = -zi * d2zdVW
 
     # ww
     eig_dot_kron!(d2zdW2, Δ2_W, W_vecs, mat, mat2, mat3, rt2)
-    @views Hww = H[W_idxs, W_idxs]
-    symm_kron!(Hww, cone.Wi, rt2)
-    mul!(Hww, dzdW, dzdW', true, true)
-    @. Hww += zi * d2zdW2
+    @views Mww = M[W_idxs, W_idxs]
+    symm_kron!(Mww, cone.Wi, rt2)
+    @. Mww += zi * d2zdW2
+
+    H = cone.hess.data
+    copyto!(H, M)
+    H[1, 1] = abs2(zi)
+    @. H[1, V_idxs] = zi * dzdV
+    @. H[1, W_idxs] = zi * dzdW
+    @views mul!(H[V_idxs, V_idxs], dzdV, dzdV', true, true)
+    @views mul!(H[V_idxs, W_idxs], dzdV, dzdW', true, true)
+    @views mul!(H[W_idxs, W_idxs], dzdW, dzdW', true, true)
 
     cone.hess_updated = true
     return cone.hess
+end
+
+function update_hess_fact(cone::EpiTrRelEntropyTri)
+    cone.hess_fact_updated && return true
+    cone.hess_updated || update_hess(cone)
+    # the Hessian is U' U with U = [1/z dzdV' dzdW'; 0 R] and M = R' R
+    U = cone.hess_fact_mat.data
+    @views fact = cholesky!(Hermitian(U[2:end, 2:end], :U), check = false)
+    if !issuccess(fact)
+        # M lost definiteness to rounding: use the generic fallback
+        cone.hess_fact = posdef_fact_copy!(cone.hess_fact_mat, cone.hess, false)
+        cone.hess_fact_updated = true
+        return issuccess(cone.hess_fact)
+    end
+    U[1, 1] = inv(cone.z)
+    @. @views U[1, cone.V_idxs] = cone.dzdV
+    @. @views U[1, cone.W_idxs] = cone.dzdW
+    cone.hess_fact = Cholesky(U, 'U', 0)
+    cone.hess_fact_updated = true
+    return true
 end
 
 function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiTrRelEntropyTri)
