@@ -922,7 +922,35 @@ function test_oracles(C::Type{<:Cones.EpiRelEntropy})
     end
 end
 
-function test_barrier(C::Type{<:Cones.EpiRelEntropy})
+function test_barrier(C::Type{Cones.EpiRelEntropy{T}}) where {T}
+    # Applying the rounded sparse inverse loses the small pair difference.
+    δ = T(2)^(-div(3 * precision(T), 4)) / 3
+    cone = C(3)
+    Cones.setup_data!(cone)
+    Cones.load_point(cone, T[δ, 1, 1])
+    @test Cones.is_feas(cone)
+    dir = T[0, 1, -1]
+    ref = T[-2, 1, -1] .* (δ / (δ + 2))
+    @test Cones.inv_hess_prod!(zero(dir), dir, cone) ≈ ref
+    dirs = hcat(dir, -dir)
+    @test Cones.inv_hess_prod!(zero(dirs), dirs, cone) ≈ hcat(ref, -ref)
+
+    # The products 3*(1/3) have nonzero rounding errors of opposite signs.
+    Cones.reset_data(cone)
+    Cones.load_point(cone, T[δ, 3, 3])
+    @test Cones.is_feas(cone)
+    dir ./= 3
+    ref = T[-2, 1, -1] .* (9 * dir[2] * δ / (δ + 6))
+    @test Cones.inv_hess_prod!(zero(dir), dir, cone) ≈ ref
+
+    # A small weight requires preserving the individual right-hand sides.
+    Cones.reset_data(cone)
+    Cones.load_point(cone, T[1 + δ * log(δ), 1, δ])
+    @test Cones.is_feas(cone)
+    out = Cones.inv_hess_prod!(zero(dir), T[0, 1, 1], cone)
+    @test out[3] ≈ abs2(δ) * (2 + δ) / (1 + 2δ)
+
+
     dw = 2
     function barrier(s)
         (u, v, w) = (s[1], s[2:(1 + dw)], s[(2 + dw):end])

@@ -302,24 +302,32 @@ function hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiRelE
 end
 
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::EpiRelEntropy)
-    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
-
-    @inbounds @views begin
-        u_arr = arr[1, :]
-        u_prod = prod[1, :]
-        v_arr = arr[cone.v_idxs, :]
-        v_prod = prod[cone.v_idxs, :]
-        w_arr = arr[cone.w_idxs, :]
-        w_prod = prod[cone.w_idxs, :]
-        @. u_prod = cone.Hiuu * u_arr
-        mul!(u_prod, v_arr', cone.Hiuv, true, true)
-        mul!(u_prod, w_arr', cone.Hiuw, true, true)
-        mul!(v_prod, cone.Hiuv, u_arr')
-        mul!(w_prod, cone.Hiuw, u_arr')
-        @. v_prod += cone.Hivv * v_arr + cone.Hivw * w_arr
-        @. w_prod += cone.Hivw * v_arr + cone.Hiww * w_arr
+    @assert cone.is_feas
+    z = cone.z
+    # After eliminating the slack, the scaled pair has diagonal 1 + w/z
+    # and off-diagonal -w/z. Its inverse preserves the mean and scales
+    # the difference by z/(z + 2w). Keep that difference for the first row.
+    @inbounds for j in axes(arr, 2)
+        b = arr[1, j]
+        du = z * (z * b)
+        for (l, i, k) in zip(eachindex(cone.lwv), cone.v_idxs, cone.w_idxs)
+            v, w = cone.point[i], cone.point[k]
+            L = cone.lwv[l]
+            u = fma(L, b, arr[k, j])
+            m = fma(v, arr[i, j], -w * b)
+            n = w * (u + b)
+            # In m + n the two terms involving w*b cancel exactly.
+            wu = w * u
+            s = fma(v, arr[i, j], wu) + fma(w, u, -wu)
+            den = inv(z / 4 + w / 2)
+            r = (z / 4) * den
+            shift = (w * den) * (s / 4)
+            prod[i, j] = v * (r * m + shift)
+            prod[k, j] = w * (r * n + shift)
+            du += fma(L, prod[k, j], -w * (r * (m - n)))
+        end
+        prod[1, j] = du
     end
-
     return prod
 end
 
