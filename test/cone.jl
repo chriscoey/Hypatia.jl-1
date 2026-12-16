@@ -55,6 +55,19 @@ function test_oracles(
     @test Cones.get_proxsqr(cone, one(T), true) <= 1 # max proximity
     @test Cones.get_proxsqr(cone, one(T), false) <= dim # sum proximity
 
+    # feasibility is invariant to positive scaling
+    for t in (eps(T), inv(eps(T)))
+        Cones.load_point(cone, t * point)
+        Cones.load_dual_point(cone, t * dual_point)
+        Cones.reset_data(cone)
+        @test Cones.is_feas(cone)
+        @test Cones.is_dual_feas(cone)
+    end
+    Cones.load_point(cone, point)
+    Cones.load_dual_point(cone, dual_point)
+    Cones.reset_data(cone)
+    @test Cones.is_feas(cone)
+
     # test centrality of initial point
     if isfinite(init_tol)
         @test point ≈ dual_point atol = init_tol rtol = init_tol
