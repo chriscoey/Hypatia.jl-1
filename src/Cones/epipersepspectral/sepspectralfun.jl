@@ -104,8 +104,10 @@ The negative power function ``x \\to -x^p`` parametrized by ``p \\in (0, 1)``
 """
 struct NegPower01SSF{R <: Real} <: SepSpectralFun
     p::R
-    NegPower01SSF(p::R) where {R <: Real} = (@assert 0 < p < 1; new{R}(p))
+    NegPower01SSF{R}(p::R) where {R <: Real} = (@assert 0 < p < 1; new{R}(p))
 end
+
+NegPower01SSF(p::R) where {R <: Real} = NegPower01SSF{R}(p)
 
 function h_val(xs::Vector{T}, h::NegPower01SSF) where {T <: Real}
     p = T(h.p)
@@ -157,8 +159,10 @@ The power function ``x \\to x^p`` parametrized by ``p \\in (1, 2]``. Note for
 """
 struct Power12SSF{R <: Real} <: SepSpectralFun
     p::R
-    Power12SSF(p::R) where {R <: Real} = (@assert 1 < p <= 2; new{R}(p))
+    Power12SSF{R}(p::R) where {R <: Real} = (@assert 1 < p <= 2; new{R}(p))
 end
+
+Power12SSF(p::R) where {R <: Real} = Power12SSF{R}(p)
 
 function h_val(xs::Vector{T}, h::Power12SSF) where {T <: Real}
     p = T(h.p)
