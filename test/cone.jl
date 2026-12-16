@@ -649,10 +649,26 @@ function show_time_alloc(C::Type{Cones.EpiNormSpectralTri{T, R}}) where {T, R}
 end
 
 # EpiNormSpectral
-function test_oracles(C::Type{<:Cones.EpiNormSpectral})
+function test_oracles(C::Type{Cones.EpiNormSpectral{T, R}}) where {T, R}
     for (dr, ds) in [(1, 1), (1, 2), (2, 2), (2, 4), (3, 4)]
         test_oracles(C(dr, ds))
     end
+
+    # near the boundary, with a singular value that W * W' cannot resolve
+    cone = C(2, 3)
+    Cones.setup_data!(cone)
+    a = cbrt(eps(T))^2
+    function dual_feas(u, W)
+        dual_point = zeros(T, Cones.dimension(cone))
+        dual_point[1] = u
+        @views Cones.vec_copyto!(dual_point[2:end], Matrix{R}(W))
+        Cones.load_dual_point(cone, dual_point)
+        return Cones.is_dual_feas(cone)
+    end
+    # singular values sqrt(2) and sqrt(2) * a
+    @test !dual_feas(sqrt(T(2)) * (1 + a / 2), [1 a 0; 1 -a 0])
+    # rank one with nuclear norm 5 * 13
+    @test dual_feas(65 * (1 + a), [15 36 0; 20 48 0])
 end
 
 function test_barrier(C::Type{Cones.EpiNormSpectral{T, R}}) where {T, R}
