@@ -35,7 +35,6 @@ mutable struct PSDSparseCholmodCache{T <: BlasReal, R <: RealOrComplex{T}} <:
     supers::Vector{Int}
     super_map::Vector{Int}
     parents::Vector{Int}
-    ancestors::Vector{Vector{Int}}
     num_cols::Vector{Int}
     num_rows::Vector{Int}
     J_rows::Vector{Vector{Int}}
@@ -68,16 +67,13 @@ function setup_extra_data!(
     side = cone.side
     dim_R = length(cone.row_idxs)
 
-    fake_point = [R(l) for l in 1:dim_R]
-    sparse_point =
-        cache.sparse_point = CHOLMOD.Sparse(
-            Hermitian(sparse(cone.row_idxs, cone.col_idxs, fake_point, side, side), :L),
-        )
-    sparse_point_map = cache.sparse_point_map = zeros(Int, dim_R)
-    sx_ptr = Ptr{R}(unsafe_load(sparse_point.ptr).x)
-    for l in 1:dim_R
-        sparse_point_map[Int(unsafe_load(sx_ptr, l))] = l
-    end
+    # CHOLMOD stores the lower triangle in the compressed column order of the matrix of
+    # coordinate labels, which gives the position of each coordinate in the CHOLMOD data
+    labels = sparse(cone.row_idxs, cone.col_idxs, 1:dim_R, side, side)
+    @assert nnz(labels) == dim_R # a repeated coordinate would be summed
+    cache.sparse_point_map = invperm(nonzeros(labels))
+    point_mat = SparseMatrixCSC(side, side, labels.colptr, labels.rowval, ones(R, dim_R))
+    sparse_point = cache.sparse_point = CHOLMOD.Sparse(Hermitian(point_mat, :L))
     CHOLMOD.@cholmod_param supernodal = 2 begin
         cache.symb_mat = CHOLMOD.symbolic(sparse_point, postorder = true)
     end
@@ -118,17 +114,6 @@ function setup_extra_data!(
             parents[k] = kparent
         end
     end
-    ancestors = cache.ancestors = [Int[] for k in 1:num_super]
-    for k in 1:num_super
-        curr = k
-        while true
-            push!(ancestors[k], curr)
-            curr = parents[curr]
-            if curr == 0
-                break
-            end
-        end
-    end
 
     num_cols = cache.num_cols = Vector{Int}(undef, num_super)
     num_rows = cache.num_rows = Vector{Int}(undef, num_super)
@@ -163,13 +148,13 @@ function setup_extra_data!(
 
         if num_row > num_col
             # setup relative indices in frontal matrix
-            rel_idx = rel_idxs[k]
-            k_par = parents[k]
-            I_k = J_k[(num_col + 1):end]
-            for (idx_i, i) in enumerate(I_k), (idx_j, j) in enumerate(J_rows[k_par])
-                if i == j
-                    push!(rel_idx, (idx_i, idx_j))
-                end
+            rel_idx = resize!(rel_idxs[k], num_below)
+            J_par = J_rows[parents[k]]
+            for i in 1:num_below
+                row = J_k[num_col + i]
+                j = searchsortedfirst(J_par, row)
+                @assert J_par[j] == row
+                rel_idx[i] = (i, j)
             end
         end
     end
@@ -187,7 +172,8 @@ function setup_extra_data!(
         end
         super = super_map[col]
         J = J_rows[super]
-        row_idx = findfirst(r -> r == row, J)
+        row_idx = searchsortedfirst(J, row)
+        @assert J[row_idx] == row
         col_idx = col - supers[super] + 1
         map_blocks[i] = (super, row_idx, col_idx, row != col, swapped)
     end
@@ -296,6 +282,16 @@ function update_grad(
     return cone.grad
 end
 
+# the supernodes on the path from a supernode to the root of the supernode tree, in order
+struct _SupernodePath
+    parents::Vector{Int}
+    start::Int
+end
+
+function Base.iterate(path::_SupernodePath, k::Int = path.start)
+    return iszero(k) ? nothing : (k, path.parents[k])
+end
+
 # for each column in identity, get hess prod to build explicit hess
 function update_hess(cone::PosSemidefTriSparse{PSDSparseCholmod})
     @assert cone.grad_updated
@@ -309,6 +305,7 @@ function update_hess(cone::PosSemidefTriSparse{PSDSparseCholmod})
     H_idx_j = 1
     @inbounds for (j, (super_j, row_idx_j, col_idx_j, scal_j, swapped_j)) in
                   enumerate(cache.map_blocks)
+        path = _SupernodePath(cache.parents, super_j)
         for H_block in temp_blocks
             H_block .= 0
         end
@@ -316,8 +313,8 @@ function update_hess(cone::PosSemidefTriSparse{PSDSparseCholmod})
         if cone.is_complex
             # real part j
             temp_blocks[super_j][row_idx_j, col_idx_j] = (scal_j ? invrt2 : 1)
-            _hess_step1(cone, cache.ancestors[super_j])
-            _hess_step2(cone, cache.ancestors[super_j], false)
+            _hess_step1(cone, path)
+            _hess_step2(cone, path, false)
             out_blocks = _hess_step3(cone)
             H_idx_i = 1
             for i in 1:j
@@ -342,8 +339,8 @@ function update_hess(cone::PosSemidefTriSparse{PSDSparseCholmod})
                     H_block .= 0
                 end
                 temp_blocks[super_j][row_idx_j, col_idx_j] = (scal_j ? invrt2 : 1) * im
-                _hess_step1(cone, cache.ancestors[super_j])
-                _hess_step2(cone, cache.ancestors[super_j], false)
+                _hess_step1(cone, path)
+                _hess_step2(cone, path, false)
                 out_blocks = _hess_step3(cone)
                 H_idx_i = 1
                 for i in 1:j
@@ -366,8 +363,8 @@ function update_hess(cone::PosSemidefTriSparse{PSDSparseCholmod})
             end
         else
             temp_blocks[super_j][row_idx_j, col_idx_j] = (scal_j ? invrt2 : 1)
-            _hess_step1(cone, cache.ancestors[super_j])
-            _hess_step2(cone, cache.ancestors[super_j], false)
+            _hess_step1(cone, path)
+            _hess_step2(cone, path, false)
             out_blocks = _hess_step3(cone)
 
             for i in 1:j
@@ -409,7 +406,7 @@ end
 
 function _hess_step1(
     cone::PosSemidefTriSparse{PSDSparseCholmod},
-    supernode_list::AbstractVector{Int},
+    supernode_list::Union{AbstractUnitRange{Int}, _SupernodePath},
 )
     @assert cone.grad_updated
     cache = get_cache(cone)
@@ -454,7 +451,7 @@ end
 
 function _hess_step2(
     cone::PosSemidefTriSparse{PSDSparseCholmod},
-    supernode_list::AbstractVector{Int},
+    supernode_list::Union{AbstractUnitRange{Int}, _SupernodePath},
     save_L_pr::Bool,
 )
     cache = get_cache(cone)

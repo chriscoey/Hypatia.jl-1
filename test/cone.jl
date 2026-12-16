@@ -491,6 +491,9 @@ function test_barrier(
 ) where {T}
     dW = 20
     (row_idxs, col_idxs) = rand_sppsd_pattern(dW)
+    # the coordinates may be in any order
+    perm = Random.randperm(length(row_idxs))
+    (row_idxs, col_idxs) = (row_idxs[perm], col_idxs[perm])
     invrt2 = inv(sqrt(T(2)))
     function barrier(s)
         scal_s = copy(s)
@@ -521,6 +524,8 @@ function test_barrier(
     end
     dW = 20
     (row_idxs, col_idxs) = rand_sppsd_pattern(dW)
+    perm = Random.randperm(length(row_idxs))
+    (row_idxs, col_idxs) = (row_idxs[perm], col_idxs[perm])
     barrier(s) = -logdet_pd(smat(s, dW, row_idxs, col_idxs))
     test_barrier(C(dW, row_idxs, col_idxs), barrier)
     # near the boundary (smallest eigenvalue 1e-8), on a smaller pattern
