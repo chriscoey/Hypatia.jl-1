@@ -200,8 +200,11 @@ function use_sqrt_hess_oracles(arr_dim::Int, cone::Cone)
         (arr_dim < dimension(cone)) && return false # array is small
         update_hess_fact(cone) || return false
     end
-    return (cone.hess_fact isa Cholesky)
+    return is_hess_root(cone.hess_fact)
 end
+
+# whether the Hessian factorization is U' U with a triangular U, for the sqrt oracles
+is_hess_root(fact::Factorization) = (fact isa Cholesky)
 
 # only use if use_sqrt_hess_oracles is true
 function sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cone)
