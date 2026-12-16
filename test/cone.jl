@@ -675,6 +675,9 @@ function test_oracles(C::Type{Cones.EpiNormSpectral{T, R}}) where {T, R}
     # small singular values that would be rounded away after the largest
     s = 2 / eps(T)
     @test !dual_feas(s + 2, Diagonal(T[s, 1, 1, 1, 1]))
+    @test dual_feas(s + 4, Diagonal(T[s, 1, 1, 1]))
+    # the margin is absolute, as in the screens: a gap of eps(T) / 2 is rejected
+    @test !dual_feas(T(13) / 2 * eps(T), eps(T) * T[4 0 0; 0 2 0])
 end
 
 function test_barrier(C::Type{Cones.EpiNormSpectral{T, R}}) where {T, R}

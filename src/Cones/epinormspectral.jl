@@ -176,9 +176,10 @@ function is_dual_feas(cone::EpiNormSpectral{T}) where {T <: Real}
     (u - frob > eps(T)) || return false
 
     # final feasibility check: nuc = sum of singular values of W
-    # (forming W*W' can lose those below sqrt(eps(T)) * opnorm(W)),
-    # summed from the smallest so that they are not rounded away
-    return (u - sum(reverse!(svdvals!(W))) > eps(T))
+    # (forming W*W' can lose those below sqrt(eps(T)) * opnorm(W));
+    # subtract the largest from u first, then the rest summed from the smallest
+    s = reverse!(svdvals!(W))
+    return (u - pop!(s) - sum(s) > eps(T))
 end
 
 function update_grad(cone::EpiNormSpectral{T}) where {T}
