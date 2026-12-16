@@ -135,7 +135,7 @@ end
 function update_feas(cone::DoublyNonnegativeTri{T}) where {T}
     @assert !cone.feas_updated
 
-    if all(>(eps(T)), cone.point)
+    if all(>(0), cone.point)
         svec_to_smat!(cone.mat, cone.point, cone.rt2)
         copyto!(cone.mat2, cone.mat)
         cone.fact_mat = cholesky!(Symmetric(cone.mat2, :U), check = false)

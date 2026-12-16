@@ -103,10 +103,10 @@ function update_feas(cone::EpiRelEntropy{T}) where {T}
     @views v = cone.point[cone.v_idxs]
     @views w = cone.point[cone.w_idxs]
 
-    if all(>(eps(T)), v) && all(>(eps(T)), w)
+    if all(>(0), v) && all(>(0), w)
         @. cone.lwv = log(w / v)
         cone.z = u - dot(w, cone.lwv)
-        cone.is_feas = (cone.z > eps(T))
+        cone.is_feas = (cone.z > 0)
     else
         cone.is_feas = false
     end
@@ -120,8 +120,8 @@ function is_dual_feas(cone::EpiRelEntropy{T}) where {T}
     @views v = cone.dual_point[cone.v_idxs]
     @views w = cone.dual_point[cone.w_idxs]
 
-    if all(>(eps(T)), v) && u > eps(T)
-        return all(u * (1 + log(vi / u)) + wi > eps(T) for (vi, wi) in zip(v, w))
+    if all(>(0), v) && u > 0
+        return all(u * (1 + log(vi / u)) + wi > 0 for (vi, wi) in zip(v, w))
     end
 
     return false

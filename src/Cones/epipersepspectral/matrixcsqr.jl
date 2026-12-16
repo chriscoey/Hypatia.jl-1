@@ -104,7 +104,7 @@ function update_feas(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
     v = cone.point[2]
 
     cone.is_feas = false
-    if v > eps(T)
+    if v > 0
         w = viw_X = cache.viw_X
         # try cholesky before eigdecomp
         svec_to_smat!(w, cone.w_view, cache.rt2)
@@ -113,10 +113,10 @@ function update_feas(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
             svec_to_smat!(w, cone.w_view, cache.rt2)
             w ./= v
             viw_λ = cache.viw_λ = update_eigen!(viw_X)
-            if all(>(eps(T)), viw_λ)
+            if all(>(0), viw_λ)
                 cache.ϕ = h_val(viw_λ, cone.h)
                 cache.ζ = cone.point[1] - v * cache.ϕ
-                cone.is_feas = (cache.ζ > eps(T))
+                cone.is_feas = (cache.ζ > 0)
             end
         end
     end
@@ -127,7 +127,7 @@ end
 
 function is_dual_feas(cone::EpiPerSepSpectral{MatrixCSqr{T, R}}) where {T, R}
     u = cone.dual_point[1]
-    (u < eps(T)) && return false
+    (u <= 0) && return false
     @views w = cone.dual_point[3:end]
 
     cache = get_cache(cone)
@@ -142,7 +142,7 @@ function is_dual_feas(cone::EpiPerSepSpectral{MatrixCSqr{T, R}}) where {T, R}
     svec_to_smat!(uiw, w, cache.rt2)
     uiw ./= u
     uiw_λ = eigvals!(Hermitian(uiw, :U))
-    return (cone.dual_point[2] - u * h_conj(uiw_λ, cone.h) > eps(T))
+    return (cone.dual_point[2] - u * h_conj(uiw_λ, cone.h) > 0)
 end
 
 function update_grad(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}

@@ -75,10 +75,10 @@ function update_feas(cone::EpiPerSquare{T}) where {T}
     u = cone.point[1]
     v = cone.point[2]
 
-    if u > eps(T) && v > eps(T)
+    if u > 0 && v > 0
         @views w = cone.point[3:end]
         cone.dist = u * v - sum(abs2, w) / 2
-        cone.is_feas = (cone.dist > eps(T))
+        cone.is_feas = (cone.dist > 0)
     else
         cone.is_feas = false
     end
@@ -91,9 +91,9 @@ function is_dual_feas(cone::EpiPerSquare{T}) where {T}
     u = cone.dual_point[1]
     v = cone.dual_point[2]
 
-    if u > eps(T) && v > eps(T)
+    if u > 0 && v > 0
         @views w = cone.dual_point[3:end]
-        return (u * v - sum(abs2, w) / 2 > eps(T))
+        return (u * v - sum(abs2, w) / 2 > 0)
     end
 
     return false

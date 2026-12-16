@@ -129,7 +129,7 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
     u = cone.point[1]
     cone.feas_updated = true
     cone.is_feas = false
-    (u > eps(T)) || return false
+    (u > 0) || return false
     @views W = vec_copyto!(cone.w1, cone.point[2:end])
 
     # fast bounds:
@@ -145,11 +145,11 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
 
     # lower bounds
     lb = max(max(frob, op1) / rtd1, opinf / rtd2)
-    (u - lb > eps(T)) || return false
+    (u - lb > 0) || return false
 
     # upper bounds
     ub = min(frob, sqrt(op1 * opinf))
-    if u - ub < eps(T)
+    if u - ub <= 0
         # use fast Cholesky-based feasibility check, rescale W*W' by inv(u)
         Z = mul!(cone.U1, W, W', -inv(u), false)
         @inbounds for i in 1:(cone.d1)
@@ -160,25 +160,25 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
 
     # compute SVD and final feasibility check
     cone.W_svd = svd(W, full = false) # TODO in place
-    cone.is_feas = (u - maximum(cone.W_svd.S) > eps(T))
+    cone.is_feas = (u - maximum(cone.W_svd.S) > 0)
 
     return cone.is_feas
 end
 
 function is_dual_feas(cone::EpiNormSpectral{T}) where {T <: Real}
     u = cone.dual_point[1]
-    (u > eps(T)) || return false
+    (u > 0) || return false
     @views W = vec_copyto!(cone.w1, cone.dual_point[2:end])
 
     # fast bounds: frob <= nuc <= frob * rtd1
     frob = norm(W, 2)
-    (u - sqrt(T(cone.d1)) * frob > eps(T)) && return true
-    (u - frob > eps(T)) || return false
+    (u - sqrt(T(cone.d1)) * frob > 0) && return true
+    (u - frob > 0) || return false
 
     # final feasibility check: nuc = tr(sqrt(W*W')), rescale W*W' by inv(u)
     mul!(cone.U1, W, W', inv(u), false)
     λ = eigvals!(Hermitian(cone.U1, :U))
-    return (sqrt(u) - sum(sqrt(abs(λ_i)) for λ_i in λ) > eps(T))
+    return (sqrt(u) - sum(sqrt(abs(λ_i)) for λ_i in λ) > 0)
 end
 
 function update_grad(cone::EpiNormSpectral{T}) where {T}
