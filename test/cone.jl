@@ -872,7 +872,7 @@ function test_oracles(C::Type{Cones.EpiNormInf{T, R}}) where {T, R}
     # entry: the steep direction u - |w₁| and a random direction against BigFloat, and
     # logarithmic homogeneity
     dw = 4
-    gap = eps(T)^(3 / 4)
+    gap = eps(T)^(T(3) / 4)
     w = R[1, -1, 0, 1 // 3]
     point = vcat(1 + gap, Cones.vec_copyto!(zeros(T, Cones.vec_length(R, dw)), w))
     cone = C(length(point))
@@ -881,7 +881,12 @@ function test_oracles(C::Type{Cones.EpiNormInf{T, R}}) where {T, R}
     steep = zero(point)
     steep[1] = 1
     steep[2] = -1
-    for r in (steep, randn(T, length(point)))
+    # large opposite steep parts on both binding entries, whose sum with the first entry
+    # rounds unless compensated
+    pair = zero(point)
+    pair[1] = T(1) / 10
+    pair[2] = pair[2 + Cones.vec_length(R, 1)] = inv(eps(T))^(T(2) / 3)
+    for r in (steep, pair, randn(T, length(point)))
         ref = big_quad_form(cone, cone_big, identity, point, r)
         @test sum(abs2, Cones.sqrt_hess_prod!(zero(r), r, cone)) ≈ ref rtol = sqrt(eps(T))
         ref = big_quad_form(cone, cone_big, identity, point, r; inv = true)
