@@ -81,7 +81,6 @@ mutable struct EpiTrRelEntropyTri{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     VWvd::Vector{T}
     rtD::Vector{T}
     K::Matrix{T}
-    S::Symmetric{T, Matrix{T}}
     fact_dzdV::Vector{T}
     fact_dzdW::Vector{T}
 
@@ -421,7 +420,6 @@ function alloc_hess_fact!(cone::EpiTrRelEntropyTri{T}) where {T <: Real}
     vw_dim = cone.vw_dim
     cone.rtD = zeros(T, vw_dim)
     cone.K = zeros(T, vw_dim, vw_dim)
-    cone.S = Symmetric(zeros(T, vw_dim, vw_dim), :U)
     cone.hess_fact_mat = Symmetric(zeros(T, vw_dim, vw_dim), :U)
     cone.fact_dzdV = zeros(T, vw_dim)
     cone.fact_dzdW = zeros(T, vw_dim)
@@ -443,7 +441,8 @@ function update_hess_fact(
     Λ = cone.tempvec
     rtD = cone.rtD
     K = cone.K
-    S = cone.S.data
+    # update_hess overwrites d2zdV2 before reading it
+    S = cone.d2zdV2
     mat = cone.mat
     mat2 = cone.mat2
     Wsim_Δ3 = cone.Wsim_Δ3
@@ -476,7 +475,7 @@ function update_hess_fact(
 
     @. K *= zi * Λ / rtD'
     mul!(S, K, K', -1, true)
-    S_fact = posdef_fact_copy!(cone.hess_fact_mat, cone.S, false)
+    S_fact = posdef_fact_copy!(cone.hess_fact_mat, Symmetric(S, :U), false)
     cone.hess_fact = EpiTrRelEntropyTriHessFact(
         cone.z,
         copyto!(cone.fact_dzdV, cone.dzdV),
@@ -510,7 +509,6 @@ end
 function LinearAlgebra.ldiv!(F::EpiTrRelEntropyTriHessFact, arr::AbstractVecOrMat)
     size(arr, 1) == size(F, 1) || throw(DimensionMismatch())
     cone = F.cone
-    x = cone.tempvec
     arr_V = selectdim(arr, 1, cone.V_idxs)
     arr_W = selectdim(arr, 1, cone.W_idxs)
 
@@ -519,10 +517,8 @@ function LinearAlgebra.ldiv!(F::EpiTrRelEntropyTriHessFact, arr::AbstractVecOrMa
     mul!(arr_W, F.K', arr_V, true, true)
     arr_W ./= F.rtD
     @inbounds for col in 1:size(arr, 2)
-        @views copyto!(x, arr_V[:, col])
-        @views eig_rotate!(arr_V[:, col], x, F.V_vecs, cone)
-        @views copyto!(x, arr_W[:, col])
-        @views eig_rotate!(arr_W[:, col], x, F.W_vecs, cone)
+        @views eig_rotate!(arr_V[:, col], arr_V[:, col], F.V_vecs, cone)
+        @views eig_rotate!(arr_W[:, col], arr_W[:, col], F.W_vecs, cone)
         @views arr[1, col] =
             F.z * (arr[1, col] - dot(F.dzdV, arr_V[:, col]) - dot(F.dzdW, arr_W[:, col]))
     end
@@ -826,7 +822,11 @@ function log_dd_series(x::NTuple{N, T}) where {N, T <: Real}
         h4, h3, h2, h1 = h3, h2, h1, h
     end
 
-    return (isodd(n) ? s : -s) / m^n
+    # m^n can overflow or underflow where the divided difference does not
+    for _ in 1:n
+        s /= m
+    end
+    return (isodd(n) ? s : -s)
 end
 
 # TODO consider refactor with eig_dot_kron!
@@ -931,7 +931,8 @@ function Δ4_ij!(
         # λ is sorted, so a and c are the indices of the extreme points
         a = min(i, k)
         c = max(j, l)
-        (b1, b2) = minmax(max(i, k), min(j, l))
+        b1 = max(i, k)
+        b2 = min(j, l)
         t = if 4 * (λ[c] - λ[a]) < (λ[i] + λ[j] + λ[k] + λ[l]) / 4
             log_dd_series((λ[i], λ[j], λ[k], λ[l]))
         else

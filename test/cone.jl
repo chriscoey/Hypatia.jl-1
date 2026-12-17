@@ -964,30 +964,32 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     s = 4 * sqrt(floatmax(T))
     λ = sort(T[1e8, 1e-12, 1 + 1e-9, 1.00001e-12, s, 1, inv(s)])
     dd(a, b) = (a == b ? inv(big(a)) : (log(big(a)) - log(big(b))) / (big(a) - big(b)))
+    # references with 512 bits, which T = BigFloat needs
+    ref(f, x...) = setprecision(() -> f(x...), BigFloat, 512)
     Δ2 = Cones.Δ2!(zeros(T, 7, 7), λ)
-    @test all(isapprox.(Δ2, dd.(λ, λ'), rtol = 10 * eps(T)))
+    @test all(isapprox.(Δ2, ref.(dd, λ, λ'), rtol = 10 * eps(T)))
     # Δ3 and Δ4 at partly clustered eigenvalues, with gaps on both sides of the cutoffs
     dd3(a, b, c) = (dd(a, b) - dd(b, c)) / (big(a) - big(c))
     dd4(a, b, c, d) = (dd3(a, b, c) - dd3(b, c, d)) / (big(a) - big(d))
     λ = T[1, 1 + 3e-3, 1 + 3.1e-3, 1 + 3.1001e-3, 1 + 3.1002e-3]
     Δ3 = Cones.Δ3!(zeros(T, 5, 5, 5), Cones.Δ2!(zeros(T, 5, 5), λ), λ)
     tol = 32 * eps(T)
-    @test Δ3[1, 1, 2] ≈ dd3(λ[1], λ[1], λ[2]) rtol = tol
-    @test Δ3[2, 3, 4] ≈ dd3(λ[2:4]...) rtol = tol
-    @test Δ3[3, 4, 5] ≈ dd3(λ[3:5]...) rtol = tol
-    @test Cones.Δ4_ij!(zeros(T, 5, 5), 1, 2, Δ3, λ)[3, 4] ≈ dd4(λ[1:4]...) rtol = tol
-    @test Cones.Δ4_ij!(zeros(T, 5, 5), 2, 3, Δ3, λ)[1, 4] ≈ dd4(λ[1:4]...) rtol = tol
-    @test Cones.Δ4_ij!(zeros(T, 5, 5), 3, 4, Δ3, λ)[2, 5] ≈ dd4(λ[2:5]...) rtol = tol
+    @test Δ3[1, 1, 2] ≈ ref(dd3, λ[1], λ[1], λ[2]) rtol = tol
+    @test Δ3[2, 3, 4] ≈ ref(dd3, λ[2:4]...) rtol = tol
+    @test Δ3[3, 4, 5] ≈ ref(dd3, λ[3:5]...) rtol = tol
+    @test Cones.Δ4_ij!(zeros(T, 5, 5), 1, 2, Δ3, λ)[3, 4] ≈ ref(dd4, λ[1:4]...) rtol = tol
+    @test Cones.Δ4_ij!(zeros(T, 5, 5), 2, 3, Δ3, λ)[1, 4] ≈ ref(dd4, λ[1:4]...) rtol = tol
+    @test Cones.Δ4_ij!(zeros(T, 5, 5), 3, 4, Δ3, λ)[2, 5] ≈ ref(dd4, λ[2:5]...) rtol = tol
     # Δ3 and Δ4 on both sides of their series cutoff, a spread of a quarter of the mean
     for μ in (T[1, 1.1, 1.2, 1.24], T[1, 1.1, 1.2, 1.3])
         Δ3_μ = Cones.Δ3!(zeros(T, 4, 4, 4), Cones.Δ2!(zeros(T, 4, 4), μ), μ)
-        @test Δ3_μ[1, 3, 4] ≈ dd3(μ[[1, 3, 4]]...) rtol = tol
-        @test Cones.Δ4_ij!(zeros(T, 4, 4), 1, 2, Δ3_μ, μ)[3, 4] ≈ dd4(μ...) rtol = 4tol
+        @test Δ3_μ[1, 3, 4] ≈ ref(dd3, μ[[1, 3, 4]]...) rtol = tol
+        @test Cones.Δ4_ij!(zeros(T, 4, 4), 1, 2, Δ3_μ, μ)[3, 4] ≈ ref(dd4, μ...) rtol = 4tol
     end
     # Δ4 over the widest gap, with k and l below i and j
     μ = T[1, 1 + 1e-6, 1 + 2e-6, 2]
     Δ3_μ = Cones.Δ3!(zeros(T, 4, 4, 4), Cones.Δ2!(zeros(T, 4, 4), μ), μ)
-    @test Cones.Δ4_ij!(zeros(T, 4, 4), 3, 4, Δ3_μ, μ)[1, 2] ≈ dd4(μ...) rtol = 4tol
+    @test Cones.Δ4_ij!(zeros(T, 4, 4), 3, 4, Δ3_μ, μ)[1, 2] ≈ ref(dd4, μ...) rtol = 4tol
     # near the boundary, where the slack is 1e-10 relative to the relative entropy
     T == Float64 || return
     V = Hermitian(R[2 1 0; 1 2 1; 0 1 2])
@@ -1058,24 +1060,23 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     @test Cones.use_sqrt_hess_oracles(3, cone)
     @test_throws DimensionMismatch Cones.sqrt_hess_prod!(zeros(T, 4), ones(T, 4), cone)
     @test_throws DimensionMismatch Cones.inv_sqrt_hess_prod!(zeros(T, 4), ones(T, 4), cone)
+    # at z near eps(T), rounding can leave the Schur complement indefinite
+    Cones.reset_data(cone)
+    Cones.load_point(cone, T[5 * 2.0 ^ -58, 1, 1])
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test Cones.update_hess_fact(cone)
+    @test !(cone.hess_fact.S_fact isa Cholesky)
+    @test !Cones.use_sqrt_hess_oracles(3, cone)
+    # equal eigenvalues whose squares overflow
+    point = fill(T(2)^512, 3)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    @test Cones.is_feas(cone)
+    g = Cones.grad(cone)
+    @test point[1] * Cones.hess_prod!(zero(point), point, cone) ≈ T[1, 2, 0] atol = tol
+    @test Cones.inv_hess_prod!(zero(point), g, cone) ≈ -point rtol = tol
     R <: Real || return
-    # at V = W and z near eps(T), rounding can leave the Schur complement indefinite
-    v = zeros(T, 3)
-    Cones.smat_to_svec!(v, T[3 1; 1 1], sqrt(T(2)))
-    num_indef = 0
-    for k in 50:62
-        cone = C(7)
-        Cones.setup_data!(cone)
-        Cones.reset_data(cone)
-        Cones.load_point(cone, vcat(T(2)^-k, v, v))
-        @test Cones.is_feas(cone)
-        Cones.grad(cone)
-        if Cones.update_hess_fact(cone) && !(cone.hess_fact.S_fact isa Cholesky)
-            num_indef += 1
-            @test !Cones.use_sqrt_hess_oracles(7, cone)
-        end
-    end
-    @test num_indef > 0
     # clustered eigenvalues near the boundary, where the squared proximity of these dual
     # points (computed with 512 bits) exceeds the step search's bound 0.99^2
     for (b, h, t, prox) in ((1.00001, 0.4, 0.75, 1.76508), (1.000014, 0, 0.9, 1.62002))
