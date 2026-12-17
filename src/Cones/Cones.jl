@@ -218,6 +218,115 @@ function inv_sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone
     return prod
 end
 
+# weighted-variance root: for positive weights α, d > 0 and β ≥ 0, with D = d + β α and
+# q = α ./ sqrt.(D), R = (I - β q q' / (1 + σ)) Diagonal(sqrt.(D)) satisfies
+# R'R = Diagonal(d) + β (Diagonal(α) - α α') when σ² = 1 - β q'q > 0; d and D may be
+# scalars. The weights sum to 1 only up to rounding, Σ α = 1 + e, so σ² = Σ α d / D - e;
+# returns (σ², e)
+function variance_root_data(α, d, D)
+    e = _sum_minus_one(α)
+    return (_bsum((α_i, d_i, D_i) -> α_i * d_i / D_i, α, d, D) - e, e)
+end
+
+# (t, err) with s + a = t + err exactly (Knuth's TwoSum)
+function _two_sum(s::T, a::T) where {T <: Real}
+    t = s + a
+    z = t - s
+    return (t, (s - (t - z)) + (a - z))
+end
+
+# Σ α - 1, from a compensated sum within a few ulps of 1, so subtracting 1 is exact
+function _sum_minus_one(α::AbstractVector{T}) where {T <: Real}
+    s = c = zero(T)
+    @inbounds for a in α
+        (s, err) = _two_sum(s, a)
+        c += err
+    end
+    return (s - 1) + c
+end
+
+# y = R a, as sqrt.(D) (a - ā) + (d + σ D) / (1 + σ) ā ./ sqrt.(D), given ā = α'a as a
+# pair (hi, lo) from _dot2, whose low part carries e for a constant a; y may alias a
+function variance_root_prod!(y::AbstractVector, a::AbstractVector, ā, d, D, σ)
+    (ā_hi, ā_lo) = ā
+    @. y = sqrt(D) * ((a - ā_hi) - ā_lo) + (d + σ * D) / (1 + σ) / sqrt(D) * ā_hi
+    return y
+end
+
+# y = R⁻ᵀ b, where sumb = Σ b is computed by the caller before forming the rounded b, so
+# β α'(b ./ D) = sumb - d'(b ./ D) needs no cancelling sum; y may alias b
+function variance_root_inv_adj!(y::AbstractVector, b::AbstractVector, sumb, α, d, D, σ)
+    t = (sumb - _bsum((d_i, b_i, D_i) -> d_i * b_i / D_i, d, b, D)) / (σ * (1 + σ))
+    @. y = (b + α * t) / sqrt(D)
+    return y
+end
+
+_bsum(f, args...) = sum(Broadcast.instantiate(Broadcast.broadcasted(f, args...)))
+
+# x0 y0 + x'real(y) with compensated accuracy (Ogita, Rump and Oishi's Dot2), as the pair
+# (hi, lo)
+function _dot2(
+    x::AbstractVector{T},
+    y::AbstractVector,
+    x0::T = zero(T),
+    y0::T = zero(T),
+) where {T <: Real}
+    s = x0 * y0
+    c = fma(x0, y0, -s)
+    @inbounds for i in eachindex(x, y)
+        y_i = real(y[i])
+        p = x[i] * y_i
+        (s, err) = _two_sum(s, p)
+        c += err + fma(x[i], y_i, -p)
+    end
+    return _two_sum(s, c)
+end
+
+# v = p ./ u, and α'v as a pair (hi, lo) with the remainder α'(p ./ u - v) of the rounded
+# quotients; v may alias p
+function _quotient_dot2!(v::AbstractVector{T}, α, p, u) where {T <: Real}
+    r = zero(T)
+    @inbounds for i in eachindex(v, α, p, u)
+        q = p[i] / u[i]
+        r = fma(α[i], fma(-q, u[i], p[i]) / u[i], r)
+        v[i] = q
+    end
+    (hi, lo) = _dot2(α, v)
+    return (hi, lo, r)
+end
+
+# the multiple a of x that the uniform-power cones' forward roots remove from h, so radial
+# directions do not cancel in the slack row: the value nearest zero between the ratios
+# hᵢ / xᵢ over u (if nonzero) and the diagonal of W, indexed by idxs, so h - a x grows none
+# of those entries. HypoGeoMean removes a x from every entry, as its whitening divides each
+# by its own wᵢ and does not amplify the removal's rounding; HypoRootdetTri's whitening
+# would amplify it by up to cond(W), so there h - a x gives only the slack row's mean
+function radial_multiple(x::AbstractVector{T}, h::AbstractVector{T}, idxs) where {T <: Real}
+    (lo, hi) = extrema(i -> h[i] / x[i], Iterators.filter(i -> !iszero(x[i]), idxs))
+    return clamp(zero(T), lo, hi)
+end
+
+# (ϕ (m + m_lo) - p) / ζ with ϕ m - p rounded once, after scaling ϕ, p and ζ by the power
+# of two that brings ζ into [1, 2): exact, and ϕ m stays within a factor 2 of ϕ m / ζ
+function _slack_quotient(ϕ::T, m::T, p::T, ζ::T, m_lo::T = zero(T)) where {T <: Real}
+    k = -exponent(ζ)
+    ϕ = ldexp(ϕ, k)
+    return (fma(ϕ, m, -ldexp(p, k)) + ϕ * m_lo) / ldexp(ζ, k)
+end
+
+# (ϕ b₁ + Σᵢ₌₂ xᵢ bᵢ) / d, the mean part of the uniform-power cones' inverse root, whose
+# terms can cancel
+function uniform_dual_mean(cone::Cone, b::AbstractVector, d::Int)
+    @views first(_dot2(cone.point[2:end], b[2:end], cone.ϕ, b[1])) / d
+end
+
+# the midpoint of the range of real(v); subtracted before a mean, the mean sums small
+# residuals rather than nearly equal large values
+function midrange(v::AbstractVector)
+    (lo, hi) = extrema(real, v)
+    return lo / 2 + hi / 2
+end
+
 update_hess_aux(cone::Cone) = nothing
 
 function update_use_hess_prod_slow(cone::Cone{T}) where {T <: Real}
