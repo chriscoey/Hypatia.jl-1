@@ -894,6 +894,15 @@ function test_oracles(C::Type{Cones.GeneralizedPower{T}}) where {T}
     cone_big = Cones.GeneralizedPower{BigFloat}(ones(BigFloat, 3), 1)
     ref = big_quad_form(cone, cone_big, c -> (c.α .= cone.α), x, x)
     @test sum(abs2, Cones.sqrt_hess_prod!(zero(x), x, cone)) ≈ ref rtol = sqrt(eps(T))
+    # stored powers summing to 1 + 4 eps: at gap 2 eps the variance is not positive, so the
+    # roots are declined
+    cone = C(T[1, 1], 1)
+    cone.α .= 1 / T(2) + 2 * eps(T)
+    Cones.setup_data!(cone)
+    Cones.load_point(cone, T[1, 1, 1 - eps(T)])
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    @test !Cones.use_sqrt_hess_oracles(3, cone)
     # at x = s (1, 1, 1/2) for s near sqrt(floatmax), along h = t e₃ for a tiny t: the norm
     # term is divided by √z twice, as dividing by z underflows; the reference scales out t
     e = exponent(floatmax(T))
