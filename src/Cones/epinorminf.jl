@@ -44,7 +44,7 @@ mutable struct EpiNormInf{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     rt_y::Vector{T}
     rt_x::Vector{T}
     rt_inv::Vector{T}
-    rt_cross::Vector{T}
+    rt_comp::Vector{T}
     rt_tan::Vector{T}
     rt_u::T
 
@@ -90,7 +90,7 @@ function setup_extra_data!(cone::EpiNormInf{T, R}) where {T <: Real, R <: RealOr
     cone.rt_y = zeros(T, d)
     cone.rt_x = zeros(T, d)
     cone.rt_inv = zeros(T, d)
-    cone.rt_cross = zeros(T, d)
+    cone.rt_comp = zeros(T, d)
     cone.rt_tan = zeros(T, d)
     return cone
 end
@@ -279,17 +279,13 @@ function update_inv_hess_aux(cone::EpiNormInf)
     end
 
     # factor quantities for the square root oracles, from halves of A = u - a and
-    # B = u + a with a = |wᵢ| (signed wᵢ for real cones) and of Q = hypot(A, B), so that
-    # none overflows; A B / Q² ≤ 1 / 2
+    # B = u + a with a = |wᵢ| and of Q = hypot(A, B), so that none overflows;
+    # A B / Q² ≤ 1 / 2
     rt_sum = zero(u)
     @inbounds for i in 1:(cone.d)
         wi = w[i]
-        if cone.is_complex
-            a = abs(wi)
-            cone.phase[i] = (iszero(a) ? one(wi) : wi / a)
-        else
-            a = wi
-        end
+        a = abs(wi)
+        cone.phase[i] = (iszero(a) ? one(wi) : wi / a)
         A = u / 2 - a / 2
         B = u / 2 + a / 2
         Q = hypot(A, B)
@@ -298,7 +294,7 @@ function update_inv_hess_aux(cone::EpiNormInf)
         cone.rt_y[i] = AQ / B
         cone.rt_x[i] = BQ / A
         cone.rt_inv[i] = 2 * (AQ * B)
-        cone.rt_cross[i] = (a / Q) * (u / Q)
+        cone.rt_comp[i] = 2 * abs2(AQ)
         cone.rt_tan[i] = sqrt(2 * A) * sqrt(B)
         rt_sum += AQ * BQ
     end
@@ -424,7 +420,9 @@ function sqrt_hess_prod!(
 end
 
 # S⁻ᵀ: the tail entries scale the radial and tangential parts by A B / Q and √(A B / 2), and
-# the first entry is u (p + Σ 4 u a ρ / Q²) / √(1 + Σ 2 A B / Q²)
+# the first entry is u (p + Σ (1 - 2 A² / Q²) ρ) / √(1 + Σ 2 A B / Q²); its sum cancels along
+# the directions u - a in which H is large, so p + Σ ρ is summed with Neumaier's compensation
+# and the small terms 2 A² ρ / Q² are subtracted after
 function inv_sqrt_hess_prod!(
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
@@ -433,18 +431,22 @@ function inv_sqrt_hess_prod!(
     cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
     u = cone.point[1]
     @inbounds for j in axes(arr, 2)
-        c = arr[1, j]
+        s = arr[1, j]
+        e = c = zero(T)
         for i in 1:(cone.d)
             rr = conj(cone.phase[i]) * _inf_read(R, arr, i, j)
             ρ = real(rr)
-            c += cone.rt_cross[i] * ρ
+            t = s + ρ
+            e += ifelse(abs(s) >= abs(ρ), (s - t) + ρ, (ρ - t) + s)
+            s = t
+            c += cone.rt_comp[i] * ρ
             v = cone.rt_inv[i] * ρ
             if R <: Complex
                 v = R(v, imag(rr) * cone.rt_tan[i])
             end
             _inf_write!(R, prod, i, j, v)
         end
-        prod[1, j] = u * c / cone.rt_u
+        prod[1, j] = u * (s + (e - c)) / cone.rt_u
     end
     return prod
 end
