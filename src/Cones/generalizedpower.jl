@@ -310,7 +310,8 @@ end
 # the roots exist iff σ² > 0, which can fail within rounding of the boundary when Σ α > 1
 function use_sqrt_hess_oracles(arr_dim::Int, cone::GeneralizedPower)
     arr_dim >= cone.dim || return false
-    return _genpow_root_data(cone)[6] > 0
+    (_, _, _, _, _, σ2, _) = _genpow_root_data(cone)
+    return σ2 > 0
 end
 
 # with A = p ./ u, μ = α'A, r = w / m (m² = z), s = r'r, δ = 1 - s, k = (1 + s) / δ:
@@ -354,12 +355,10 @@ function sqrt_hess_prod!(
             prod_u = prod[u_idxs, j]
             prod_w = prod[w_idxs, j]
         end
-        @. prod_u = p / u
-        μ = _dot2(α, prod_u)
-        variance_root_prod!(prod_u, prod_u, μ, d, D, σ)
+        (μ, μ_lo, r) = _quotient_dot2!(prod_u, α, p, u)
+        variance_root_prod!(prod_u, prod_u, (μ, μ_lo), d, D, σ)
         # q - τ μ w with 1 - τ = -δ / (1 + s), without rounding τ or μ near 1
-        (μ_hi, μ_lo) = μ
-        @. prod_w = ((fma(-μ_hi, w, q) - μ_lo * w) - cδ * μ_hi * w) / m
+        @. prod_w = ((fma(-μ, w, q) - (μ_lo + r) * w) - cδ * μ * w) / m
         wt = cw * dot(w, prod_w)
         @. prod_w = rtδ * (prod_w + wt * w)
     end
@@ -397,13 +396,13 @@ function inv_sqrt_hess_prod!(
         # x'(b, c) + (δ / (1 + s) + τ e) w'c, with x'(b, c) compensated
         wc = dot(w, c)
         @views sumb = first(_dot2(cone.point, arr[:, j])) + (δ / (1 + s) + τ * e) * wc
-        ŵc = (iszero(rw) ? zero(T) : _bsum((w_i, c_i) -> w_i / rw * c_i, w, c))
         @. prod_u = u * b + τ * α * wc
         variance_root_inv_adj!(prod_u, prod_u, sumb, α, d, D, σ)
         # m B^(-1/2) c, with the part of c across w as a residual, exactly zero if n = 1
         if iszero(rw)
             @. prod_w = mδ / rk * c
         else
+            ŵc = _bsum((w_i, c_i) -> w_i / rw * c_i, w, c)
             @. prod_w = mδ * (c / rk + K * s * (c - w / rw * ŵc))
         end
     end
