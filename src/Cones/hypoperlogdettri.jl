@@ -335,14 +335,17 @@ function sqrt_hess_prod!(
     σ = cone.ϕ - d
     ζvi = inv(ζ + v)
     (rta, rtk) = hypoperlog_root_scalars(ζ, v, d)
-    w_aux = cone.mat3
+    x_aux = cone.mat3
+    w_aux = cone.mat4
 
     @inbounds for j in 1:size(arr, 2)
         q = arr[2, j]
-        @views svec_to_smat!(w_aux, arr[3:end, j], cone.rt2)
-        copytri!(w_aux, 'U', true)
+        @views svec_to_smat!(x_aux, arr[3:end, j], cone.rt2)
+        copytri!(x_aux, 'U', true)
+        # U⁻ᴴ R U⁻¹ is Hermitian, so it equals Xᴴ U⁻¹ for X = R U⁻¹: two right solves
+        rdiv!(x_aux, FU)
+        adjoint!(w_aux, x_aux)
         rdiv!(w_aux, FU)
-        ldiv!(FU', w_aux)
         prod[1, j] = (v * real(tr(w_aux)) + σ * q - arr[1, j]) / ζ
         prod[2, j] = rtk * q
         for i in 1:d
