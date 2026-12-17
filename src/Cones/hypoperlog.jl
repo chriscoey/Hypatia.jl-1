@@ -54,6 +54,13 @@ end
 
 get_nu(cone::HypoPerLog) = cone.dim
 
+function use_sqrt_hess_oracles(arr_dim::Int, cone::HypoPerLog)
+    # for the dual barrier, a Cholesky factor of the formed H can lose the tangent curvature
+    # near the boundary even when it succeeds, so use the analytic inverse product
+    use_dual_barrier(cone) && return false
+    return @invoke use_sqrt_hess_oracles(arr_dim::Int, cone::Cone)
+end
+
 function set_initial_point!(arr::AbstractVector, cone::HypoPerLog{T}) where {T <: Real}
     (arr[1], arr[2], w) = get_central_ray_hypoperlog(T(cone.dim - 2))
     @views arr[3:end] .= w

@@ -78,6 +78,13 @@ end
 
 get_nu(cone::HypoPerLogdetTri) = 2 + cone.d
 
+function use_sqrt_hess_oracles(arr_dim::Int, cone::HypoPerLogdetTri)
+    # for the dual barrier, a Cholesky factor of the formed H can lose the tangent curvature
+    # near the boundary even when it succeeds, so use the analytic inverse product
+    use_dual_barrier(cone) && return false
+    return @invoke use_sqrt_hess_oracles(arr_dim::Int, cone::Cone)
+end
+
 function set_initial_point!(
     arr::AbstractVector{T},
     cone::HypoPerLogdetTri{T, R},

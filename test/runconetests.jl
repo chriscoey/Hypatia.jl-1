@@ -92,6 +92,47 @@ sep_spectral_funs = [
         test_check_numerics()
     end
 
+    # at x = (-s, 1, w) with w the ones vector or the identity, b = (0, 1, w) satisfies
+    # b'H⁻¹b = ν - 1 for any slack s; check each inverse metric a dual cone offers QRChol
+    @testset "dual log-cone inverse metric" begin
+        T = Float64
+        svec_I(R) = Cones.smat_to_svec!(
+            zeros(T, Cones.svec_length(R, 3)),
+            Matrix{R}(I, 3, 3),
+            sqrt(T(2)),
+        )
+        cases = (
+            (Cones.HypoPerLog{T}(3, use_dual = true), ones(T, 1)),
+            (Cones.HypoPerLog{T}(5, use_dual = true), ones(T, 3)),
+            (Cones.HypoPerLogdetTri{T, T}(8, use_dual = true), svec_I(T)),
+            (
+                Cones.HypoPerLogdetTri{T, Complex{T}}(11, use_dual = true),
+                svec_I(Complex{T}),
+            ),
+        )
+        @testset "$(typeof(cone)) $(Cones.dimension(cone))" for (cone, w) in cases
+            Cones.setup_data!(cone)
+            b = vcat(0, 1, w)
+            Cones.load_point(cone, vcat(-sqrt(eps(T)), 1, w))
+            @test Cones.is_feas(cone)
+            Cones.grad(cone)
+            y = similar(b)
+            Cones.inv_hess_prod!(y, b, cone)
+            @test dot(b, y) ≈ Cones.get_nu(cone) - 1
+            if Cones.use_sqrt_hess_oracles(length(b), cone)
+                Cones.inv_sqrt_hess_prod!(y, b, cone)
+                @test dot(y, y) ≈ Cones.get_nu(cone) - 1
+            end
+
+            primal = typeof(cone)(length(b))
+            Cones.setup_data!(primal)
+            Cones.load_point(primal, Cones.set_initial_point!(similar(b), primal))
+            @test Cones.is_feas(primal)
+            Cones.grad(primal)
+            @test Cones.use_sqrt_hess_oracles(length(b), primal)
+        end
+    end
+
     println("starting oracle tests")
     @testset "oracle tests" begin
         real_types = [
