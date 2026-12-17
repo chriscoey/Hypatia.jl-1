@@ -317,8 +317,9 @@ function inv_hess_prod!(
     return prod
 end
 
-# the HypoPerLog roots with W = Uᴴ U in place of Diagonal(w): S whitens R to U⁻ᴴ R U⁻¹
-# and L' takes y = U R Uᴴ + v p I; these are W^(∓1/2) R W^(∓1/2) under one rotation
+# the HypoPerLog roots with W = Uᴴ U in place of Diagonal(w): S whitens R to U⁻ᴴ R U⁻¹ and
+# L' takes U T Uᴴ for T = R + p v W⁻¹, formed in W's basis with one rounding before the
+# congruence; these are W^(∓1/2) R W^(∓1/2) and W^(1/2) T W^(1/2) under one rotation
 use_sqrt_hess_oracles(::Int, cone::HypoPerLogdetTri) = true
 
 function sqrt_hess_prod!(
@@ -342,7 +343,6 @@ function sqrt_hess_prod!(
         copytri!(w_aux, 'U', true)
         rdiv!(w_aux, FU)
         ldiv!(FU', w_aux)
-        hermitianpart!(w_aux)
         prod[1, j] = (v * real(tr(w_aux)) + σ * q - arr[1, j]) / ζ
         prod[2, j] = rtk * q
         for i in 1:d
@@ -372,19 +372,16 @@ function inv_sqrt_hess_prod!(
 
     @inbounds for j in 1:size(arr, 2)
         p = arr[1, j]
-        @views svec_to_smat!(w_aux, arr[3:end, j], cone.rt2)
+        @views t = prod[3:end, j]
+        @views @. t = fma(p, v * cone.Wi_vec, arr[3:end, j])
+        svec_to_smat!(w_aux, t, cone.rt2)
         copytri!(w_aux, 'U', true)
         rmul!(w_aux, FU')
         lmul!(FU, w_aux)
-        hermitianpart!(w_aux)
-        vp = v * p
-        for i in 1:d
-            w_aux[i, i] += vp
-        end
         prod[1, j] = -ζ * p
         prod[2, j] = (fma(σ, p, arr[2, j]) + real(tr(w_aux)) / ζv) / rtk
-        @views smat_to_svec!(prod[3:end, j], w_aux, cone.rt2)
-        @views prod[3:end, j] .*= rta
+        smat_to_svec!(t, w_aux, cone.rt2)
+        t .*= rta
     end
 
     return prod
