@@ -45,6 +45,7 @@ mutable struct EpiNormInf{T <: Real, R <: RealOrComplex{T}} <: Cone{T}
     rt_x::Vector{T}
     rt_inv::Vector{T}
     rt_comp::Vector{T}
+    rt_k::Vector{T}
     rt_tan::Vector{T}
     rt_u::T
 
@@ -91,6 +92,7 @@ function setup_extra_data!(cone::EpiNormInf{T, R}) where {T <: Real, R <: RealOr
     cone.rt_x = zeros(T, d)
     cone.rt_inv = zeros(T, d)
     cone.rt_comp = zeros(T, d)
+    cone.rt_k = zeros(T, d)
     cone.rt_tan = zeros(T, d)
     return cone
 end
@@ -295,6 +297,7 @@ function update_inv_hess_aux(cone::EpiNormInf)
         cone.rt_x[i] = BQ / A
         cone.rt_inv[i] = 2 * (AQ * B)
         cone.rt_comp[i] = 2 * abs2(AQ)
+        cone.rt_k[i] = (a / Q) * (u / Q)
         cone.rt_tan[i] = sqrt(2 * A) * sqrt(B)
         rt_sum += AQ * BQ
     end
@@ -341,54 +344,6 @@ function update_inv_hess(cone::EpiNormInf)
 
     cone.inv_hess_updated = true
     return cone.inv_hess
-end
-
-function inv_hess_prod!(
-    prod::AbstractVecOrMat,
-    arr::AbstractVecOrMat,
-    cone::EpiNormInf{T, T},
-) where {T}
-    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
-    @assert size(prod, 1) == size(arr, 1) == cone.dim && size(prod, 2) == size(arr, 2)
-    u = cone.point[1]
-    wumzi = cone.wumzi
-
-    @inbounds for j in 1:size(prod, 2)
-        p = arr[1, j]
-        @views r = arr[2:end, j]
-
-        c1 = u * (p + dot(wumzi, r)) / cone.Zu
-        prod[1, j] = c1
-
-        @. prod[2:end, j] = c1 * wumzi + cone.zeta * r * cone.zti
-    end
-
-    return prod
-end
-
-function inv_hess_prod!(
-    prod::AbstractVecOrMat,
-    arr::AbstractVecOrMat,
-    cone::EpiNormInf{T, Complex{T}},
-) where {T}
-    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
-    @assert size(prod, 1) == size(arr, 1) == cone.dim && size(prod, 2) == size(arr, 2)
-    u = cone.point[1]
-    wumzi = cone.wumzi
-    s1 = cone.s1
-    @inbounds for j in 1:size(prod, 2)
-        for i in 1:(cone.d)
-            s1[i] = remul(wumzi[i], _inf_read(Complex{T}, arr, i, j))
-        end
-        c1 = u * (arr[1, j] + sum(s1)) / cone.Zu
-        prod[1, j] = c1
-        for i in 1:(cone.d)
-            r = _inf_read(Complex{T}, arr, i, j)
-            v = c1 * wumzi[i] + cone.zeta[i] * (u * r - s1[i] * cone.w[i])
-            _inf_write!(Complex{T}, prod, i, j, v)
-        end
-    end
-    return prod
 end
 
 # H = S' S with u eliminated last: per tail entry, the radial part ρ = Re(conj(eᵢ) rᵢ) of
@@ -447,6 +402,40 @@ function inv_sqrt_hess_prod!(
             _inf_write!(R, prod, i, j, v)
         end
         prod[1, j] = u * (s + (e - c)) / cone.rt_u
+    end
+    return prod
+end
+
+# H⁻¹ = T' T: the first entry is u / √(1 + Σ 2 A B / Q²) times the inverse root's first
+# entry, and each tail entry adds k = 4 u a / Q² times it to (A B / Q)² ρ (radial) and
+# (A B / 2) τ (tangential)
+function inv_hess_prod!(
+    prod::AbstractVecOrMat,
+    arr::AbstractVecOrMat,
+    cone::EpiNormInf{T, R},
+) where {T, R}
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    u = cone.point[1]
+    @inbounds for j in axes(arr, 2)
+        s = arr[1, j]
+        e = c = zero(T)
+        for i in 1:(cone.d)
+            ρ = real(conj(cone.phase[i]) * _inf_read(R, arr, i, j))
+            t = s + ρ
+            e += ifelse(abs(s) >= abs(ρ), (s - t) + ρ, (ρ - t) + s)
+            s = t
+            c += cone.rt_comp[i] * ρ
+        end
+        pu = u * (u * (s + (e - c)) / cone.rt_u) / cone.rt_u
+        for i in 1:(cone.d)
+            rr = conj(cone.phase[i]) * _inf_read(R, arr, i, j)
+            v = cone.rt_inv[i] * (cone.rt_inv[i] * real(rr)) + cone.rt_k[i] * pu
+            if R <: Complex
+                v = R(v, cone.rt_tan[i] * (cone.rt_tan[i] * imag(rr)))
+            end
+            _inf_write!(R, prod, i, j, cone.phase[i] * v)
+        end
+        prod[1, j] = pu
     end
     return prod
 end
