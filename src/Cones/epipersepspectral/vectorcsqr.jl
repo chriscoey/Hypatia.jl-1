@@ -307,6 +307,63 @@ function inv_hess_prod!(
     return prod
 end
 
+# S with S' S = H, the inverse of L' below
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{VectorCSqr{T}},
+) where {T}
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    cache = get_cache(cone)
+    γ = cache.γ
+    σ = cache.σ
+    ∇h = cache.∇h
+    ζi = cache.ζi
+    rtk3 = sqrt(cache.k3)
+    rtθ = cache.w2
+    @. rtθ = inv(sqrt(cache.m))
+
+    @inbounds for j in 1:size(arr, 2)
+        p = arr[1, j]
+        q = arr[2, j]
+        @views r = arr[3:end, j]
+        prod[1, j] = (p - σ * q - dot(∇h, r)) * ζi
+        prod[2, j] = rtk3 * q
+        @. prod[3:end, j] = rtθ * (r - q * γ)
+    end
+
+    return prod
+end
+
+# L' with L L' = H⁻¹, the factored form of inv_hess_prod!
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{VectorCSqr{T}},
+) where {T}
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    cache = get_cache(cone)
+    γ = cache.γ
+    σ = cache.σ
+    ∇h = cache.∇h
+    ζ = cache.ζ
+    rtk3 = sqrt(cache.k3)
+    t = cache.w1
+    rtm = cache.w2
+    @. rtm = sqrt(cache.m)
+
+    @inbounds for j in 1:size(arr, 2)
+        p = arr[1, j]
+        @views r = arr[3:end, j]
+        @. t = r + p * ∇h
+        prod[1, j] = ζ * p
+        prod[2, j] = (arr[2, j] + σ * p + dot(γ, t)) / rtk3
+        @. prod[3:end, j] = rtm * t
+    end
+
+    return prod
+end
+
 function update_dder3_aux(cone::EpiPerSepSpectral{<:VectorCSqr})
     @assert !cone.dder3_aux_updated
     cone.hess_aux_updated || update_hess_aux(cone)

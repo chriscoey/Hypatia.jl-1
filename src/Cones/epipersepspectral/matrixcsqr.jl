@@ -434,6 +434,84 @@ function inv_hess_prod!(
     return prod
 end
 
+# as for vectors; both roots leave the trailing block in the eigenbasis of W, which keeps
+# S' S = H and L L' = H⁻¹ since svec and the rotation are isometries
+function sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{<:MatrixCSqr{T}},
+) where {T}
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    d = cone.d
+    cache = get_cache(cone)
+    viw_X = cache.viw_X
+    γ = cache.γ
+    σ = cache.σ
+    ∇h = cache.∇h
+    ζi = cache.ζi
+    rtk3 = sqrt(cache.k3)
+    rtθ = cache.wT
+    @. rtθ = sqrt(cache.θ)
+    r_X = cache.w1
+    w2 = cache.w2
+
+    @inbounds for j in 1:size(arr, 2)
+        p = arr[1, j]
+        q = arr[2, j]
+        @views svec_to_smat!(r_X, arr[3:end, j], cache.rt2)
+        mul!(w2, Hermitian(r_X, :U), viw_X)
+        mul!(r_X, viw_X', w2)
+
+        prod[1, j] = (p - σ * q - sum(∇h[i] * real(r_X[i, i]) for i in 1:d)) * ζi
+        prod[2, j] = rtk3 * q
+        for i in 1:d
+            r_X[i, i] -= q * γ[i]
+        end
+        r_X .*= rtθ
+        @views smat_to_svec!(prod[3:end, j], r_X, cache.rt2)
+    end
+
+    return prod
+end
+
+function inv_sqrt_hess_prod!(
+    prod::AbstractVecOrMat{T},
+    arr::AbstractVecOrMat{T},
+    cone::EpiPerSepSpectral{<:MatrixCSqr{T}},
+) where {T}
+    cone.inv_hess_aux_updated || update_inv_hess_aux(cone)
+    d = cone.d
+    cache = get_cache(cone)
+    viw_X = cache.viw_X
+    γ = cache.γ
+    σ = cache.σ
+    ∇h = cache.∇h
+    ζ = cache.ζ
+    rtk3 = sqrt(cache.k3)
+    rtθ = cache.wT
+    @. rtθ = sqrt(cache.θ)
+    r_X = cache.w1
+    w2 = cache.w2
+
+    @inbounds for j in 1:size(arr, 2)
+        p = arr[1, j]
+        @views svec_to_smat!(r_X, arr[3:end, j], cache.rt2)
+        mul!(w2, Hermitian(r_X, :U), viw_X)
+        mul!(r_X, viw_X', w2)
+        for i in 1:d
+            r_X[i, i] += p * ∇h[i]
+        end
+
+        prod[1, j] = ζ * p
+        prod[2, j] =
+            (arr[2, j] + σ * p + sum(γ[i] * real(r_X[i, i]) for i in 1:d)) / rtk3
+        r_X ./= rtθ
+        @views smat_to_svec!(prod[3:end, j], r_X, cache.rt2)
+    end
+
+    return prod
+end
+
 function update_dder3_aux(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
     @assert !cone.dder3_aux_updated
     cone.hess_aux_updated || update_hess_aux(cone)
