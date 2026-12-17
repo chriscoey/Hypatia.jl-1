@@ -92,6 +92,39 @@ sep_spectral_funs = [
         test_check_numerics()
     end
 
+    # at x = (-s, 1, w) with w the ones vector or the identity, b = (0, 1, w) satisfies
+    # b'H⁻¹b = ν - 1 for any slack s; check it through the inverse and both roots
+    @testset "log-cone metrics" begin
+        T = Float64
+        svec_I(R) = Cones.smat_to_svec!(
+            zeros(T, Cones.svec_length(R, 3)),
+            Matrix{R}(I, 3, 3),
+            sqrt(T(2)),
+        )
+        cases = (
+            (Cones.HypoPerLog{T}, 3, ones(T, 1)),
+            (Cones.HypoPerLog{T}, 5, ones(T, 3)),
+            (Cones.HypoPerLogdetTri{T, T}, 8, svec_I(T)),
+            (Cones.HypoPerLogdetTri{T, Complex{T}}, 11, svec_I(Complex{T})),
+        )
+        @testset "$C $dim $dual" for (C, dim, w) in cases, dual in (false, true)
+            cone = C(dim, use_dual = dual)
+            Cones.setup_data!(cone)
+            b = vcat(0, 1, w)
+            Cones.load_point(cone, vcat(-sqrt(eps(T)), 1, w))
+            @test Cones.is_feas(cone)
+            Cones.grad(cone)
+            ν1 = Cones.get_nu(cone) - 1
+            y = Cones.inv_hess_prod!(similar(b), b, cone)
+            @test dot(b, y) ≈ ν1
+            @test Cones.use_sqrt_hess_oracles(1, cone)
+            z = Cones.inv_sqrt_hess_prod!(similar(b), b, cone)
+            @test dot(z, z) ≈ ν1
+            Cones.sqrt_hess_prod!(z, y, cone)
+            @test dot(z, z) ≈ ν1
+        end
+    end
+
     println("starting oracle tests")
     @testset "oracle tests" begin
         real_types = [
