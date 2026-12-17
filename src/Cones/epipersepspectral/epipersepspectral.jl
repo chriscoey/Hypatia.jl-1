@@ -95,6 +95,13 @@ end
 
 get_nu(cone::EpiPerSepSpectral) = 2 + cone.d
 
+function use_sqrt_hess_oracles(arr_dim::Int, cone::EpiPerSepSpectral)
+    # the dual barrier needs H⁻¹, which inv_hess_prod! keeps accurate near the boundary;
+    # a Cholesky factor of the formed H loses the tangent curvature there
+    use_dual_barrier(cone) && return false
+    return @invoke use_sqrt_hess_oracles(arr_dim::Int, cone::Cone)
+end
+
 include("vectorcsqr.jl")
 include("matrixcsqr.jl")
 

@@ -92,6 +92,37 @@ sep_spectral_funs = [
         test_check_numerics()
     end
 
+    # at x = (h(r) + s, r) with r made of ones or identities, b = (0, r) satisfies
+    # b'H⁻¹b = ν - 1 for any slack s; check each inverse metric a dual cone offers QRChol
+    @testset "dual separable spectral inverse metric" begin
+        T = Float64
+        svec_I(R) = Cones.smat_to_svec!(
+            zeros(T, Cones.svec_length(R, 3)),
+            Matrix{R}(I, 3, 3),
+            sqrt(T(2)),
+        )
+        reps = (
+            (Cones.VectorCSqr{T}, ones(T, 3)),
+            (Cones.MatrixCSqr{T, T}, svec_I(T)),
+            (Cones.MatrixCSqr{T, Complex{T}}, svec_I(Complex{T})),
+        )
+        @testset "$Q $(Cones.pretty_name(h))" for (Q, w) in reps, h in sep_spectral_funs
+            cone = Cones.EpiPerSepSpectral{Q, T}(h, 3, use_dual = true)
+            Cones.setup_data!(cone)
+            b = vcat(0, 1, w)
+            Cones.load_point(cone, vcat(Cones.h_val(ones(T, 3), h) + sqrt(eps(T)), 1, w))
+            @test Cones.is_feas(cone)
+            Cones.grad(cone)
+            y = similar(b)
+            Cones.inv_hess_prod!(y, b, cone)
+            @test dot(b, y) ≈ Cones.get_nu(cone) - 1
+            if Cones.use_sqrt_hess_oracles(length(b), cone)
+                Cones.inv_sqrt_hess_prod!(y, b, cone)
+                @test dot(y, y) ≈ Cones.get_nu(cone) - 1
+            end
+        end
+    end
+
     println("starting oracle tests")
     @testset "oracle tests" begin
         real_types = [
