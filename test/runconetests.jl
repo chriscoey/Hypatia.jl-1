@@ -92,36 +92,33 @@ sep_spectral_funs = [
         test_check_numerics()
     end
 
-    # at x = (-s, 1, w) with w the ones vector or the identity, b = (0, 1, w) satisfies
-    # b'H⁻¹b = ν - 1 for any slack s; check it through the inverse and both roots
+    # near the boundary, at w and W far from the identity, the gradient g has g'H⁻¹g = ν
+    # (logarithmic homogeneity); check it through the inverse and both roots
     @testset "log-cone metrics" begin
         T = Float64
-        svec_I(R) = Cones.smat_to_svec!(
-            zeros(T, Cones.svec_length(R, 3)),
-            Matrix{R}(I, 3, 3),
-            sqrt(T(2)),
-        )
+        v = T(1.5)
+        W = T[2 0.5 0.25; 0.5 1.5 0.5; 0.25 0.5 3]
+        Wc = Complex{T}[2 0.5im 0.25; -0.5im 1.5 0.5; 0.25 0.5 3]
+        svec(M) = Cones.smat_to_svec!(zeros(T, Cones.svec_length(eltype(M), 3)), M, sqrt(T(2)))
         cases = (
-            (Cones.HypoPerLog{T}, 3, ones(T, 1)),
-            (Cones.HypoPerLog{T}, 5, ones(T, 3)),
-            (Cones.HypoPerLogdetTri{T, T}, 8, svec_I(T)),
-            (Cones.HypoPerLogdetTri{T, Complex{T}}, 11, svec_I(Complex{T})),
+            (Cones.HypoPerLog{T}, T[0.5, 2, 3], sum(log, T[0.5, 2, 3] / v)),
+            (Cones.HypoPerLogdetTri{T, T}, svec(W), logdet(W / v)),
+            (Cones.HypoPerLogdetTri{T, Complex{T}}, svec(Wc), real(logdet(Wc / v))),
         )
-        @testset "$C $dim $dual" for (C, dim, w) in cases, dual in (false, true)
-            cone = C(dim, use_dual = dual)
+        @testset "$C $dual" for (C, w, ϕ) in cases, dual in (false, true)
+            cone = C(2 + length(w), use_dual = dual)
             Cones.setup_data!(cone)
-            b = vcat(0, 1, w)
-            Cones.load_point(cone, vcat(-sqrt(eps(T)), 1, w))
+            Cones.load_point(cone, vcat(v * ϕ - T(1e-6), v, w))
             @test Cones.is_feas(cone)
-            Cones.grad(cone)
-            ν1 = Cones.get_nu(cone) - 1
-            y = Cones.inv_hess_prod!(similar(b), b, cone)
-            @test dot(b, y) ≈ ν1
+            g = Cones.grad(cone)
+            ν = Cones.get_nu(cone)
+            y = Cones.inv_hess_prod!(similar(g), g, cone)
+            @test dot(g, y) ≈ ν
             @test Cones.use_sqrt_hess_oracles(1, cone)
-            z = Cones.inv_sqrt_hess_prod!(similar(b), b, cone)
-            @test dot(z, z) ≈ ν1
+            z = Cones.inv_sqrt_hess_prod!(similar(g), g, cone)
+            @test dot(z, z) ≈ ν
             Cones.sqrt_hess_prod!(z, y, cone)
-            @test dot(z, z) ≈ ν1
+            @test dot(z, z) ≈ ν
         end
     end
 

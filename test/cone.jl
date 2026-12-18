@@ -1436,6 +1436,7 @@ function test_oracles(C::Type{Cones.HypoPerLogdetTri{T, R}}) where {T, R}
         ref =
             big_hess(Cones.HypoPerLogdetTri{BigFloat, Rbig}(length(point)), point) \ big.(b)
         @test dot(b, Cones.inv_hess_prod!(zero(b), b, cone)) ≈ dot(b, ref) rtol = 1e-6
+        @test sum(abs2, Cones.inv_sqrt_hess_prod!(zero(b), b, cone)) ≈ dot(b, ref) rtol = 1e-6
     end
     return
 end
