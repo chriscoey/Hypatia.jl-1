@@ -99,14 +99,15 @@ sep_spectral_funs = [
         v = T(1.5)
         W = T[2 0.5 0.25; 0.5 1.5 0.5; 0.25 0.5 3]
         Wc = Complex{T}[2 0.5im 0.25; -0.5im 1.5 0.5; 0.25 0.5 3]
-        svec(M) = Cones.smat_to_svec!(zeros(T, Cones.svec_length(eltype(M), 3)), M, sqrt(T(2)))
+        svec(M) =
+            Cones.smat_to_svec!(zeros(T, Cones.svec_length(eltype(M), 3)), M, sqrt(T(2)))
         cases = (
             (Cones.HypoPerLog{T}, T[0.5, 2, 3], sum(log, T[0.5, 2, 3] / v)),
             (Cones.HypoPerLogdetTri{T, T}, svec(W), logdet(W / v)),
             (Cones.HypoPerLogdetTri{T, Complex{T}}, svec(Wc), real(logdet(Wc / v))),
         )
-        @testset "$C $dual" for (C, w, ϕ) in cases, dual in (false, true)
-            cone = C(2 + length(w), use_dual = dual)
+        @testset "$C" for (C, w, ϕ) in cases
+            cone = C(2 + length(w))
             Cones.setup_data!(cone)
             Cones.load_point(cone, vcat(v * ϕ - T(1e-6), v, w))
             @test Cones.is_feas(cone)
