@@ -63,14 +63,36 @@ function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
     return ldiv!(F.R, Qb[axes(F.R, 1)])
 end
 
-# largest residual of the equalities Σₖ Mₖ xₖ = rhs, each relative to the magnitude of its
-# own right-hand side if that exceeds 1, for checking the consistency of the equalities
-function max_rel_residual(Ms::Tuple, xs::Tuple, rhs::Vector{T}) where {T <: Real}
-    lhs = zero(rhs)
-    for (M, x) in zip(Ms, xs)
-        mul!(lhs, M, x, true, true)
+# whether the residuals of the solution x of the independent equalities among lhs * x = rhs
+# are small enough for the others to be consistent; if a residual is large relative to its
+# entry of rhs, `null_vector(j)` gives a vector v with lhs0' * v ≈ 0 for equality j, where
+# lhs0 * x0 = rhs0 are the equalities before any elimination
+function is_consistent(
+    solver::Solver{T},
+    residual::Vector{T},
+    rhs::Vector{T},
+    lhs0_blocks::Tuple,
+    x0_blocks::Tuple,
+    rhs0::Vector{T},
+    null_vector::Function,
+) where {T <: Real}
+    for (j, (res_j, rhs_j)) in enumerate(zip(residual, rhs))
+        abs(res_j) > solver.tol_inconsistent * max(one(T), abs(rhs_j)) || continue
+        # the solver would not accept this residual
+        abs(res_j) > solver.tol_feas * (1 + norm(rhs0, Inf)) && return false
+
+        # any solution x satisfies rhs0' * v = x' * (lhs0' * v), so check whether this needs
+        # an x much larger than x0, given the rounding errors of lhs0' * v
+        v = null_vector(j)
+        bound = zero(T)
+        for (lhs0, x0) in zip(lhs0_blocks, x0_blocks)
+            lhs0_v = abs.(lhs0' * v)
+            rounding = eps(T) * (abs.(lhs0)' * abs.(v))
+            bound += dot(max.(lhs0_v, rounding), max.(one(T), abs.(x0)))
+        end
+        abs(dot(rhs0, v)) > 100 * bound && return false
     end
-    return maximum(abs(l - r) / max(one(T), abs(r)) for (l, r) in zip(lhs, rhs))
+    return true
 end
 
 # rescale the rows and columns of the conic data to get an equivalent conic problem
@@ -139,7 +161,8 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-function handle_dual_eq(solver::Solver{T}) where {T <: Real}
+# A0, G0, and c0 are the data before any elimination of the primal equalities
+function handle_dual_eq(solver::Solver{T}, A0, G0, c0::Vector{T}) where {T <: Real}
     model = solver.model
     n = model.n
     solver.x_keep_idxs = 1:n
@@ -208,12 +231,26 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     lmul!(AG_fact.Q, yz_sub)
 
     @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    residual_max = max_rel_residual((A', G'), (y_sub, z_sub), model.c)
-    if residual_max > solver.tol_inconsistent
+    residual = model.c - A' * y_sub - G' * z_sub
+    y0 = y_sub
+    if !isnothing(solver.reduction)
+        # recover y for the equalities before the elimination
+        (; GQ1, cQ1) = solver.reduction
+        y0 = zeros(T, size(A0, 1))
+        y0[solver.y_keep_idxs] = solver.Ap_fact.R \ (cQ1 - GQ1' * z_sub)
+    end
+    function null_vector(j)
+        v = zeros(T, n)
+        v[x_keep_idxs] = -(AG_fact \ Vector{T}(vcat(A[:, j], G[:, j])))
+        v[j] += 1
+        isnothing(solver.reduction) && return v
+        return lmul!(solver.Ap_fact.Q, vcat(zeros(T, length(c0) - n), v))
+    end
+    if !is_consistent(solver, residual, model.c, (A0', G0'), (y0, z_sub), c0, null_vector)
         if solver.verbose
             println(
                 "some dual equality constraints are inconsistent " *
-                "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
+                "(residual norm $(norm(residual, Inf)))",
             )
         end
         solver.status = DualInconsistent
@@ -304,19 +341,25 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         @views copyto!(x_sub1, model.b[y_keep_idxs])
         ldiv!(Ap_fact.R', x_sub1)
         lmul!(Ap_fact.Q, x_sub)
-        residual_max = max_rel_residual((A,), (x_sub,), model.b)
-        if residual_max > solver.tol_inconsistent
+        b = model.b
+        residual = b - A * x_sub
+        function null_vector(j)
+            v = zeros(T, p)
+            v[y_keep_idxs] = -(Ap_fact \ Vector{T}(A[j, :]))
+            v[j] += 1
+            return v
+        end
+        if !is_consistent(solver, residual, b, (A,), (x_sub,), b, null_vector)
             if solver.verbose
                 println(
                     "some primal equality constraints are inconsistent " *
-                    "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
+                    "(residual norm $(norm(residual, Inf)))",
                 )
             end
             solver.status = PrimalInconsistent
             return
         end
         if solver.verbose
-            p = model.p
             println("$(p - Ap_rank) of $p primal equality constraints " * "are dependent")
         end
     end
