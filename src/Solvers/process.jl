@@ -84,7 +84,7 @@ function is_consistent(
     maximum(abs, residual[is_large]) > max_residual && return false
     magnitudes = terms()
     return all(findall(is_large)) do j
-        return j in idxs || abs(residual[j]) <= tol * dot(abs.(combination(j)), magnitudes)
+        return j in idxs || abs(residual[j]) <= tol * T(parse(Float64, get(ENV, "KFAC", "1"))) * dot(abs.(combination(j)), magnitudes)
     end
 end
 
