@@ -31,3 +31,11 @@ jobs:
           echo "base against itself: $(diff base.txt base2.txt | grep -c '^>' || true) lines differ"
           echo "head against base: $(diff base.txt head.txt | grep -c '^>' || true) lines differ"
           diff base.txt head.txt
+      - name: New test, and without clearing the old result
+        run: |
+          julia --project=env-test -e 'using Pkg; Pkg.develop(path = "head"); Pkg.add(["ForwardDiff", "GenericLinearAlgebra", "LinearMaps", "Combinatorics", "MathOptInterface", "JuMP", "DynamicPolynomials", "TimerOutputs", "Printf", "Random", "SparseArrays", "LinearAlgebra", "Test", "DataFrames"])'
+          run() { julia --project=env-test head/testsets.jl "$PWD/head" runnativetests.jl "certificate after modifying a solved model"; }
+          run
+          sed -i '/^    result.x .= 0$/d' head/src/Solvers/process.jl
+          git -C head diff --stat
+          if run; then echo "the test does not fail without the line"; exit 1; else echo "fails without the line, as intended"; fi
