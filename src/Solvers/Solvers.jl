@@ -138,8 +138,9 @@ does not change. The values used are printed above the iteration log.
   - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for estimating the ranks of
     the QR factorizations used in preprocessing and finding the initial point.
   - `tol_inconsistent::Real = init_tol_qr`: tolerance for detecting inconsistent
-    equality constraints, on each residual relative to the magnitude of its entry
-    of `b` or `c` if that exceeds 1.
+    equality constraints, on their residual relative to the norms of the data and
+    the solution. A residual larger than `tol_feas` allows is also inconsistent,
+    unless `tol_inconsistent` is larger.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
   - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
@@ -612,7 +613,9 @@ end
 
 # find the initial point, first preprocessing the equalities if the setup is not reused
 function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
-    (init_z, init_s) = initialize_cone_point(solver.model)
+    model = solver.model
+    (A, G, c) = (model.A, model.G, model.c)
+    (init_z, init_s) = initialize_cone_point(model)
 
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
@@ -621,11 +624,11 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
         solver.status == PrimalInconsistent && return
         init_y = update_primal_eq(solver, init_z)
 
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver, A, G, c))
         solver.status == DualInconsistent && return
         init_x = update_dual_eq(solver, init_s)
     else
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver, A, G, c))
         solver.status == DualInconsistent && return
         init_x = update_dual_eq(solver, init_s)
 
