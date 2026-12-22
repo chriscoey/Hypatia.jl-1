@@ -20,5 +20,5 @@ jobs:
         run: |
           sed -i '/^    result.x .= 0$/d' src/Solvers/process.jl
           git diff --stat
-      - run: julia --project=env-test -e 'using Pkg; Pkg.develop(path = "."); Pkg.add(split(ARGS[1]))' "CliqueTrees DynamicPolynomials ForwardDiff HSL LowRankOpt Pardiso Random Test"
+      - run: julia --project=env-test -e 'using Pkg; Pkg.develop(path = "."); Pkg.add(split(ARGS[1]))' "CliqueTrees Combinatorics DocStringExtensions DynamicPolynomials ForwardDiff GenericLinearAlgebra IterativeSolvers LinearAlgebra LinearMaps LowRankOpt MathOptInterface PrecompileTools Printf Random SparseArrays Test"
       - run: julia --project=env-test testsets.jl "$PWD" runnativetests.jl "certificate after modifying a solved model"
