@@ -1,0 +1,33 @@
+name: Compare solves
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    env:
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+      - uses: actions/checkout@v7
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - name: Solve with both versions
+        run: |
+          for v in base head; do
+            julia --project=env-$v -e 'using Pkg; Pkg.develop(path = ARGS[1])' $v
+            julia --project=env-$v head/state64.jl $v.txt
+          done
+          julia --project=env-base head/state64.jl base2.txt
+          wc -l base.txt head.txt base2.txt
+      - name: Compare
+        run: |
+          echo "base against itself: $(diff base.txt base2.txt | grep -c '^>' || true) lines differ"
+          echo "head against base: $(diff base.txt head.txt | grep -c '^>' || true) lines differ"
+          diff base.txt head.txt
