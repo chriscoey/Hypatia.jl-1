@@ -295,6 +295,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         A = T[1e6 1e6; 3e6 -1e6; 0 1]
         b = T[1e11, 3e11, 0]
         A6 = T[1 1; 1 1+1e-6; 2 2+1e-6]
+        A7 = T[1 0 0; 0 1 1; 0 1 1]
         for (c, A, b, status, opt_val) in (
                 # x₁ is fixed to 1 and x₂ is free with zero cost
                 (T[2.0 ^ 28, 0], T[2401 0], T[2401], Solvers.Optimal, 2.0^28),
@@ -322,6 +323,11 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                     Solvers.DualInconsistent,
                     NaN,
                 ),
+                # an unrelated large entry of b or c next to equal equalities
+                (T[0, 0, 0], A7, T[1e10, 1, 1], Solvers.Optimal, 0),
+                (T[0, 0, 0], A7, T[1e10, 1, 1 + 1e-9], Solvers.PrimalInconsistent, NaN),
+                (T[1e10, 1, 1], A7[1:2, :], T[1, 1], Solvers.Optimal, 1e10 + 1),
+                (T[1e10, 1, 1 + 1e-9], A7[1:2, :], T[1, 1], Solvers.DualInconsistent, NaN),
                 # nearly parallel equalities, which only a large x could satisfy
                 (zeros(T, 2), A6, T[1, 1, 2], Solvers.Optimal, 0),
                 (zeros(T, 2), A6, T[1, 1, 2 + 1e-6], Solvers.PrimalInconsistent, NaN),
