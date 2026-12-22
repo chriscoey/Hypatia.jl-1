@@ -52,6 +52,14 @@ function backward_error(residual, lhs_norm::T, x, rhs::Vector{T}) where {T <: Re
     return min(res_norm / max(one(T), norm(rhs, Inf)), res_norm / lhs_norm / norm(x, Inf))
 end
 
+# for comparing rules: backward error, both that and the feasibility tolerance, or no check
+function is_inconsistent(solver, residual, error, rhs)
+    rule = get(ENV, "RULE", "normwise")
+    rule == "never" && return false
+    error > solver.tol_inconsistent && return true
+    return rule == "both" && norm(residual, Inf) > solver.tol_feas * (1 + norm(rhs, Inf))
+end
+
 # rescale the rows and columns of the conic data to get an equivalent conic problem
 function rescale_data(solver::Solver{T}) where {T <: Real}
     solver.rescale || return false
@@ -195,7 +203,7 @@ function handle_dual_eq(solver::Solver{T}, A0, G0, c0::Vector{T}) where {T <: Re
         y_sub = solver.reduce_Ap_R \ (solver.reduce_cQ1 - solver.reduce_GQ1' * z_sub)
     end
     error = backward_error(residual, hypot(norm(A0), norm(G0)), vcat(y_sub, z_sub), c0)
-    if error > solver.tol_inconsistent
+    if is_inconsistent(solver, residual, error, c0)
         if solver.verbose
             println(
                 "some dual equality constraints are inconsistent " *
@@ -311,8 +319,9 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         @views copyto!(x_sub1, model.b[y_keep_idxs])
         ldiv!(Ap_R', x_sub1)
         lmul!(Ap_Q, x_sub)
-        error = backward_error(model.b - A * x_sub, norm(A), x_sub, model.b)
-        if error > solver.tol_inconsistent
+        residual = model.b - A * x_sub
+        error = backward_error(residual, norm(A), x_sub, model.b)
+        if is_inconsistent(solver, residual, error, model.b)
             if solver.verbose
                 println(
                     "some primal equality constraints are inconsistent " *

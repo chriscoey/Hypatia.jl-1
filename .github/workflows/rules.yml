@@ -1,0 +1,34 @@
+name: Consistency rules
+on:
+  push:
+    branches: ['scratch/**']
+jobs:
+  rules:
+    name: ${{ matrix.group.name }} - ${{ matrix.rule }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rule: [master, normwise, both, never]
+        group:
+          - {name: readers, run: "readers find"}
+          - {name: ledger, run: "mre_scales nearpar2 mixed_scale codex_r2_cases codex_r4_cases codex_r6_cases"}
+          - {name: probes, run: "contract_probe extra_probe"}
+          - {name: harm64, run: "harm", args: "60 Float64"}
+          - {name: harm32, run: "harm", args: "60 Float32"}
+          - {name: sweep, run: "sweep", args: "40"}
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      RULE: ${{ matrix.rule }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: actions/checkout@v7
+        with: {path: old, ref: 74868dff52d8005fe9c5b6dd80c92612fe262f0f}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: julia --project=env -e 'using Pkg; Pkg.develop(path = ARGS[1]); Pkg.add(["JuMP", "GenericLinearAlgebra"])' ${{ matrix.rule == 'master' && 'old' || 'new' }}
+      - run: |
+          for s in ${{ matrix.group.run }}; do
+            echo "##### $s"; timeout 1200 julia --project=env new/rules/$s.jl ${{ matrix.group.args }} || echo "$s failed with exit $?"
+          done
