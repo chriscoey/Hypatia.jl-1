@@ -1,0 +1,48 @@
+name: Consistency rule
+on:
+  push:
+    branches: ['scratch/**']
+jobs:
+  rule:
+    name: ${{ matrix.group.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - {name: readers, run: "readers find"}
+          - {name: ledger, run: "mre_scales nearpar2 mixed_scale codex_r2_cases codex_r4_cases codex_r6_cases"}
+          - {name: probes, run: "contract_probe extra_probe"}
+          - {name: harm64, run: "harm", args: "150 Float64"}
+          - {name: harm32, run: "harm", args: "150 Float32"}
+          - {name: sweep, run: "sweep", args: "150"}
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: actions/checkout@v7
+        with: {path: scripts, ref: scratch/consistency-rules}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: julia --project=env -e 'using Pkg; Pkg.develop(path = "new"); Pkg.add(["JuMP", "GenericLinearAlgebra"])'
+      - run: |
+          for s in ${{ matrix.group.run }}; do
+            echo "##### $s"; timeout 1200 julia --project=env scripts/rules/$s.jl ${{ matrix.group.args }} || echo "$s failed with exit $?"
+          done
+  newtests:
+    name: new tests on ${{ matrix.src }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {src: [branch, master]}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: actions/checkout@v7
+        with: {path: old, ref: 5e48dd4b3c4e8f3e34085a509917a7f84c5b1228}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          if [ "${{ matrix.src }}" = master ]; then rm -rf new/src; cp -r old/src new/src; fi
+          julia --project=env -e 'using Pkg; Pkg.develop(path = "new"); Pkg.add(["CliqueTrees", "Combinatorics", "DocStringExtensions", "DynamicPolynomials", "ForwardDiff", "GenericLinearAlgebra", "IterativeSolvers", "LinearAlgebra", "LinearMaps", "LowRankOpt", "MathOptInterface", "PrecompileTools", "Printf", "Random", "SparseArrays", "Test"])'
+          julia --project=env new/testsets.jl $PWD/new runnativetests.jl "consistency check with large data" "inconsistent equalities with large data"
