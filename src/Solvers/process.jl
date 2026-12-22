@@ -44,14 +44,12 @@ get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
     end
 end
 
-# largest residual of the equalities Σₖ Mₖ xₖ = rhs, each relative to the magnitude of its
-# own right-hand side if that exceeds 1, for checking the consistency of the equalities
-function max_rel_residual(Ms::Tuple, xs::Tuple, rhs::Vector{T}) where {T <: Real}
-    lhs = zero(rhs)
-    for (M, x) in zip(Ms, xs)
-        mul!(lhs, M, x, true, true)
-    end
-    return maximum(abs(l - r) / max(one(T), abs(r)) for (l, r) in zip(lhs, rhs))
+# normwise backward error of x as a solution of linear equalities lhs * x = rhs: about the
+# smallest change of lhs and rhs, relative to their norms, for which x is a solution
+function backward_error(residual, lhs_norm::T, x, rhs::Vector{T}) where {T <: Real}
+    res_norm = norm(residual, Inf)
+    # residual / max(1, |rhs|, |lhs| |x|), but the last product can overflow
+    return min(res_norm / max(one(T), norm(rhs, Inf)), res_norm / lhs_norm / norm(x, Inf))
 end
 
 # rescale the rows and columns of the conic data to get an equivalent conic problem
@@ -120,7 +118,8 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-function handle_dual_eq(solver::Solver{T}) where {T <: Real}
+# A0, G0, and c0 are the data before any elimination of the primal equalities
+function handle_dual_eq(solver::Solver{T}, A0, G0, c0::Vector{T}) where {T <: Real}
     model = solver.model
     n = model.n
     solver.x_keep_idxs = 1:n
@@ -190,12 +189,17 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     lmul!(AG_Q, yz_sub)
 
     @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    residual_max = max_rel_residual((A', G'), (y_sub, z_sub), model.c)
-    if residual_max > solver.tol_inconsistent
+    residual = model.c - A' * y_sub - G' * z_sub
+    if p < size(A0, 1)
+        # the elimination left rounding errors relative to the data before it, so recover y
+        y_sub = solver.reduce_Ap_R \ (solver.reduce_cQ1 - solver.reduce_GQ1' * z_sub)
+    end
+    error = backward_error(residual, hypot(norm(A0), norm(G0)), vcat(y_sub, z_sub), c0)
+    if error > solver.tol_inconsistent
         if solver.verbose
             println(
                 "some dual equality constraints are inconsistent " *
-                "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
+                "(backward error $error, tolerance $(solver.tol_inconsistent))",
             )
         end
         solver.status = DualInconsistent
@@ -307,12 +311,12 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         @views copyto!(x_sub1, model.b[y_keep_idxs])
         ldiv!(Ap_R', x_sub1)
         lmul!(Ap_Q, x_sub)
-        residual_max = max_rel_residual((A,), (x_sub,), model.b)
-        if residual_max > solver.tol_inconsistent
+        error = backward_error(model.b - A * x_sub, norm(A), x_sub, model.b)
+        if error > solver.tol_inconsistent
             if solver.verbose
                 println(
                     "some primal equality constraints are inconsistent " *
-                    "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
+                    "(backward error $error, tolerance $(solver.tol_inconsistent))",
                 )
             end
             solver.status = PrimalInconsistent
