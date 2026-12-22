@@ -1,7 +1,7 @@
 # statuses of random models with a known answer: sweep.jl <samples>
 import Hypatia; using LinearAlgebra, SparseArrays, Random
 const S = Hypatia.Solvers; const C = Hypatia.Cones; const N = parse(Int, ARGS[1])
-println(pathof(Hypatia)); include("gen.jl")
+println(pathof(Hypatia)); include("gen.jl"); const UND = Ref(0)
 join_(m, m2) = (; A = cat(m.A, m2.A; dims = (1, 2)), G = cat(m.G, m2.G; dims = (1, 2)), c = vcat(m.c, m2.c), b = vcat(m.b, m2.b), h = vcat(m.h, m2.h))
 function status(T, m; reduce, rescale, sp)
     s = S.Solver{T}(; verbose = false, reduce, rescale, iter_limit = 0)
@@ -9,6 +9,7 @@ function status(T, m; reduce, rescale, sp)
     try
         S.load(s, Hypatia.Models.Model{T}(copy(m.c), f(m.A), copy(m.b), f(m.G), copy(m.h), C.Cone{T}[C.Nonnegative{T}(length(m.h))])); S.solve(s)
     catch e; return Symbol(typeof(e)); end
+    string(s.status) == "Undecided" && (UND[] += 1)
     return Symbol(s.status)
 end
 # a unit vector w with M w = 0 as far as T can tell, to make c or b contradictory
@@ -32,5 +33,5 @@ for T in (Float64, Float32), reduce in (true, false), rescale in (true, false)
             md = perturb(m, T, d, true); isnothing(md) || note("$k dual contradiction $d", status(T, md; reduce, rescale, sp) != :DualInconsistent)
         end
     end
-    println("$T reduce=$reduce rescale=$rescale  ", join(["$k: $(get(wrong, k, 0))/$(cnt[k])" for k in sort(collect(keys(cnt)))], " | ")); flush(stdout)
+    println("$T reduce=$reduce rescale=$rescale  ", join(["$k: $(get(wrong, k, 0))/$(cnt[k])" for k in sort(collect(keys(cnt)))], " | "), "  undecided $(UND[])"); UND[] = 0; flush(stdout)
 end

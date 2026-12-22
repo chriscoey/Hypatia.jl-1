@@ -46,6 +46,7 @@ include("point.jl")
     SolveCalled
     PrimalInconsistent
     DualInconsistent
+    Undecided
     Optimal
     PrimalInfeasible
     DualInfeasible
@@ -516,7 +517,7 @@ function solve(solver::Solver{T}) where {T <: Real}
         setup_loaded(solver)
     end
 
-    if !in(solver.status, (PrimalInconsistent, DualInconsistent))
+    if !in(solver.status, (PrimalInconsistent, DualInconsistent, Undecided))
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
@@ -620,19 +621,19 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     # an operator, for which the initial x is found from the preprocessed A and b
     if solver.config.reduce || !isa(solver.model.G, AbstractMatrix)
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
-        solver.status == PrimalInconsistent && return
+        solver.status == SolveCalled || return
         init_y = update_primal_eq(solver, init_z)
 
         is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver, A, G, c))
-        solver.status == DualInconsistent && return
+        solver.status == SolveCalled || return
         init_x = update_dual_eq(solver, init_s)
     else
         is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver, A, G, c))
-        solver.status == DualInconsistent && return
+        solver.status == SolveCalled || return
         init_x = update_dual_eq(solver, init_s)
 
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
-        solver.status == PrimalInconsistent && return
+        solver.status == SolveCalled || return
         init_y = update_primal_eq(solver, init_z)
     end
 

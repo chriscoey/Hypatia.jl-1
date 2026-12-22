@@ -52,12 +52,33 @@ function backward_error(residual, lhs_norm::T, x, rhs::Vector{T}) where {T <: Re
     return min(res_norm / max(one(T), norm(rhs, Inf)), res_norm / lhs_norm / norm(x, Inf))
 end
 
-# for comparing rules: backward error, both that and the feasibility tolerance, or no check
-function is_inconsistent(solver, residual, error, rhs)
-    rule = get(ENV, "RULE", "normwise")
-    rule == "never" && return false
-    error > solver.tol_inconsistent && return true
-    return rule == "both" && norm(residual, Inf) > solver.tol_feas * (1 + norm(rhs, Inf))
+# for comparing rules; returns :consistent, :inconsistent or :undecided
+rule() = get(ENV, "RULE", "normwise")
+function decide(solver::Solver{T}, residual, error, rhs, certificate) where {T <: Real}
+    rule() == "never" && return :consistent
+    if rule() == "certificate"
+        (gap, bound) = certificate()
+        K = solver.tol_inconsistent == 1000 * eps(T) ? T(100) : solver.tol_inconsistent / eps(T)
+        any(gap .> K * bound) && return :inconsistent
+        return maximum(gap) > solver.tol_feas * (1 + norm(rhs, Inf)) ? :undecided : :consistent
+    end
+    error > solver.tol_inconsistent && return :inconsistent
+    if rule() in ("both", "three") && norm(residual, Inf) > solver.tol_feas * (1 + norm(rhs, Inf))
+        return rule() == "both" ? :inconsistent : :undecided
+    end
+    return :consistent
+end
+# combinations v of the equalities M'x = r, one for each dropped equality, with M v near 0
+function combinations(fact, r, R11)
+    (_, piv) = get_Q_piv(fact); n = length(piv); T = eltype(R11)
+    V = zeros(T, n, n - r); V[piv[1:r], :] = -(R11 \ Matrix(fact.R[1:r, (r + 1):n]))
+    for (k, j) in enumerate(piv[(r + 1):n]); V[j, k] = 1; end
+    return V
+end
+# |r'v|, and the largest that rounding explains for solutions of about the size of x
+function certificate_gap(M, V, x, r)
+    T = eltype(V); E = max.(abs.(M * V), eps(T) * (abs.(M) * abs.(V)))
+    return (abs.(V' * r), E' * max.(1, abs.(x)))
 end
 
 # rescale the rows and columns of the conic data to get an equivalent conic problem
@@ -202,8 +223,20 @@ function handle_dual_eq(solver::Solver{T}, A0, G0, c0::Vector{T}) where {T <: Re
         # the elimination left rounding errors relative to the data before it, so recover y
         y_sub = solver.reduce_Ap_R \ (solver.reduce_cQ1 - solver.reduce_GQ1' * z_sub)
     end
+    certificate() = begin
+        V = combinations(AG_fact, AG_rank, AG_R); A1 = A0
+        if p < size(A0, 1)
+            V = vcat(zeros(T, length(c0) - n, size(V, 2)), V); A1 = A0[solver.y_keep_idxs, :]
+            for v in eachcol(V); v .= lmul!(solver.reduce_Ap_Q, collect(v)); end
+        end
+        certificate_gap(Matrix(vcat(A1, G0)), V, vcat(y_sub, z_sub), c0)
+    end
     error = backward_error(residual, hypot(norm(A0), norm(G0)), vcat(y_sub, z_sub), c0)
-    if is_inconsistent(solver, residual, error, c0)
+    verdict = decide(solver, residual, error, c0, certificate)
+    if verdict == :undecided
+        solver.status = Undecided
+        return
+    elseif verdict == :inconsistent
         if solver.verbose
             println(
                 "some dual equality constraints are inconsistent " *
@@ -321,7 +354,12 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         lmul!(Ap_Q, x_sub)
         residual = model.b - A * x_sub
         error = backward_error(residual, norm(A), x_sub, model.b)
-        if is_inconsistent(solver, residual, error, model.b)
+        verdict = decide(solver, residual, error, model.b,
+            () -> certificate_gap(Matrix(A'), combinations(Ap_fact, Ap_rank, Ap_R), x_sub, model.b))
+        if verdict == :undecided
+            solver.status = Undecided
+            return
+        elseif verdict == :inconsistent
             if solver.verbose
                 println(
                     "some primal equality constraints are inconsistent " *

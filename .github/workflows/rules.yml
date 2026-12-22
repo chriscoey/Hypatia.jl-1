@@ -9,14 +9,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rule: [master, normwise, both, never]
+        rule: [both, three, certificate]
         group:
           - {name: readers, run: "readers find"}
           - {name: ledger, run: "mre_scales nearpar2 mixed_scale codex_r2_cases codex_r4_cases codex_r6_cases"}
           - {name: probes, run: "contract_probe extra_probe"}
-          - {name: harm64, run: "harm", args: "60 Float64"}
-          - {name: harm32, run: "harm", args: "60 Float32"}
-          - {name: sweep, run: "sweep", args: "40"}
+          - {name: harm64, run: "harm", args: "150 Float64"}
+          - {name: harm32, run: "harm", args: "150 Float32"}
+          - {name: sweep, run: "sweep", args: "150"}
     env:
       OPENBLAS_NUM_THREADS: 1
       RULE: ${{ matrix.rule }}

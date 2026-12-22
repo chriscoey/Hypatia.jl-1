@@ -6,7 +6,7 @@ function run(m; reduce, rescale)
     s = S.Solver{T}(; verbose = false, reduce, rescale, iter_limit = 100)
     try
         S.load(s, Hypatia.Models.Model{T}(copy(m.c), Matrix(m.A), copy(m.b), Matrix(m.G), copy(m.h), C.Cone{T}[C.Nonnegative{T}(length(m.h))])); S.solve(s)
-    catch e; return ("error", NaN, NaN); end
+    catch e; ENV["RULE"] == "certificate" && println("error ", sprint(showerror, e)[1:min(end, 150)]); return ("error", NaN, NaN); end
     x = S.get_x(s); y = S.get_y(s); z = S.get_z(s)
     viol = max(norm(m.A * x - m.b, Inf) / (1 + norm(m.b, Inf)), norm(m.A' * y + m.G' * z + m.c, Inf) / (1 + norm(m.c, Inf)))
     return (string(s.status), viol / s.tol_feas, abs(S.get_primal_obj(s) - m.opt) / (1 + abs(m.opt)))
@@ -23,7 +23,7 @@ for reduce in (true, false), rescale in (true, false)
     rng = MersenneTwister(2); cnt = Dict{Tuple{String, String}, Int}()
     note(k, r, solvable) = begin
         (st, viol, err) = r; inc = endswith(st, "Inconsistent")
-        v = inc ? (solvable ? "FALSE INCONSISTENT" : "found") : st in ("Optimal", "NearOptimal") ? (viol > 10 ? "OPTIMAL BUT VIOLATED" : "optimal within tolerance") : st == "error" ? "error" : (solvable ? "other status" : "not optimal")
+        v = inc ? (solvable ? "FALSE INCONSISTENT" : "found") : st in ("Optimal", "NearOptimal") ? (viol > 10 ? "OPTIMAL BUT VIOLATED" : "optimal within tolerance") : st == "Undecided" ? "undecided" : st == "error" ? "error" : (solvable ? "other status" : "not optimal")
         cnt[(k, v)] = get(cnt, (k, v), 0) + 1
     end
     for i in 1:N
