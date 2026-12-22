@@ -85,7 +85,7 @@ function is_consistent(
     (residual0, magnitudes) = original()
     return all(setdiff(findall(is_large), idxs)) do j
         v = combination(j)
-        return abs(dot(v, residual0)) <= 100 * eps(T) * dot(abs.(v), magnitudes)
+        return abs(dot(v, residual0)) <= T(parse(Float64, get(ENV, "KFAC", "100"))) * eps(T) * dot(abs.(v), magnitudes)
     end
 end
 
