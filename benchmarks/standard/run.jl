@@ -11,19 +11,13 @@ run the standard set; see README.md
 usage: julia --project=examples benchmarks/standard/run.jl [results.csv]
 =#
 
-using Test
-import DataFrames
 import CSV
-import Hypatia
 
 include(joinpath(@__DIR__, "../../examples/Examples.jl"))
 using Main.Examples
 
-results_path = if isempty(ARGS)
-    joinpath(mkpath(joinpath(@__DIR__, "raw")), "bench.csv")
-else
-    ARGS[1]
-end
+results_path = isempty(ARGS) ? joinpath(@__DIR__, "raw", "bench.csv") : abspath(ARGS[1])
+mkpath(dirname(results_path))
 
 # every instance has the same options, so no tolerance is relaxed
 default_options = (verbose = false, iter_limit = 1000, time_limit = 1800)
@@ -35,32 +29,36 @@ CSV.write(results_path, perf)
 
 for (inst_num, (model_type, example, inst)) in enumerate(insts)
     println("$inst_num of $(length(insts)): $model_type $example $inst")
-    ex_type = first(test_insts[model_type][example])
-    # the first run compiles, and the second is recorded, also if it fails
-    run_perf = nothing
-    for _ in 1:2
-        run_perf = try
-            Examples.run_instance(
-                ex_type{Float64},
-                inst...;
-                default_options,
-                test = false,
-                verbose = false,
-            )
-        catch err
-            err isa InterruptException && rethrow()
-            (; script_status = sprint(showerror, err))
-        end
+    flush(stdout)
+    ex_type = first(test_insts[model_type][example]){Float64}
+    function solve(options)
+        return Examples.run_instance(
+            ex_type,
+            inst...;
+            default_options = options,
+            test = false,
+            verbose = false,
+        )
     end
+
+    # a failed instance also gets a row
+    total_time = @elapsed run_perf = try
+        solve((; default_options..., iter_limit = 2)) # compile
+        solve(default_options)
+    catch err
+        err isa InterruptException && rethrow()
+        (; script_status = sprint(showerror, err))
+    end
+
     info = (;
         example,
         model_type,
         inst_set = "standard",
         inst_num,
         inst_data = inst[1],
-        extender = length(inst) > 1 ? string(inst[2]) : missing,
+        extender = Examples.get_extender(inst, ex_type),
         real_T = Float64,
         solver = "Hypatia",
     )
-    Examples.write_perf(perf, results_path, (; info..., run_perf...))
+    Examples.write_perf(perf, results_path, (; info..., run_perf..., total_time))
 end
