@@ -42,9 +42,10 @@ for (inst_num, (model_type, example, inst)) in enumerate(insts)
     end
 
     # a failed instance also gets a row
-    total_time = @elapsed run_perf = try
+    run_perf = try
         solve((; default_options..., iter_limit = 2)) # compile
-        solve(default_options)
+        total_time = @elapsed stats = solve(default_options)
+        (; stats..., total_time)
     catch err
         err isa InterruptException && rethrow()
         (; script_status = sprint(showerror, err))
@@ -60,5 +61,5 @@ for (inst_num, (model_type, example, inst)) in enumerate(insts)
         real_T = Float64,
         solver = "Hypatia",
     )
-    Examples.write_perf(perf, results_path, (; info..., run_perf..., total_time))
+    Examples.write_perf(perf, results_path, (; info..., run_perf...))
 end
