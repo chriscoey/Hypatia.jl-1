@@ -33,9 +33,9 @@ jobs:
           julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' $PWD > pkg.log 2>&1 || cat pkg.log
           export CERT_RULE=today
           julia --project=/tmp/env -e 'using Hypatia'
-          for v in today row f100row f1000row ftolrow f1000feas ftolfeas; do mkdir -p rows/$v; done
-          echo today row f100row f1000row ftolrow f1000feas ftolfeas | tr ' ' '\n' | xargs -P 4 -I{} sh -c 'CERT_RULE={} julia --project=/tmp/env scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
-      - run: for v in row ftolrow; do echo "=== $v"; python3 scratch/compare/compare.py rows/today rows/$v | sed '/^all changes/,$d'; done
+          for v in today row f30row f100row f1000row end100 end1000 endtol; do mkdir -p rows/$v; done
+          echo today row f30row f100row f1000row end100 end1000 endtol | tr ' ' '\n' | xargs -P 4 -I{} sh -c 'CERT_RULE={} julia --project=/tmp/env scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
+      - run: for v in row end1000; do echo "=== $v"; python3 scratch/compare/compare.py rows/today rows/$v | sed '/^all changes/,$d'; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "${{ matrix.j.name }}", path: rows}

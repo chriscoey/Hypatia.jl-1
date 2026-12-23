@@ -872,15 +872,18 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
         end
     end
 
-    # check primal or dual infeasibility
+    # check primal or dual infeasibility; if the solve would end without an answer, first also
+    # accept a certificate that is exact up to rounding
+    is_ill = (max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed)
     if tau <= near_factor * solver.tol_tau_infeas
-        for is_primal in (true, false)
-            is_certificate(solver, is_primal, near_factor) || continue
+        for is_last in (false, true), is_primal in (true, false)
+            is_last && !(check_near || is_ill) && continue
+            is_certificate(solver, is_primal, near_factor, is_last) || continue
             solver.verbose && println(near, "infeasibility detected; terminating")
             if is_primal
-                solver.status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
+                solver.status = (check_near && !is_last ? NearPrimalInfeasible : PrimalInfeasible)
             else
-                solver.status = (check_near ? NearDualInfeasible : DualInfeasible)
+                solver.status = (check_near && !is_last ? NearDualInfeasible : DualInfeasible)
             end
             solver.primal_obj = primal_obj_t
             solver.dual_obj = dual_obj_t
