@@ -128,6 +128,33 @@ direct dense
 const BlockView{T} =
     SubArray{T, 2, Matrix{T}, Tuple{UnitRange{Int}, Base.Slice{Base.OneTo{Int}}}, false}
 
+# cones whose rows of G Q2 are zero outside the columns `cols`
+struct ConeGroup{T <: Real}
+    cone_idxs::Vector{Int}
+    cols::Vector{Int}
+    use_sqrt_hess::Vector{Bool}
+    GQ2_k::Vector
+    HGQ2::Matrix{T}
+    HGQ2_k::Vector{BlockView{T}}
+end
+
+function ConeGroup(
+    cone_idxs::Vector{Int},
+    cols::Vector{Int},
+    GQ2::AbstractMatrix{T}, # only the columns `cols`
+    row_idxs::Vector{UnitRange{Int}}, # rows of GQ2 for each cone
+) where {T <: Real}
+    GQ2_k = [view(GQ2, idxs, :) for idxs in row_idxs]
+    stops = cumsum(length.(row_idxs))
+    HGQ2 = zeros(T, isempty(stops) ? 0 : last(stops), length(cols))
+    HGQ2_k = BlockView{T}[
+        view(HGQ2, (stop - length(idxs) + 1):stop, :) for
+        (stop, idxs) in zip(stops, row_idxs)
+    ]
+    use_sqrt_hess = fill(false, length(cone_idxs))
+    return ConeGroup{T}(cone_idxs, cols, use_sqrt_hess, GQ2_k, HGQ2, HGQ2_k)
+end
+
 mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     lhs_sub::Symmetric{T, Matrix{T}}
     lhs_sub_fact::Symmetric{T, Matrix{T}}
@@ -138,7 +165,7 @@ mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     sol_const::Point{T}
     rhs_const::Point{T}
 
-    use_sqrt_hess_cones::Vector{Bool}
+    cone_groups::Vector{ConeGroup{T}}
     GQ1::AbstractMatrix{T}
     GQ2::AbstractMatrix{T}
     QpbxGHbz::Vector{T}
@@ -146,13 +173,10 @@ mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     Q2div::SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
     GQ1x::Vector{T}
     HGQ1x::Vector{T}
-    HGQ2::Matrix{T}
     Gx::Vector{T}
     HGx::Vector{T}
     HGQ1x_k::Vector{BlockView{T}}
     GQ1x_k::Vector{BlockView{T}}
-    HGQ2_k::Vector{BlockView{T}}
-    GQ2_k::Vector
     HGx_k::Vector{BlockView{T}}
     Gx_k::Vector{BlockView{T}}
 
@@ -171,18 +195,14 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.lhs_sub = Symmetric(zeros(T, nmp, nmp), :U)
     syssolver.lhs_sub_fact = zero(syssolver.lhs_sub)
 
-    syssolver.use_sqrt_hess_cones = falses(length(cone_idxs))
-
     GQ = (iszero(p) ? model.G : mul_G_Q(model.G, solver.Ap_fact.Q))
 
     syssolver.GQ2 = (iszero(p) ? GQ : GQ[:, (p + 1):end])
-    syssolver.HGQ2 = zeros(T, q, nmp)
+    syssolver.cone_groups = group_cones(syssolver.GQ2, cone_idxs)
     syssolver.QpbxGHbz = zeros(T, n)
     syssolver.Q2div = view(syssolver.QpbxGHbz, (p + 1):n)
     syssolver.Gx = zeros(T, q)
     syssolver.HGx = zeros(T, q)
-    syssolver.HGQ2_k = [view(syssolver.HGQ2, idxs, :) for idxs in cone_idxs]
-    syssolver.GQ2_k = [view(syssolver.GQ2, idxs, :) for idxs in cone_idxs]
     syssolver.HGx_k = [view(syssolver.HGx, idxs, :) for idxs in cone_idxs]
     syssolver.Gx_k = [view(syssolver.Gx, idxs, :) for idxs in cone_idxs]
 
@@ -198,6 +218,29 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     setup_point_sub(syssolver, model)
 
     return syssolver
+end
+
+# A cone with q rows, of which m of the n columns have nonzeros, needs q m² / 2
+# multiplications for its own outer product instead of q n² / 2, but adding it to the matrix
+# takes about as long as 25 more rows. The first group has all columns, and the cones for
+# which their own outer product does not pay off
+function group_cones(
+    GQ2::AbstractMatrix{T},
+    cone_idxs::Vector{UnitRange{Int}},
+) where {T <: Real}
+    n = size(GQ2, 2)
+    first_ks = Int[]
+    groups = ConeGroup{T}[]
+    for (k, idxs) in enumerate(cone_idxs)
+        q = length(idxs)
+        cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:n)
+        if (q + 25) * abs2(length(cols)) >= q * abs2(n)
+            push!(first_ks, k)
+        elseif !isempty(cols)
+            push!(groups, ConeGroup([k], cols, GQ2[idxs, cols], [1:q]))
+        end
+    end
+    return pushfirst!(groups, ConeGroup(first_ks, collect(1:n), GQ2, cone_idxs[first_ks]))
 end
 
 function update_lhs(
@@ -220,31 +263,25 @@ function update_lhs(
     return syssolver
 end
 
-function update_lhs_fact(
-    syssolver::QRCholDenseSystemSolver{T},
-    solver::Solver{T},
+# lhs = Σₖ (G Q2)ₖ' Hₖ (G Q2)ₖ over the cones of a group, for its columns (upper triangle)
+function group_outer_prod!(
+    lhs::AbstractMatrix{T},
+    group::ConeGroup{T},
+    cones::Vector{Cones.Cone{T}},
 ) where {T <: Real}
-    model = solver.model
-    lhs = syssolver.lhs_sub.data
-    cones = model.cones
-    use_sqrt_hess_cones = syssolver.use_sqrt_hess_cones
-    HGQ2 = syssolver.HGQ2
-    GQ2_k = syssolver.GQ2_k
-    HGQ2_k = syssolver.HGQ2_k
-
-    nmp = size(lhs, 1)
-    @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] = Cones.use_sqrt_hess_oracles(nmp, cones[k])
+    (; cone_idxs, use_sqrt_hess, GQ2_k, HGQ2, HGQ2_k) = group
+    for (i, k) in enumerate(cone_idxs)
+        use_sqrt_hess[i] = Cones.use_sqrt_hess_oracles(size(lhs, 1), cones[k])
     end
 
     # sqrt cones
-    if any(use_sqrt_hess_cones)
+    if any(use_sqrt_hess)
         idx = 1
-        @inbounds for k in eachindex(cones)
-            use_sqrt_hess_cones[k] || continue
+        @inbounds for (i, k) in enumerate(cone_idxs)
+            use_sqrt_hess[i] || continue
             cone_k = cones[k]
-            arr_k = GQ2_k[k]
-            q_k = length(model.cone_idxs[k])
+            arr_k = GQ2_k[i]
+            q_k = size(arr_k, 1)
             @views prod_k = HGQ2[idx:(idx + q_k - 1), :]
             if Cones.use_dual_barrier(cone_k)
                 Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
@@ -259,17 +296,35 @@ function update_lhs_fact(
     end
 
     # not sqrt cones
-    @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] && continue
-        arr_k = GQ2_k[k]
-        prod_k = HGQ2_k[k]
-        block_hess_prod!(prod_k, arr_k, cones[k])
-        mul!(lhs, arr_k', prod_k, true, true)
+    @inbounds for (i, k) in enumerate(cone_idxs)
+        use_sqrt_hess[i] && continue
+        block_hess_prod!(HGQ2_k[i], GQ2_k[i], cones[k])
+        mul!(lhs, GQ2_k[i]', HGQ2_k[i], true, true)
+    end
+    return lhs
+end
+
+function update_lhs_fact(
+    syssolver::QRCholDenseSystemSolver{T},
+    solver::Solver{T},
+) where {T <: Real}
+    (; lhs_sub, lhs_sub_fact, cone_groups) = syssolver
+    lhs = lhs_sub.data
+    cones = solver.model.cones
+
+    group_outer_prod!(lhs, cone_groups[1], cones)
+    for group in Iterators.drop(cone_groups, 1)
+        cols = group.cols
+        # lhs_sub_fact is overwritten before it is factorized
+        lhs_group = view(lhs_sub_fact.data, eachindex(cols), eachindex(cols))
+        group_outer_prod!(lhs_group, group, cones)
+        @inbounds for (j, col_j) in enumerate(cols), i in 1:j
+            lhs[cols[i], col_j] += lhs_group[i, j]
+        end
     end
 
     # TODO try equilibration, iterative refinement etc like posvx/sysvx
-    solver.time_upfact += @elapsed syssolver.fact =
-        posdef_fact_copy!(syssolver.lhs_sub_fact, syssolver.lhs_sub)
+    solver.time_upfact += @elapsed syssolver.fact = posdef_fact_copy!(lhs_sub_fact, lhs_sub)
 
     if !issuccess(syssolver.fact)
         println("positive definite linear system factorization failed")
