@@ -202,7 +202,6 @@ mutable struct Solver{T <: Real}
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
     Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
-    AG_fact::Union{Nothing, Factorization{T}} # QR of [A; G], if needed
     reduction::Union{Nothing, Reduction{T}} # only if equalities were eliminated
 
     # current iterate
@@ -567,7 +566,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     Models.convert_matrices!(model, use_dense_model, use_dense_model && !is_reduced)
 
     # do not keep data from an earlier setup
-    solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
+    solver.Ap_fact = solver.reduction = nothing
     setup_point(solver, true)
     if solver.status != SolveCalled
         return
@@ -616,6 +615,9 @@ end
 function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     (init_z, init_s) = initialize_cone_point(solver.model)
 
+    # the structure of G is lost if the primal equalities are eliminated
+    is_loaded && (solver.time_initx = @elapsed skip_dual_eq = has_independent_cols(solver))
+
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
     if solver.config.reduce || !isa(solver.model.G, AbstractMatrix)
@@ -623,13 +625,13 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
         solver.status == PrimalInconsistent && return
         init_y = update_primal_eq(solver, init_z)
 
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx += @elapsed handle_dual_eq(solver, skip_dual_eq))
         solver.status == DualInconsistent && return
-        init_x = update_dual_eq(solver, init_s)
+        solver.time_initx += @elapsed init_x = update_dual_eq(solver, init_s)
     else
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx += @elapsed handle_dual_eq(solver, skip_dual_eq))
         solver.status == DualInconsistent && return
-        init_x = update_dual_eq(solver, init_s)
+        solver.time_initx += @elapsed init_x = update_dual_eq(solver, init_s)
 
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
         solver.status == PrimalInconsistent && return

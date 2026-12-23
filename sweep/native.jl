@@ -13,7 +13,7 @@ function record(s)
         else max(nr(m.c + m.A' * y + m.G' * z, m.c), nr(m.A * x - m.b, m.b), nr(m.G * x + sl - m.h, m.h)); end
     end
     cnt[] += 1
-    @printf("SOLVE %s:%d %s it %d obj %.10e res %.1e qr %s\n", cur[], cnt[], s.status, s.num_iters, Float64(s.primal_obj), r, s.AG_fact === nothing ? "none" : "yes")
+    @printf("SOLVE %s:%d %s it %d obj %.10e res %.1e kept %d\n", cur[], cnt[], s.status, s.num_iters, Float64(s.primal_obj), r, length(s.x_keep_idxs))
 end
 include_string(Main, replace(read(joinpath(tree, "test", "nativeinstances.jl"), String), "Solvers.solve(solver)" => "Main.record(solver)"))
 include(joinpath(tree, "test", "nativesets.jl"))

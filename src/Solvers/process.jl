@@ -48,12 +48,16 @@ function mul_G_Q2(G::Union{SparseMatrixCSC{T}, Diagonal{T}}, Q, r::Int) where {T
     return G * lmul!(Q, Q2)
 end
 
-# whether each column of G has the only nonzero in some row, with magnitude above tol. Then
-# ‖G x‖ > tol ‖x‖ for all x ≠ 0, so every diagonal entry of R from a QR factorization of
-# [A; G], or of G times a matrix with orthonormal columns, has magnitude above tol
-function has_certain_rank(G::AbstractMatrix, tol::Real)
-    is_single = (vec(sum(!iszero, G; dims = 2)) .== 1)
-    return all(>(tol), maximum(abs, G[is_single, :]; dims = 1, init = zero(eltype(G))))
+# pivoted QR factorization, which overwrites a dense matrix
+function pivoted_qr!(M::AbstractMatrix{T}, tol::Real) where {T <: Real}
+    issparse(M) || return qr!(convert(Matrix{T}, M), ColumnNorm())
+    USE_GPL_LIBS && T <: Float64 && return qr(M, tol = tol)
+    @warn(
+        "using dense QR factorizations in preprocessing because sparse factorization for " *
+        "number type $T is not supported by SparseArrays (or GPL libs are absent)",
+        maxlog = 1
+    )
+    return qr!(Matrix(M), ColumnNorm())
 end
 
 # Q factor and column permutation of a pivoted QR factorization
@@ -166,54 +170,45 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-function handle_dual_eq(solver::Solver{T}) where {T <: Real}
+# Whether the dual equalities are certainly independent (or cannot be checked), found without
+# factorizing all columns of M = [A; G]. If a column has the only nonzero d of a row of G, its
+# distance from the span of all other columns is at least |d|. So in a QR factorization of M
+# with these columns last, their diagonal entries of R exceed the tolerance if |d| does, and
+# only the other columns need to be factorized
+function has_independent_cols(solver::Solver{T}) where {T <: Real}
+    (; n, p, A, G) = solver.model
+    if solver.init_use_indirect || !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
+        return true
+    end
+    G isa Diagonal && (G = sparse(G)) # slices of a diagonal matrix are dense
+
+    tol = solver.init_tol_qr
+    is_single = (vec(sum(!iszero, G, dims = 2)) .== 1)
+    max_singles = vec(maximum(abs, G[is_single, :], dims = 1, init = zero(T)))
+    other_cols = findall(d -> !(d > tol), max_singles)
+    isempty(other_cols) && return true
+    # after eliminating the primal equalities, n - p columns are left to factorize
+    num_cols = (solver.config.reduce ? n - p : n)
+    length(other_cols) < num_cols || return false
+    qr_fact = pivoted_qr!(vcat(A[:, other_cols], G[:, other_cols]), tol)
+    return get_rank_est(qr_fact, tol) == length(other_cols)
+end
+
+function handle_dual_eq(solver::Solver{T}, is_indep::Bool) where {T <: Real}
     model = solver.model
     n = model.n
     solver.x_keep_idxs = 1:n
-    iszero(n) && return
+    (is_indep || iszero(n)) && return
 
-    A = model.A
-    G = model.G
-    if solver.init_use_indirect || !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
-        return
-    end
-
-    # the factorization would find that all columns are independent
-    G0 = (isnothing(solver.reduction) ? G : solver.reduction.G)
-    has_certain_rank(G0, solver.init_tol_qr) && return
-
-    # direct method
-    use_sparse_fact = (USE_GPL_LIBS && T <: Float64)
-    AG = if iszero(model.p)
-        # A is empty
-        if issparse(G)
-            G
-        elseif G isa Diagonal && use_sparse_fact
-            sparse(G)
-        elseif G isa Matrix{T}
-            copy(G)
-        else
-            Matrix(G)
-        end
-    else
+    (A, G) = (model.A, model.G)
+    AG = if !iszero(model.p)
         vcat(A, G)
+    elseif G isa Diagonal
+        sparse(G)
+    else
+        copy(G)
     end
-    AG_fact =
-        solver.AG_fact = if issparse(AG)
-            if !use_sparse_fact
-                @warn(
-                    "using dense factorization of [A; G] in preprocessing and " *
-                    "initial point finding because sparse factorization for number " *
-                    "type $T is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(AG), ColumnNorm())
-            else
-                qr(AG, tol = solver.init_tol_qr)
-            end
-        else
-            qr!(AG, ColumnNorm())
-        end
+    AG_fact = pivoted_qr!(AG, solver.init_tol_qr)
     AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
 
     if !solver.preprocess || (AG_rank == n)
@@ -228,7 +223,6 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
 
     # preprocess
     (AG_fact, x_keep_idxs) = independent_qr(AG_fact, AG_rank)
-    solver.AG_fact = AG_fact
 
     # yz_sub = Q * vcat((R' \ c_sub), zeros(p + q - AG_rank))
     p = model.p
@@ -272,17 +266,13 @@ function update_dual_eq(solver::Solver{T}, init_s::Vector{T}) where {T <: Real}
 
     rhs_x = vcat(model.b, model.h - init_s)
 
-    if isnothing(solver.AG_fact)
-        # use indirect method TODO pick lsqr or lsmr
-        if iszero(model.p)
-            AG = model.G
-        else
-            AG = vcat(LinearMaps.LinearMap(model.A), LinearMaps.LinearMap(model.G))
-        end
-        return IterativeSolvers.lsqr(AG, rhs_x)
+    # an approximate solution is enough TODO pick lsqr or lsmr
+    if iszero(model.p)
+        AG = model.G
+    else
+        AG = vcat(LinearMaps.LinearMap(model.A), LinearMaps.LinearMap(model.G))
     end
-
-    return solver.AG_fact \ rhs_x
+    return IterativeSolvers.lsqr(AG, rhs_x)
 end
 
 function handle_primal_eq(solver::Solver{T}) where {T <: Real}
@@ -294,21 +284,8 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     # factorize A'
     A = model.A
     Ap_fact =
-        solver.Ap_fact = if issparse(A)
-            if !(USE_GPL_LIBS && T <: Float64)
-                @warn(
-                    "using dense factorization of A' in preprocessing and initial " *
-                    "point finding because sparse factorization for number type $T " *
-                    "is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(A'), ColumnNorm())
-            else
-                qr(sparse(A'), tol = solver.init_tol_qr)
-            end
-        else
-            qr!(Matrix(A'), ColumnNorm())
-        end
+        solver.Ap_fact =
+            pivoted_qr!(issparse(A) ? sparse(A') : Matrix(A'), solver.init_tol_qr)
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
     if !solver.preprocess
