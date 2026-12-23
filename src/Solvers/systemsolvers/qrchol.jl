@@ -128,7 +128,7 @@ direct dense
 const BlockView{T} =
     SubArray{T, 2, Matrix{T}, Tuple{UnitRange{Int}, Base.Slice{Base.OneTo{Int}}}, false}
 
-# cones whose blocks of G Q2 are zero outside the columns `cols`
+# cones whose rows of G Q2 are zero outside the columns `cols`
 struct ConeGroup{T <: Real}
     cone_idxs::Vector{Int}
     cols::Vector{Int}
@@ -141,19 +141,18 @@ end
 function ConeGroup(
     cone_idxs::Vector{Int},
     cols::Vector{Int},
-    GQ2::AbstractMatrix{T},
+    GQ2::AbstractMatrix{T}, # only the columns `cols`
     row_idxs::Vector{UnitRange{Int}}, # rows of GQ2 for each cone
 ) where {T <: Real}
-    HGQ2 = zeros(T, sum(length, row_idxs; init = 0), length(cols))
     GQ2_k = [view(GQ2, idxs, :) for idxs in row_idxs]
-    HGQ2_k = [view(HGQ2, idxs, :) for idxs in stack_idxs(row_idxs)]
-    return ConeGroup{T}(cone_idxs, cols, falses(length(cone_idxs)), GQ2_k, HGQ2, HGQ2_k)
-end
-
-# the ranges with the lengths of the given ones that follow each other from 1
-function stack_idxs(idxs::Vector{UnitRange{Int}})
-    stops = cumsum(length.(idxs))
-    return [(stop - length(idx) + 1):stop for (stop, idx) in zip(stops, idxs)]
+    stops = cumsum(length.(row_idxs))
+    HGQ2 = zeros(T, isempty(stops) ? 0 : last(stops), length(cols))
+    HGQ2_k = BlockView{T}[
+        view(HGQ2, (stop - length(idxs) + 1):stop, :) for
+        (stop, idxs) in zip(stops, row_idxs)
+    ]
+    use_sqrt_hess = fill(false, length(cone_idxs))
+    return ConeGroup{T}(cone_idxs, cols, use_sqrt_hess, GQ2_k, HGQ2, HGQ2_k)
 end
 
 mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
@@ -221,34 +220,26 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     return syssolver
 end
 
-# Group the cones by the nonzero columns of their blocks of G Q2. The outer product for q rows
-# and m of the n columns takes q m² / 2 multiplications instead of q n² / 2, but adding it to
-# the matrix takes about as long as 25 more rows. The first group has all columns, and the
-# cones for which their own columns do not pay off
+# A cone with q rows, of which m of the n columns have nonzeros, needs q m² / 2
+# multiplications for its own outer product instead of q n² / 2, but adding it to the matrix
+# takes about as long as 25 more rows. The first group has all columns, and the cones for
+# which their own outer product does not pay off
 function group_cones(
     GQ2::AbstractMatrix{T},
     cone_idxs::Vector{UnitRange{Int}},
 ) where {T <: Real}
     n = size(GQ2, 2)
-    cones_of_cols = Dict{Vector{Int}, Vector{Int}}()
-    for (k, idxs) in enumerate(cone_idxs)
-        cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:n)
-        push!(get!(cones_of_cols, cols, Int[]), k)
-    end
-
     first_ks = Int[]
     groups = ConeGroup{T}[]
-    for (cols, ks) in cones_of_cols
-        q = sum(length, cone_idxs[ks])
+    for (k, idxs) in enumerate(cone_idxs)
+        q = length(idxs)
+        cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:n)
         if (q + 25) * abs2(length(cols)) >= q * abs2(n)
-            append!(first_ks, ks)
+            push!(first_ks, k)
         elseif !isempty(cols)
-            rows = reduce(vcat, cone_idxs[ks])
-            push!(groups, ConeGroup(ks, cols, GQ2[rows, cols], stack_idxs(cone_idxs[ks])))
+            push!(groups, ConeGroup([k], cols, GQ2[idxs, cols], [1:q]))
         end
     end
-    sort!(groups, by = group -> first(group.cone_idxs))
-    sort!(first_ks)
     return pushfirst!(groups, ConeGroup(first_ks, collect(1:n), GQ2, cone_idxs[first_ks]))
 end
 

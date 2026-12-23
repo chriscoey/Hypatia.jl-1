@@ -629,9 +629,8 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             Cones.WSOSInterpNonnegative{T, T}(15, [T.(rand(15, 5))]),
             Cones.EpiNormInf{T, T}(3),
         ]
-        # the second and fourth cones have the same columns, the third cone has none, and
-        # the last cone has too few rows for its own outer product
-        cols = [1:20, 12:14, 1:0, 12:14, [11, 15, 16, 19], 3:18]
+        # the columns with nonzeros; the last cone has too few rows for its own outer product
+        cols = [1:20, 12:14, 1:0, 13:17, [11, 15, 16, 19], 3:18]
         (n, q) = (20, sum(Cones.dimension, cones))
         cone_idxs = Hypatia.Models.build_cone_idxs(q, cones)
 
@@ -682,8 +681,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             @test syssolver.lhs_sub ≈ GQ2' * H * GQ2
 
             groups = [(group.cone_idxs, group.cols) for group in syssolver.cone_groups]
-            @test groups ==
-                  [([1, 6], 1:(n - p)), ([2, 4], cols[2] .- p), ([5], cols[5] .- p)]
+            @test groups == [([1, 6], 1:(n - p)); [([k], cols[k] .- p) for k in (2, 4, 5)]]
         end
     end
 
