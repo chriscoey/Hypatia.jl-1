@@ -1,0 +1,43 @@
+name: Compare statuses
+on:
+  push:
+    branches: ['scratch/ci-certificate']
+jobs:
+  compare:
+    name: ${{ matrix.j.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        j:
+          - {name: known64, run: "known.jl Float64 10"}
+          - {name: known32, run: "known.jl Float32 10"}
+          - {name: knownbig, run: "known.jl BigFloat 2"}
+          - {name: ill64, run: "illposed.jl Float64"}
+          - {name: ill32, run: "illposed.jl Float32"}
+          - {name: illbig, run: "illposed.jl BigFloat"}
+          - {name: native64, run: "native.jl . Float64"}
+          - {name: native32, run: "native.jl . Float32"}
+          - {name: nativebig, run: "native.jl . BigFloat"}
+          - {name: examples, run: "examples.jl ."}
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: solve with both versions
+        run: |
+          git worktree add /tmp/base fd19c927
+          for v in base candidate; do
+            [ $v = base ] && src=/tmp/base || src=$PWD
+            mkdir -p rows/$v
+            cp -r examples /tmp/env-$v
+            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers"])' $src > pkg.log 2>&1 || cat pkg.log
+            julia --project=/tmp/env-$v scratch/compare/${{ matrix.j.run }} rows/$v/${{ matrix.j.name }}.txt
+          done
+      - run: python3 scratch/compare/compare.py rows/base rows/candidate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ matrix.j.name }}", path: rows}
