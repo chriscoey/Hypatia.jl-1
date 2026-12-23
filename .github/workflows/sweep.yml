@@ -4,13 +4,13 @@ on:
     branches: ['scratch/**']
 jobs:
   sweep:
-    name: shares ${{ matrix.chunk }}
+    name: cover ${{ matrix.chunk }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        chunk: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        chunk: [1, 2, 3, 4]
     env: {OPENBLAS_NUM_THREADS: 1}
     steps:
       - uses: actions/checkout@v7
@@ -18,4 +18,4 @@ jobs:
         with: {version: '1'}
       - uses: julia-actions/cache@v3
       - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
-      - run: HYP_TREE=$PWD timeout 4800 julia --project=examples sweep/shares.jl ${{ matrix.chunk }} 16
+      - run: HYP_TREE=$PWD timeout 4800 julia --project=examples sweep/cover.jl ${{ matrix.chunk }} 4
