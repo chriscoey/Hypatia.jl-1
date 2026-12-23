@@ -88,8 +88,8 @@ end
 # B = alpha * A' * A + beta * B
 
 function outer_prod!(
-    A::Matrix{T},
-    B::Matrix{T},
+    A::StridedMatrix{T},
+    B::StridedMatrix{T},
     alpha::Real,
     beta::Real,
 ) where {T <: LinearAlgebra.BlasReal}
