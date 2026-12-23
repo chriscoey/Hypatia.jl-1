@@ -1,6 +1,6 @@
 # usage: examples.jl <repo> <out>. Status lines printed by the minimal example instances
 import Hypatia
-println(pathof(Hypatia)); include(joinpath(ARGS[1], "examples", "Examples.jl")); io = open(ARGS[2], "w")
+println(pathof(Hypatia)); include(joinpath(abspath(ARGS[1]), "examples", "Examples.jl")); io = open(ARGS[2], "w")
 for (mod, insts) in Examples.get_test_instances(), (ex, (ex_type, sets)) in insts, (j, inst) in enumerate(get(sets, "minimal", []))
     tmp = tempname(); err = ""
     open(tmp, "w") do f

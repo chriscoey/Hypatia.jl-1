@@ -2,9 +2,9 @@
 using LinearAlgebra, Random, Logging, Test
 import Hypatia
 const S = Hypatia.Solvers
-println(pathof(Hypatia)); include(joinpath(ARGS[1], "test", "nativeinstances.jl")); Logging.disable_logging(Logging.Error)
+println(pathof(Hypatia)); include(joinpath(abspath(ARGS[1]), "test", "nativeinstances.jl")); Logging.disable_logging(Logging.Error)
 T = getfield(Main, Symbol(ARGS[2])); io = open(ARGS[3], "w")
-names_ = [Symbol(m[1]) for m in eachmatch(r"^function ([a-z_0-9]+)\(T; options\.\.\.\)"m, read(joinpath(ARGS[1], "test", "nativeinstances.jl"), String))]
+names_ = [Symbol(m[1]) for m in eachmatch(r"^function ([a-z_0-9]+)\(T; options\.\.\.\)"m, read(joinpath(abspath(ARGS[1]), "test", "nativeinstances.jl"), String))]
 struct Quiet <: Test.AbstractTestSet; res::Vector{Any}; end
 Quiet(::AbstractString; kw...) = Quiet(Any[])
 Test.record(q::Quiet, x) = (push!(q.res, x); x)
