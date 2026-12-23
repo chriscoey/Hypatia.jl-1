@@ -1,7 +1,7 @@
 name: Compare statuses
 on:
   push:
-    branches: ['scratch/ci-certificate-rules']
+    branches: ['scratch/ci-scaled-dual-status']
 jobs:
   compare:
     name: ${{ matrix.j.name }}
@@ -27,15 +27,18 @@ jobs:
         with: {fetch-depth: 0}
       - uses: julia-actions/setup-julia@v3
         with: {version: '1'}
-      - name: solve with each rule
+      - name: solve with each version
         run: |
           cp -r examples /tmp/env
-          julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' $PWD > pkg.log 2>&1 || cat pkg.log
-          export CERT_RULE=master
-          julia --project=/tmp/env -e 'using Hypatia'
-          for v in master plainsqrt rowsqrt row01; do mkdir -p rows/$v; done
-          echo master plainsqrt rowsqrt row01 | tr ' ' '\n' | xargs -P 3 -I{} sh -c 'CERT_RULE={} julia --project=/tmp/env scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
-      - run: for v in plainsqrt rowsqrt row01; do echo "=== $v"; python3 scratch/compare/compare.py rows/master rows/$v | sed '/^all changes/,$d'; done
+          git worktree add -q /tmp/src-master 5f630084041627d1023794a205a24544404b251a
+          git worktree add -q /tmp/src-scaled 123fba2034b7666b05305f5618f7da994e696e4e
+          julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' /tmp/src-master > pkg.log 2>&1 || { cat pkg.log; exit 1; }
+          for v in master scaled; do
+            mkdir -p rows/$v; cp -r /tmp/env /tmp/env-$v
+            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); using Hypatia; println(pkgdir(Hypatia))' /tmp/src-$v 2>&1 | tail -1
+          done
+          printf 'master\nscaled\n' | xargs -P 2 -I{} sh -c 'julia --project=/tmp/env-{} scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
+      - run: python3 scratch/compare/compare.py rows/master rows/scaled | sed '/^all changes/,$d'
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "${{ matrix.j.name }}", path: rows}
