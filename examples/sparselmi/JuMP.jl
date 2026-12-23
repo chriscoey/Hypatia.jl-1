@@ -29,12 +29,6 @@ struct SparseLMIJuMP{T <: Real} <: ExampleInstanceJuMP{T}
     formulation::Symbol
 end
 
-sparsepsd_impls = Dict(
-    :dense => Cones.PSDSparseDense,
-    :cholmod => Cones.PSDSparseCholmod,
-    :chordal => Cones.PSDSparseChordal,
-)
-
 function build(inst::SparseLMIJuMP{T}) where {T <: Float64}
     (num_lmis, side_Ps, num_Ps) = (inst.num_lmis, inst.side_Ps, inst.num_Ps)
 
@@ -90,7 +84,15 @@ function build(inst::SparseLMIJuMP{T}) where {T <: Float64}
         rt2 = sqrt(2)
         vals_scal =
             [vals[j] * (row_idxs[j] == col_idxs[j] ? 1.0 : rt2) for j in eachindex(vals)]
-        impl = sparsepsd_impls[inst.formulation]
+        impl = if inst.formulation == :dense
+            Cones.PSDSparseDense
+        elseif inst.formulation == :cholmod
+            Cones.PSDSparseCholmod
+        elseif inst.formulation == :chordal
+            Cones.PSDSparseChordal
+        else
+            error("unknown formulation $(inst.formulation)")
+        end
         cone = Hypatia.PosSemidefTriSparseCone{impl, T, T}
         JuMP.@constraint(model, vals_scal in cone(side_Ps, row_idxs, col_idxs, false))
     end
