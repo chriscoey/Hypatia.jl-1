@@ -13,7 +13,7 @@ st. sum(x) = 1
     Qₖ + y I + sumᵢ xᵢ Pₖᵢ ⪰ 0, ∀k = 1..K
 where Qₖ ≺ 0, Pₖᵢ ∈ 𝕊ˢ
 
-formulations: PSD, sparse PSD (sparse Pₖᵢ, with sparse or dense chol),
+formulations: PSD, sparse PSD (sparse Pₖᵢ, with any implementation of the cone),
 LMI (sparse or dense Pₖᵢ)
 =#
 
@@ -24,14 +24,18 @@ struct SparseLMIJuMP{T <: Real} <: ExampleInstanceJuMP{T}
     side_Ps::Int
     num_Ps::Int
     sparse_Ps::Bool
-    use_psd::Bool # use PSD cone
-    use_linmatrixineq::Bool # use linmatrixineq cone
-    use_sparsepsd::Bool # use sparsePSD cone
-    use_cholmod_impl::Bool # use sparsePSD cone with CHOLMOD, else dense impl
+    # PSD cone (:psd), LMI cone (:linmatrixineq), or sparse PSD cone with an implementation
+    # (:dense, :cholmod, :chordal)
+    formulation::Symbol
 end
 
+sparsepsd_impls = Dict(
+    :dense => Cones.PSDSparseDense,
+    :cholmod => Cones.PSDSparseCholmod,
+    :chordal => Cones.PSDSparseChordal,
+)
+
 function build(inst::SparseLMIJuMP{T}) where {T <: Float64}
-    @assert +(inst.use_psd, inst.use_sparsepsd, inst.use_linmatrixineq) == 1
     (num_lmis, side_Ps, num_Ps) = (inst.num_lmis, inst.side_Ps, inst.num_Ps)
 
     function rand_symm()
@@ -62,35 +66,33 @@ function build(inst::SparseLMIJuMP{T}) where {T <: Float64}
         JuMP.@expression(model, Qs[k] + y * matI + sum(x[i] * Ps[k, i] for i in 1:num_Ps))
     model.ext[:S_vars] = (S(k) for k in 1:num_lmis) # lazy, only used in tests
 
-    if inst.use_psd || inst.use_sparsepsd
-        for k in 1:num_lmis
-            Sk = Symmetric(S(k))
-            if inst.use_psd
-                JuMP.@constraint(model, Sk in JuMP.PSDCone())
-            else
-                impl =
-                    (inst.use_cholmod_impl ? Cones.PSDSparseCholmod : Cones.PSDSparseDense)
-                cone = Hypatia.PosSemidefTriSparseCone{impl, T, T}
-                (row_idxs, col_idxs, vals) = findnz(sparse(LowerTriangular(Sk)))
-                rt2 = sqrt(2)
-                vals_scal = [
-                    vals[j] * (row_idxs[j] == col_idxs[j] ? 1.0 : rt2) for
-                    j in eachindex(vals)
-                ]
-                JuMP.@constraint(
-                    model,
-                    vals_scal in cone(side_Ps, row_idxs, col_idxs, false)
-                )
-            end
-        end
-    elseif inst.use_linmatrixineq
+    if inst.formulation == :linmatrixineq
         JuMP.@constraint(
             model,
             [k in 1:num_lmis],
             vcat(y, x, 1) in Hypatia.LinMatrixIneqCone{T, T}([matI, Ps[k, :]..., Qs[k]])
         )
-    else
-        error()
+        return model
+    end
+
+    for k in 1:num_lmis
+        Sk = Symmetric(S(k))
+        if inst.formulation == :psd
+            JuMP.@constraint(model, Sk in JuMP.PSDCone())
+            continue
+        end
+        (row_idxs, col_idxs, vals) = findnz(sparse(LowerTriangular(Sk)))
+        if inst.formulation == :chordal
+            # the entries added by the extension are zero
+            (row_idxs, col_idxs) = Cones.chordal_extension(side_Ps, row_idxs, col_idxs)
+            append!(vals, zeros(length(row_idxs) - length(vals)))
+        end
+        rt2 = sqrt(2)
+        vals_scal =
+            [vals[j] * (row_idxs[j] == col_idxs[j] ? 1.0 : rt2) for j in eachindex(vals)]
+        impl = sparsepsd_impls[inst.formulation]
+        cone = Hypatia.PosSemidefTriSparseCone{impl, T, T}
+        JuMP.@constraint(model, vals_scal in cone(side_Ps, row_idxs, col_idxs, false))
     end
 
     return model
