@@ -1,0 +1,41 @@
+name: Compare statuses
+on:
+  push:
+    branches: ['scratch/ci-certificate-rules']
+jobs:
+  compare:
+    name: ${{ matrix.j.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        j:
+          - {name: known64, run: "known.jl Float64 10"}
+          - {name: known32, run: "known.jl Float32 10"}
+          - {name: knownbig, run: "known.jl BigFloat 2"}
+          - {name: ill64, run: "illposed.jl Float64"}
+          - {name: ill32, run: "illposed.jl Float32"}
+          - {name: illbig, run: "illposed.jl BigFloat"}
+          - {name: native64, run: "native.jl . Float64"}
+          - {name: native32, run: "native.jl . Float32"}
+          - {name: nativebig, run: "native.jl . BigFloat"}
+          - {name: examples, run: "examples.jl ."}
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: solve with each rule
+        run: |
+          cp -r examples /tmp/env
+          julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' $PWD > pkg.log 2>&1 || cat pkg.log
+          export CERT_RULE=master
+          julia --project=/tmp/env -e 'using Hypatia'
+          for v in master feas sqrt p01 plain plainsqrt; do mkdir -p rows/$v; done
+          echo master feas sqrt p01 plain plainsqrt | tr ' ' '\n' | xargs -P 3 -I{} sh -c 'CERT_RULE={} julia --project=/tmp/env scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
+      - run: for v in feas sqrt p01 plain plainsqrt; do echo "=== $v"; python3 scratch/compare/compare.py rows/master rows/$v | sed '/^all changes/,$d'; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ matrix.j.name }}", path: rows}

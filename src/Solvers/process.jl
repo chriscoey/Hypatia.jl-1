@@ -528,3 +528,24 @@ function certificate_change(solver::Solver{T}, is_primal::Bool, A, G) where {T <
     end
     return (obj > 0 ? res / multiplier : T(Inf))
 end
+
+# comparison only: the rule for the second test
+function accept_certificate(solver::Solver{T}, is_primal::Bool, max_change::T) where {T <: Real}
+    rule = ENV["CERT_RULE"]
+    rule == "master" && return true
+    rule == "feas" && return certificate_change(solver, is_primal) <= max_change
+    rule == "sqrt" && return certificate_change(solver, is_primal) <= sqrt(max_change)
+    rule == "p01" && return certificate_change(solver, is_primal) <= T(1e-2)
+    (rule == "plain" || rule == "plainsqrt") || error("unknown rule $rule")
+    limit = (rule == "plain" ? max_change : sqrt(max_change))
+    # residual of the loaded model relative to the certificate, without divisors
+    recover_result!(solver, false)
+    model = solver.orig_model
+    (; x, y, z, s) = solver.result
+    if is_primal
+        res = norm(model.A' * y + model.G' * z, Inf)
+        return (-dot(model.b, y) - dot(model.h, z) > 0) && res <= limit * max(norm(y, Inf), norm(z, Inf))
+    end
+    res = max(norm(model.A * x, Inf), norm(model.G * x + s, Inf))
+    return (dot(model.c, x) < 0) && res <= limit * norm(x, Inf)
+end

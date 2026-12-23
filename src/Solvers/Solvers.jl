@@ -879,7 +879,7 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
 
         if (dual_obj_t > eps(T)) &&
            (solver.x_norm_res_t <= tol * dual_obj_t) &&
-           (certificate_change(solver, true) <= max_change)
+           accept_certificate(solver, true, max_change)
             solver.verbose && println(near, "primal infeasibility detected; terminating")
             solver.status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
             solver.primal_obj = primal_obj_t
@@ -890,7 +890,7 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
         yz_res = max(solver.y_norm_res_t, solver.z_norm_res_t)
         if (primal_obj_t < -eps(T)) &&
            (yz_res <= tol * -primal_obj_t) &&
-           (certificate_change(solver, false) <= max_change)
+           accept_certificate(solver, false, max_change)
             solver.verbose && println(near, "dual infeasibility detected; terminating")
             solver.status = (check_near ? NearDualInfeasible : DualInfeasible)
             solver.primal_obj = primal_obj_t
