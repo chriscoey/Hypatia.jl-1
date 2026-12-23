@@ -1,0 +1,27 @@
+name: Census
+on:
+  push:
+    branches: ['scratch/ci-psd-columns-census*']
+jobs:
+  census:
+    name: ${{ matrix.mod }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mod: [JuMP]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        include:
+          - {mod: native, shard: 1}
+          - {mod: native, shard: 2}
+          - {mod: native, shard: 3}
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - run: timeout 3000 julia --project=examples scripts/census.jl $PWD ${{ matrix.mod }} ${{ matrix.shard }} ${{ matrix.mod == 'JuMP' && 8 || 3 }} | tee census.log || true
+      - uses: actions/upload-artifact@v5
+        with: {name: "census-${{ matrix.mod }}-${{ matrix.shard }}", path: census.log}
