@@ -33,8 +33,9 @@ The two WSOS norm cones have one instance each, since no other instance with the
 ## what to report
 
 - The number of instances solved, nearly solved, and failed.
-  - Solved: `status` is `Optimal` and the sizes of `x_viol`, `y_viol`, `z_viol`, and `rel_obj_diff` are at most `1e-5`, or `status` is `PrimalInfeasible` or `DualInfeasible` and the violations that are not `NaN` are at most `1e-5`.
-  - Nearly solved: `status` starts with `Near`.
+  - Solved, if all of the named values are finite and at most `1e-5` in size:
+    `Optimal` with `x_viol`, `y_viol`, `z_viol`, and `rel_obj_diff`; `PrimalInfeasible` with `x_viol`; `DualInfeasible` with `y_viol` and `z_viol`.
+  - Nearly solved: `NearOptimal`, `NearPrimalInfeasible`, or `NearDualInfeasible`.
   - Failed: all others, including rows without a `status`. The column `script_status` only says whether the script finished.
 - Shifted geometric means of `iters` (shift 1) and `solve_time` (shift 1 second), over the instances that all variants solve, and over all instances, with twice the limit for each one not solved.
 - The commit of Hypatia, the version of Julia, the number of threads, and the machine.
