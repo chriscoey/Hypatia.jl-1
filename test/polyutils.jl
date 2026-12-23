@@ -101,8 +101,8 @@ function test_vandermonde(T::Type{<:Real})
         )
         f(x) = x[1]^3 - 2 * x[1] * x[n] + 1
         for dom in doms
-            (; pts, V) = interpolate(dom, 2, calc_V = true)
-            @test PolyUtils.vandermonde(dom, pts, 4) ≈ V
+            (; pts) = interpolate(dom, 2)
+            V = PolyUtils.vandermonde(dom, pts, 4)
             V2 = PolyUtils.vandermonde(dom, pts, 2)
             @test V2 ≈ V[:, 1:PolyUtils.get_L(n, 2)]
             @test PolyUtils.vandermonde(dom, pts, 0) == ones(T, size(pts, 1), 1)

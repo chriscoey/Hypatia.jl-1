@@ -26,8 +26,8 @@ function build(inst::NearestPolyMatJuMP{T}) where {T <: Float64}
     svec_dim = Cones.svec_length(R)
 
     domain = PolyUtils.BoxDomain{T}(-ones(T, n), ones(T, n))
-    (; U, Ps, V, w) =
-        PolyUtils.interpolate(domain, halfdeg, calc_V = true, get_quadr = true)
+    (; U, pts, Ps, w) = PolyUtils.interpolate(domain, halfdeg, get_quadr = true)
+    V = PolyUtils.vandermonde(domain, pts, 2 * halfdeg)
 
     model = JuMP.Model()
     JuMP.@variable(model, q_poly[1:(U * svec_dim)])

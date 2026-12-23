@@ -21,8 +21,6 @@ a domain, for polynomials of degree up to `2d`. Returns a named tuple with field
     starting with the unit weight; each has orthonormal columns, which span the
     values at the points of the polynomials of one sum-of-squares term times the
     square root of its weight
-  - `V`: equal to `vandermonde(dom, pts, 2d)` up to rounding, only guaranteed if
-    `calc_V`; use [`vandermonde`](@ref) for other points or degrees
   - `w`: quadrature weights at the points, empty unless `get_quadr`
 
 The fields can be unpacked by name, as in `(; pts, Ps) = interpolate(dom, d)`.
@@ -36,7 +34,6 @@ so `w` does not integrate over the domain.
 function interpolate(
     dom::Domain{T},
     d::Int;
-    calc_V::Bool = false,
     get_quadr::Bool = false,
     sample = nothing,
     sample_factor::Int = 0,
@@ -66,7 +63,7 @@ function interpolate(
         end
         return interp_sample(dom, d, get_quadr, sample_factor)
     else
-        return interp_box(dom, n, d, calc_V, get_quadr)
+        return interp_box(dom, n, d, get_quadr)
     end
 end
 
@@ -78,9 +75,9 @@ in the basis used by [`interpolate`](@ref): products of Chebyshev polynomials in
 the coordinates given by [`ref_pts`](@ref), ordered by degree. The points are in
 the coordinates of the domain, and need not be interpolation points.
 
-For `(; pts, V) = interpolate(dom, d, calc_V = true)`, a polynomial of degree up to
-`2d` with values `f` at `pts` has values `vandermonde(dom, X, 2d) * (V \\ f)` at the
-points `X`.
+For `(; pts) = interpolate(dom, d)` and `V = vandermonde(dom, pts, 2d)`, a polynomial
+of degree up to `2d` with values `f` at `pts` has values
+`vandermonde(dom, X, 2d) * (V \\ f)` at the points `X`.
 """
 function vandermonde(
     dom::Domain{T},
@@ -125,35 +122,23 @@ function interp_sample(
     U = get_U(dimension(dom), d)
 
     cand_pts = sample(dom, U * sample_factor)
-    (pts, P0, P0sub, V, w) = make_wsos_arrays(dom, cand_pts, d, get_quadr)
+    (pts, P0, P0sub, w) = make_wsos_arrays(dom, cand_pts, d, get_quadr)
 
     g = weights(dom, pts)
     PWts = Matrix{T}[sqrt.(gi) .* P0sub for gi in g]
     Ps = orthonormal_basis.(Matrix{T}[P0, PWts...])
 
-    return (U = U, pts = pts, Ps = Ps, V = V, w = w)
+    return (U = U, pts = pts, Ps = Ps, w = w)
 end
 
 # slow but high-quality hyperrectangle/box point selections
-function interp_box(
-    dom::FreeDomain{T},
-    n::Int,
-    d::Int,
-    calc_V::Bool,
-    get_quadr::Bool,
-) where {T <: Real}
-    (U, pts, P0, P0sub, V, w) = interp_box(T, n, d, calc_V, get_quadr)
-    return (U = U, pts = pts, Ps = [orthonormal_basis(P0)], V = V, w = w)
+function interp_box(dom::FreeDomain{T}, n::Int, d::Int, get_quadr::Bool) where {T <: Real}
+    (U, pts, P0, P0sub, w) = interp_box(T, n, d, get_quadr)
+    return (U = U, pts = pts, Ps = [orthonormal_basis(P0)], w = w)
 end
 
-function interp_box(
-    dom::BoxDomain{T},
-    n::Int,
-    d::Int,
-    calc_V::Bool,
-    get_quadr::Bool,
-) where {T <: Real}
-    (U, pts, P0, P0sub, V, w) = interp_box(T, n, d, calc_V, get_quadr)
+function interp_box(dom::BoxDomain{T}, n::Int, d::Int, get_quadr::Bool) where {T <: Real}
+    (U, pts, P0, P0sub, w) = interp_box(T, n, d, get_quadr)
 
     # scale and shift points, get WSOS matrices
     pscale = (dom.u - dom.l) / 2
@@ -164,14 +149,14 @@ function interp_box(
 
     Ps = orthonormal_basis.(Matrix{T}[P0, PWts...])
 
-    return (U = U, pts = trpts, Ps = Ps, V = V, w = w)
+    return (U = U, pts = trpts, Ps = Ps, w = w)
 end
 
-function interp_box(T::Type{<:Real}, n::Int, d::Int, calc_V::Bool, get_quadr::Bool)
+function interp_box(T::Type{<:Real}, n::Int, d::Int, get_quadr::Bool)
     if n == 1
-        return cheb2_data(T, d, calc_V, get_quadr)
+        return cheb2_data(T, d, get_quadr)
     elseif n == 2
-        return padua_data(T, d, calc_V, get_quadr) # or approxfekete_data(n, d)
+        return padua_data(T, d, get_quadr) # or approxfekete_data(n, d)
     elseif n > 2
         return approxfekete_data(T, n, d, get_quadr)
     end
@@ -223,22 +208,15 @@ function calc_univariate_chebyshev(
     return (u, ug, uh)
 end
 
-function cheb2_data(T::Type{<:Real}, d::Int, calc_V::Bool, get_quadr::Bool)
+function cheb2_data(T::Type{<:Real}, d::Int, get_quadr::Bool)
     @assert d > 0
     U = get_U(1, d)
-    L = get_L(1, d)
 
     # Chebyshev points for degree 2d
     pts = reshape(cheb2_pts(T, U), :, 1)
 
     # evaluations
-    if calc_V
-        V = make_chebyshev_vandermonde(pts, 2d)
-        P0 = V[:, 1:L]
-    else
-        V = zeros(T, 0, 0)
-        P0 = make_chebyshev_vandermonde(pts, d)
-    end
+    P0 = make_chebyshev_vandermonde(pts, d)
     P0sub = view(P0, :, 1:get_L(1, d - 1))
 
     # weights for Clenshaw-Curtis quadrature at pts
@@ -259,13 +237,12 @@ function cheb2_data(T::Type{<:Real}, d::Int, calc_V::Bool, get_quadr::Bool)
         w = T[]
     end
 
-    return (U, pts, P0, P0sub, V, w)
+    return (U, pts, P0, P0sub, w)
 end
 
-function padua_data(T::Type{<:Real}, d::Int, calc_V::Bool, get_quadr::Bool)
+function padua_data(T::Type{<:Real}, d::Int, get_quadr::Bool)
     @assert d > 0
     U = get_U(2, d)
-    L = get_L(2, d)
 
     # Padua points for degree 2d
     cheba = cheb2_pts(T, 2d + 1)
@@ -281,13 +258,7 @@ function padua_data(T::Type{<:Real}, d::Int, calc_V::Bool, get_quadr::Bool)
     end
 
     # evaluations
-    if calc_V
-        V = make_chebyshev_vandermonde(pts, 2d)
-        P0 = V[:, 1:L]
-    else
-        V = zeros(T, 0, 0)
-        P0 = make_chebyshev_vandermonde(pts, d)
-    end
+    P0 = make_chebyshev_vandermonde(pts, d)
     P0sub = view(P0, :, 1:get_L(2, d - 1))
 
     # cubature weights at Padua points
@@ -322,7 +293,7 @@ function padua_data(T::Type{<:Real}, d::Int, calc_V::Bool, get_quadr::Bool)
         w = T[]
     end
 
-    return (U, pts, P0, P0sub, V, w)
+    return (U, pts, P0, P0sub, w)
 end
 
 prod_consec(n::Int, d::Int, j::Int = 0) = prod(big(2d + 1 + j):big(2d + n))
@@ -354,9 +325,9 @@ function approxfekete_data(T::Type{<:Real}, n::Int, d::Int, get_quadr::Bool)
     end
 
     dom = BoxDomain{T}(-ones(T, n), ones(T, n))
-    (pts, P0, P0sub, V, w) = make_wsos_arrays(dom, cand_pts, d, get_quadr)
+    (pts, P0, P0sub, w) = make_wsos_arrays(dom, cand_pts, d, get_quadr)
 
-    return (size(pts, 1), pts, P0, P0sub, V, w)
+    return (size(pts, 1), pts, P0, P0sub, w)
 end
 
 # TODO could merge this function and choose_interp_pts
@@ -372,7 +343,7 @@ function make_wsos_arrays(
     P0 = V[:, 1:get_L(n, d)] # subset of poly evaluations up to total degree d
     Lsub = get_L(n, div(2d - degree(dom), 2))
     P0sub = view(P0, :, 1:Lsub)
-    return (pts, P0, P0sub, V, w)
+    return (pts, P0, P0sub, w)
 end
 
 function n_deg_exponents(n::Int, deg::Int)

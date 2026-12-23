@@ -2773,7 +2773,7 @@ function wsosinterpepinormone3(T; options...)
     (T <: BlasReal) || return # get_quadr only works with BlasReal
     # max: w'f: 5x^2 >= abs(f(x)) + abs(3x^2) on [-1, 1], soln is +/- 2x^2
     tol = test_tol(T)
-    (U, pts, Ps, _, w) = PolyUtils.interpolate(
+    (; U, pts, Ps, w) = PolyUtils.interpolate(
         PolyUtils.BoxDomain{T}([-one(T)], [one(T)]),
         1,
         get_quadr = true,
@@ -2850,7 +2850,7 @@ function wsosinterpepinormeucl3(T; options...)
     (T <: BlasReal) || return # get_quadr only works with BlasReal
     # max: w'f: 25x^4 >= f(x)^2 + 9x^4 on [-1, 1], soln is +/- 4x^2
     tol = test_tol(T)
-    (U, pts, Ps, _, w) = PolyUtils.interpolate(
+    (; U, pts, Ps, w) = PolyUtils.interpolate(
         PolyUtils.BoxDomain{T}([-one(T)], [one(T)]),
         1,
         get_quadr = true,

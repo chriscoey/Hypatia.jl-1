@@ -62,8 +62,8 @@ function build(inst::DensityEstNative{T}) where {T <: Real}
 
     # setup interpolation
     halfdeg = div(inst.deg + 1, 2)
-    (; U, Ps, V, w) =
-        PolyUtils.interpolate(domain, halfdeg, calc_V = true, get_quadr = true)
+    (; U, pts, Ps, w) = PolyUtils.interpolate(domain, halfdeg, get_quadr = true)
+    V = PolyUtils.vandermonde(domain, pts, 2 * halfdeg)
     X_pts_polys = PolyUtils.vandermonde(domain, X, 2 * halfdeg) / V
 
     cones = Cones.Cone{T}[]
