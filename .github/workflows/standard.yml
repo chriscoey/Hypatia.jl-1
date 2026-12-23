@@ -1,7 +1,7 @@
 name: Standard set
 on:
   push:
-    branches: ['scratch/ci-columns']
+    branches: ['scratch/ci-columns-2']
 jobs:
   solve:
     name: shard ${{ matrix.s.n }}
@@ -28,13 +28,12 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in base=5f630084041627d1023794a205a24544404b251a cols2=cc891f108634e41d91a7f257814786216c756640 cols4=cc891f108634e41d91a7f257814786216c756640 cols25=cc891f108634e41d91a7f257814786216c756640 spsd=cecf237f619554f73e75b5ac51fdb7d2bdb32a3d unit=f9c2e6d19cb7e2d5d852e29651e684049adfea1d both=35f5c90a69f3b639337f04206cc5ae11e6c7777e again=5f630084041627d1023794a205a24544404b251a; do
+          for spec in base=5f630084041627d1023794a205a24544404b251a cols=f530f7bc9a0c627e18da40fd778eb398210ecc23 unit=f9c2e6d19cb7e2d5d852e29651e684049adfea1d both=8434dd40479fa062a503c81bda79a81deb50204e again=5f630084041627d1023794a205a24544404b251a; do
             v=${spec%%=*}; ref=${spec#*=}
             git worktree add -q /tmp/src-$v $ref
             [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
             cp -r /tmp/env /tmp/env-$v
             julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }
-            case $v in cols4) export COLS=4;; cols25) export COLS=0;; *) export COLS=2;; esac
             julia --project=/tmp/env-$v scratch/standard/run.jl rows/$v.csv 2>&1 | tee rows/$v.log || { echo "failed $v"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
