@@ -1,0 +1,47 @@
+name: Example audit
+on:
+  push:
+    branches: ['scratch/ci-examples-audit']
+jobs:
+  sweep:
+    name: ${{ matrix.group.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        group:
+          - {name: centralpolymat, run: "JuMP:centralpolymat JuMP:CBLIB"}
+          - {name: nearestpsd, run: "JuMP:nearestpsd"}
+          - {name: nearestpolymat, run: "JuMP:nearestpolymat JuMP:normconepoly JuMP:nearestcorrelation"}
+          - {name: covarianceest, run: "JuMP:covarianceest"}
+          - {name: experimentdesign, run: "JuMP:experimentdesign"}
+          - {name: discretemaxlikelihood, run: "JuMP:discretemaxlikelihood"}
+          - {name: quantum, run: "JuMP:classicalquantum JuMP:entanglementassisted JuMP:relentrentanglement"}
+          - {name: sos, run: "JuMP:lotkavolterra JuMP:regionofattr JuMP:contraction JuMP:lyapunovstability JuMP:convexityparameter"}
+          - {name: matrixcompletion, run: "JuMP:matrixcompletion native:matrixcompletion"}
+          - {name: matrixregression, run: "JuMP:matrixquadratic JuMP:matrixregression native:matrixregression"}
+          - {name: maxvolume, run: "JuMP:maxvolume native:maxvolume JuMP:portfolio native:portfolio"}
+          - {name: density, run: "JuMP:nonparametricdistr JuMP:densityest native:densityest JuMP:shapeconregr"}
+          - {name: poly, run: "JuMP:polyenvelope native:polyenvelope JuMP:polymin native:polymin JuMP:polynorm JuMP:semidefinitepoly"}
+          - {name: design, run: "JuMP:doptimaldesign native:doptimaldesign JuMP:conditionnum JuMP:signomialmin JuMP:robustgeomprog"}
+          - {name: sparse, run: "JuMP:sparselmi JuMP:covarianceselection JuMP:maxcut JuMP:lovasztheta JuMP:optimalpowerflow native:linearopt native:sparsepca JuMP:stabilitynumber"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: fetch the CBLIB files
+        if: contains(matrix.group.run, 'CBLIB')
+        run: |
+          mkdir -p $HOME/cblib/cblib.zib.de/download/all && cd $HOME/cblib/cblib.zib.de/download/all
+          for f in expdesign_D_8_4 port_12_9_3_a_1 tls4 ck_n25_m10_o1_1 rsyn0805h 2x3_3bars HMCR-n20-m400 classical_20_0 achtziger_stolpe06-6.1flowc LogExpCR-n100-m400; do curl -sSfLO --retry 3 https://cblib.zib.de/download/all/$f.cbf.gz; done
+          ls -l
+      - name: run
+        run: |
+          nproc; free -g | head -2
+          for e in ${{ matrix.group.run }}; do OUT=$PWD/audit.csv julia --project=examples audit/sweep.jl $e || echo "EXIT $e $?"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "audit-${{ matrix.group.name }}", path: audit.csv}
