@@ -265,9 +265,9 @@ dual(con)
 
 ## Optional oracles
 
-By default, [`hess_prod!`](@ref Hypatia.Cones.hess_prod!) multiplies by the explicit Hessian, and [`inv_hess`](@ref Hypatia.Cones.inv_hess) (through `Cones.update_inv_hess`) and [`inv_hess_prod!`](@ref Hypatia.Cones.inv_hess_prod!) use a factorization of it.
+By default, [`hess_prod!`](@ref Hypatia.Cones.hess_prod!) multiplies by the explicit Hessian, and [`inv_hess`](@ref Hypatia.Cones.inv_hess) (through [`update_inv_hess`](@ref Hypatia.Cones.update_inv_hess)) and [`inv_hess_prod!`](@ref Hypatia.Cones.inv_hess_prod!) use a factorization of it.
 Methods that use the structure of the cone can be faster and more accurate.
 If a cone has its own methods for both products, `Cones.use_sqrt_hess_oracles(::Int, ::NonnegBall) = false` makes the default system solver use them instead of a factorization of the explicit Hessian.
 [`is_dual_feas`](@ref Hypatia.Cones.is_dual_feas) returns true by default; a test of the dual point can reject it before the Hessian is computed.
-A cone can allocate workspace for its oracles in a method of `Cones.setup_extra_data!`.
+A cone can allocate workspace for its oracles in a method of [`setup_extra_data!`](@ref Hypatia.Cones.setup_extra_data!).
 See the [cones folder](https://github.com/jump-dev/Hypatia.jl/tree/master/src/Cones) for examples, such as [`DoublyNonnegativeTri`](@ref Hypatia.Cones.DoublyNonnegativeTri), which is also an intersection of two cones.
