@@ -36,14 +36,14 @@ end
 mul_G_Q(G, Q) = G * Q
 mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
 
-# QR factorization, where pivot is only used if it is dense
-function factorize_qr(
-    M::AbstractVecOrMat{T},
+# QR factorization, which may overwrite M; pivot is only used if it is dense
+function factorize_qr!(
+    M::AbstractMatrix{T},
     tol::Real,
     pivot = ColumnNorm(),
 ) where {T <: Real}
     if issparse(M)
-        USE_GPL_LIBS && T <: Float64 && return qr(sparse(M), tol = tol)
+        USE_GPL_LIBS && T <: Float64 && return qr(M, tol = tol)
         @warn(
             "using dense factorization in preprocessing and initial point finding because " *
             "sparse factorization for number type $T is not supported by SparseArrays " *
@@ -51,7 +51,7 @@ function factorize_qr(
             maxlog = 1
         )
     end
-    return qr!(Matrix(M), pivot)
+    return qr!(convert(Matrix{T}, M), pivot)
 end
 
 # Q factor and column permutation of a pivoted QR factorization
@@ -164,11 +164,10 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-# Whether the columns of [A; G] are certainly independent, because each column of G has a row
-# whose only nonzero is in this column. If these nonzeros are at least d in magnitude, then
-# norm([A; G] * v) >= d * norm(v) for all v, also after eliminating the primal equalities,
-# which only restricts v. Since d has to exceed tol by more than the rounding errors of a QR
-# factorization, which are relative to the norm of [A; G], a pivoted one finds full rank too
+# Whether [A; G] certainly has full column rank, because each column of G has a row with no
+# other nonzero. If these nonzeros are at least d in magnitude, norm([A; G] * v) >= d * norm(v)
+# for all v, also after eliminating the primal equalities, which only restricts v. The margin
+# above tol allows for the rounding errors of the elimination and the factorization
 has_certain_rank(A, G, tol::Real) = false
 function has_certain_rank(
     A::AbstractMatrix{T},
@@ -194,12 +193,12 @@ function handle_dual_eq(solver::Solver{T}, is_full_rank::Bool) where {T <: Real}
     end
 
     # direct method, where pivoting is slow and only needed to find the rank
-    AG = (iszero(model.p) ? G : vcat(A, G))
+    AG = (iszero(model.p) ? copy(G) : vcat(A, G))
     if AG isa Diagonal && USE_GPL_LIBS && T <: Float64
         AG = sparse(AG)
     end
     pivot = (is_full_rank ? NoPivot() : ColumnNorm())
-    AG_fact = solver.AG_fact = factorize_qr(AG, solver.init_tol_qr, pivot)
+    AG_fact = solver.AG_fact = factorize_qr!(AG, solver.init_tol_qr, pivot)
     AG_rank = (is_full_rank ? n : get_rank_est(AG_fact, solver.init_tol_qr))
 
     if !solver.preprocess || (AG_rank == n)
@@ -281,7 +280,8 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     # factorize A'
     A = model.A
-    Ap_fact = solver.Ap_fact = factorize_qr(A', solver.init_tol_qr)
+    At = (issparse(A) ? sparse(A') : Matrix(A'))
+    Ap_fact = solver.Ap_fact = factorize_qr!(At, solver.init_tol_qr)
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
     if !solver.preprocess
