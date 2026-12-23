@@ -536,6 +536,8 @@ function accept_certificate(solver::Solver{T}, is_primal::Bool, max_change::T) w
     rule == "feas" && return certificate_change(solver, is_primal) <= max_change
     rule == "sqrt" && return certificate_change(solver, is_primal) <= sqrt(max_change)
     rule == "p01" && return certificate_change(solver, is_primal) <= T(1e-2)
+    (rule == "rowsqrt" || rule == "row01") &&
+        return certificate_change2(solver, is_primal) <= (rule == "row01" ? T(1e-2) : sqrt(max_change))
     (rule == "plain" || rule == "plainsqrt") || error("unknown rule $rule")
     limit = (rule == "plain" ? max_change : sqrt(max_change))
     # residual of the loaded model relative to the certificate, without divisors
@@ -548,4 +550,25 @@ function accept_certificate(solver::Solver{T}, is_primal::Bool, max_change::T) w
     end
     res = max(norm(model.A * x, Inf), norm(model.G * x + s, Inf))
     return (dot(model.c, x) < 0) && res <= limit * norm(x, Inf)
+end
+
+# largest change of an element of A or G that is needed to make a certificate exact, relative to
+# the largest element in its column (primal infeasibility) or row (dual infeasibility)
+function certificate_change2(solver::Solver{T}, is_primal::Bool) where {T <: Real}
+    recover_result!(solver, false)
+    (; A, G, b, c, h) = solver.orig_model
+    (; x, y, z, s) = solver.result
+    largest(M, dims) = vec(maximum(abs, M; dims, init = zero(T)))
+    if is_primal
+        (dot(b, y) + dot(h, z) < 0) || return T(Inf)
+        res = A' * y + G' * z
+        scale = max.(largest(A, 1), largest(G, 1))
+        w = max(norm(y, Inf), norm(z, Inf))
+    else
+        (dot(c, x) < 0) || return T(Inf)
+        res = vcat(A * x, G * x + s)
+        scale = vcat(largest(A, 2), largest(G, 2))
+        w = norm(x, Inf)
+    end
+    return maximum(abs(r) / (iszero(d) ? one(T) : d) for (r, d) in zip(res, scale); init = zero(T)) / w
 end
