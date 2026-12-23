@@ -1,7 +1,7 @@
 name: Standard set
 on:
   push:
-    branches: ['scratch/ci-trial']
+    branches: ['scratch/ci-sign-set']
 jobs:
   solve:
     name: shard ${{ matrix.s.n }}
@@ -31,7 +31,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in base=5f630084041627d1023794a205a24544404b251a both=8434dd40 sparse=ad8f0c1f9681944303ceeb8ce4e05a6434094c0e all=cc641ae0b24280c73014f479ca312c90a9714b21 again=5f630084041627d1023794a205a24544404b251a; do
+          for spec in base=5f630084041627d1023794a205a24544404b251a sign=624557c1391e44d96504d1dac0680e82bdb7023b again=5f630084041627d1023794a205a24544404b251a; do
             v=${spec%%=*}; ref=${spec#*=}
             git worktree add -q /tmp/src-$v $ref
             [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
