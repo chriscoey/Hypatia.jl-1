@@ -76,7 +76,7 @@ abstract type SystemSolver{T <: Real} end
 # data for eliminating the primal equalities A x = b, where A' = Q [R; 0] after removing
 # dependent equalities: x = Q [R' \ b; x2], where x2 are the variables of the reduced model
 struct Reduction{T <: Real}
-    GQ1::Matrix{T} # first columns of G Q
+    G::AbstractMatrix{T} # before the elimination, which replaces it by the last columns of G Q
     cQ1::Vector{T} # first entries of Q' c
     Rpib0::Vector{T} # R' \ b
 end
@@ -562,7 +562,9 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     use_dense_model = solver.config.use_dense_model
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
-    Models.convert_matrices!(model, use_dense_model)
+    # eliminating the primal equalities makes G dense, and is faster for a sparse G
+    is_reduced = (solver.config.reduce && !iszero(model.p))
+    Models.convert_matrices!(model, use_dense_model, use_dense_model && !is_reduced)
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing

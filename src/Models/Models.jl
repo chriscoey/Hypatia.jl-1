@@ -96,13 +96,13 @@ function convert_operators!(model::Model{T}, use_dense::Bool) where {T <: Real}
     return model
 end
 
-# convert the entries of A and G matrices to type T, and the matrices to dense if use_dense
-function convert_matrices!(model::Model{T}, use_dense::Bool) where {T <: Real}
-    matrix_type = (use_dense ? Matrix{T} : AbstractMatrix{T})
-    convert_matrix(M::AbstractMatrix) = convert(matrix_type, M)
-    convert_matrix(M) = M
-    model.A = convert_matrix(model.A)
-    model.G = convert_matrix(model.G)
+# convert the entries of A and G matrices to type T, and the matrices to dense if requested
+function convert_matrices!(model::Model{T}, dense_A::Bool, dense_G::Bool) where {T <: Real}
+    convert_matrix(M::AbstractMatrix, is_dense::Bool) =
+        convert(is_dense ? Matrix{T} : AbstractMatrix{T}, M)
+    convert_matrix(M, ::Bool) = M
+    model.A = convert_matrix(model.A, dense_A)
+    model.G = convert_matrix(model.G, dense_G)
     return model
 end
 

@@ -1,0 +1,61 @@
+name: Sweep
+on:
+  push:
+    branches: ['scratch/**']
+jobs:
+  examples:
+    name: examples ${{ matrix.chunk }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: actions/checkout@v7
+        with: {path: old, ref: 55971aad}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - uses: julia-actions/cache@v3
+      - run: |
+          cp -r new always
+          sed -i 's/    if isnothing(solver.AG_fact)$/    if true/' always/src/Solvers/process.jl; diff -r new/src always/src || true
+          for b in old new always; do julia --project=$b/examples -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.instantiate()' $PWD/$b; done
+      - run: |
+          for b in old new always; do
+            echo "##### $b"; HYP_TREE=$PWD/$b timeout 2800 julia --project=$b/examples new/sweep/solves.jl ${{ matrix.chunk }} 12 || echo "exit $?"
+          done
+  native:
+    name: native ${{ matrix.type }} ${{ matrix.setting }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {type: Float64, setting: default}
+          - {type: Float64, setting: noreduce}
+          - {type: Float64, setting: sparse}
+          - {type: Float32, setting: default}
+          - {type: BigFloat, setting: default}
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: actions/checkout@v7
+        with: {path: old, ref: 55971aad}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          cp -r new always
+          sed -i 's/    if isnothing(solver.AG_fact)$/    if true/' always/src/Solvers/process.jl
+          for b in old new always; do
+            julia --project=env-$b -e 'using Pkg; Pkg.develop(path = ARGS[1]); Pkg.add(["CliqueTrees", "Combinatorics", "DocStringExtensions", "DynamicPolynomials", "ForwardDiff", "GenericLinearAlgebra", "IterativeSolvers", "LinearAlgebra", "LinearMaps", "LowRankOpt", "MathOptInterface", "PrecompileTools", "Printf", "Random", "SparseArrays", "Test"])' $PWD/$b
+          done
+      - run: |
+          for b in old new always; do
+            echo "##### $b"; TEST_TREE=$PWD/new timeout 1800 julia --project=env-$b new/sweep/native.jl ${{ matrix.type }} ${{ matrix.setting }} || echo "exit $?"
+          done

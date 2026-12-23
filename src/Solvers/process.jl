@@ -19,22 +19,42 @@ end
 
 Base.size(Q::RowPermutedQ) = size(Q.Q)
 
-function LinearAlgebra.lmul!(Q::RowPermutedQ, x::AbstractVector)
-    x[Q.prow] = lmul!(Q.Q, copy(x))
+function LinearAlgebra.lmul!(Q::RowPermutedQ, x::AbstractVecOrMat)
+    x[Q.prow, :] = lmul!(Q.Q, copy(x))
     return x
 end
 
 function LinearAlgebra.lmul!(
     Qt::LinearAlgebra.AdjointQ{<:Real, <:RowPermutedQ},
-    x::AbstractVector,
+    x::AbstractVecOrMat,
 )
-    return copyto!(x, lmul!(Qt.Q.Q', x[Qt.Q.prow]))
+    return copyto!(x, lmul!(Qt.Q.Q', x[Qt.Q.prow, :]))
 end
 
 # G Q, where a very inefficient method is used for sparse G and sparse QR
 # see https://github.com/JuliaLang/julia/issues/31124#issuecomment-501540818
 mul_G_Q(G, Q) = G * Q
 mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
+
+# G Q2, where Q2 has the columns of Q after the first r. For a sparse G, forming Q2 first
+# avoids multiplying G by the other columns
+function mul_G_Q2(G::AbstractMatrix{T}, Q, r::Int) where {T <: Real}
+    return mul_G_Q(convert(Matrix{T}, G), Q)[:, (r + 1):end]
+end
+function mul_G_Q2(G::Union{SparseMatrixCSC{T}, Diagonal{T}}, Q, r::Int) where {T <: Real}
+    n = size(Q, 1)
+    Q2 = zeros(T, n, n - r)
+    Q2[diagind(Q2, -r)] .= 1
+    return G * lmul!(Q, Q2)
+end
+
+# whether each column of G has the only nonzero in some row, with magnitude above tol. Then
+# ‖G x‖ > tol ‖x‖ for all x ≠ 0, so every diagonal entry of R from a QR factorization of
+# [A; G], or of G times a matrix with orthonormal columns, has magnitude above tol
+function has_certain_rank(G::AbstractMatrix, tol::Real)
+    is_single = (vec(sum(!iszero, G; dims = 2)) .== 1)
+    return all(>(tol), maximum(abs, G[is_single, :]; dims = 1, init = zero(eltype(G))))
+end
 
 # Q factor and column permutation of a pivoted QR factorization
 get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
@@ -158,6 +178,10 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
         return
     end
 
+    # the factorization would find that all columns are independent
+    G0 = (isnothing(solver.reduction) ? G : solver.reduction.G)
+    has_certain_rank(G0, solver.init_tol_qr) && return
+
     # direct method
     use_sparse_fact = (USE_GPL_LIBS && T <: Float64)
     AG = if iszero(model.p)
@@ -248,9 +272,7 @@ function update_dual_eq(solver::Solver{T}, init_s::Vector{T}) where {T <: Real}
 
     rhs_x = vcat(model.b, model.h - init_s)
 
-    if solver.init_use_indirect ||
-       !isa(model.A, AbstractMatrix) ||
-       !isa(model.G, AbstractMatrix)
+    if isnothing(solver.AG_fact)
         # use indirect method TODO pick lsqr or lsmr
         if iszero(model.p)
             AG = model.G
@@ -340,12 +362,10 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     # reduce
     model.n -= Ap_rank
-
-    # [GQ1 GQ2] = G0 * Q
-    GQ = mul_G_Q(convert(Matrix{T}, model.G), Ap_fact.Q)
-    solver.reduction = Reduction{T}(GQ[:, 1:Ap_rank], zeros(T, Ap_rank), zeros(T, Ap_rank))
-    # G = GQ2
-    model.G = GQ[:, (Ap_rank + 1):end]
+    G = model.G
+    solver.reduction = Reduction{T}(G, zeros(T, Ap_rank), zeros(T, Ap_rank))
+    # G = GQ2, where [GQ1 GQ2] = G0 * Q
+    model.G = mul_G_Q2(G, Ap_fact.Q, Ap_rank)
 
     # A is empty; b is needed until `update_primal_eq` empties it
     model.p = 0
@@ -374,7 +394,7 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
     # reduce
     # [cQ1 cQ2] = c0' * Q
     # c = cQ2
-    (; GQ1, cQ1, Rpib0) = solver.reduction
+    (; G, cQ1, Rpib0) = solver.reduction
     Ap_rank = length(Rpib0)
     cQ = lmul!(solver.Ap_fact.Q', copy(model.c))
     @views copyto!(cQ1, cQ[1:Ap_rank])
@@ -388,7 +408,9 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
     model.b = zeros(T, 0)
 
     # h = h0 - GQ1 * (R' \ b0)
-    model.h = mul!(copy(model.h), GQ1, Rpib0, -1, true)
+    x1 = zeros(T, size(G, 2))
+    copyto!(x1, Rpib0)
+    model.h = mul!(copy(model.h), G, lmul!(solver.Ap_fact.Q, x1), -1, true)
 
     return zeros(T, 0)
 end
@@ -451,7 +473,7 @@ end
 
 # recover x and y from the variables of the reduced model and z in result
 function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool)
-    (; GQ1, cQ1, Rpib0) = solver.reduction
+    (; G, cQ1, Rpib0) = solver.reduction
 
     # x = Q * [(R' \ b0), x]
     Ap_rank = length(Rpib0)
@@ -460,7 +482,7 @@ function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool
     lmul!(solver.Ap_fact.Q, result.x)
 
     # y = R \ (-cQ1' - GQ1' * z)
-    y = GQ1' * result.z
+    y = lmul!(solver.Ap_fact.Q', G' * result.z)[1:Ap_rank]
     is_solution && (y .+= cQ1)
     ldiv!(solver.Ap_fact.R, y)
     @views @. result.y[solver.y_keep_idxs] = -y
