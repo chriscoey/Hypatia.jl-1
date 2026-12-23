@@ -658,6 +658,73 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "QRChol with zero columns in the rows of cones, $T" for T in all_reals
+        Random.seed!(1)
+        cones = Cone{T}[
+            Cones.PosSemidefTri{T, T}(21),
+            Cones.WSOSInterpNonnegative{T, T}(6, [T.(rand(6, 3))], use_dual = true),
+            Cones.Nonnegative{T}(4),
+            Cones.PosSemidefTri{T, Complex{T}}(9),
+            Cones.WSOSInterpNonnegative{T, T}(15, [T.(rand(15, 5))]),
+            Cones.EpiNormInf{T, T}(3),
+        ]
+        # the columns with nonzeros; the last cone has too many for its own outer product
+        cols = [1:20, 12:14, 1:0, 13:17, [11, 15, 16, 19], 3:18]
+        (n, q) = (20, sum(Cones.dimension, cones))
+        cone_idxs = Hypatia.Models.build_cone_idxs(q, cones)
+
+        # G x + s = h and G' z = -c at x = 1 and interior points s and z
+        G = zeros(T, q, n)
+        (s, z) = (zeros(T, q), zeros(T, q))
+        for (cone, idxs, cols_k) in zip(cones, cone_idxs, cols)
+            G[idxs, cols_k] = T.(randn(length(idxs), length(cols_k)))
+            Cones.setup_data!(cone)
+            point = Cones.set_initial_point!(zeros(T, length(idxs)), cone)
+            Cones.load_point(cone, point)
+            @assert Cones.is_feas(cone)
+            (primal, dual) = (Cones.use_dual_barrier(cone) ? (z, s) : (s, z))
+            dual[idxs] = -Cones.grad(cone)
+            primal[idxs] = point
+        end
+        (c, h) = (-G' * z, vec(sum(G, dims = 2)) + s)
+
+        # the last ten variables are in no equality, so eliminating the equalities does not
+        # change their columns
+        dense_options = (T == Float64 ? (false, true) : (true,))
+        for p in (0, 2), reduce in (false, true), use_dense_model in dense_options
+            A = hcat(T.(randn(p, 10)), zeros(T, p, 10))
+            G_p = (use_dense_model ? G : sparse(G))
+            model = Hypatia.Models.Model{T}(c, A, vec(sum(A, dims = 2)), G_p, h, cones)
+            solver = Solvers.Solver{T}(; verbose = false, reduce, use_dense_model)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+
+            # compare the matrix at a point that is not near the boundary
+            solver = Solvers.Solver{T}(;
+                verbose = false,
+                iter_limit = 3,
+                reduce,
+                use_dense_model,
+            )
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            (; syssolver) = solver
+            Solvers.update_lhs(syssolver, solver)
+            H = zeros(T, q, q)
+            for (cone, idxs) in zip(solver.model.cones, cone_idxs)
+                use_inv = Cones.use_dual_barrier(cone)
+                H[idxs, idxs] = (use_inv ? Cones.inv_hess : Cones.hess)(cone)
+            end
+            GQ2 = Matrix(syssolver.GQ2)
+            @test syssolver.lhs_sub ≈ GQ2' * H * GQ2
+
+            all_cols = 1:(n - p)
+            used_cols = [[all_cols]; [cols[k] .- p for k in 2:5]; [all_cols]]
+            @test syssolver.cols_k == used_cols
+        end
+    end
+
     @testset "default options tests" begin
         println("starting default options tests")
         inst_defaults = vcat(inst_preproc, inst_infeas, inst_cones_many)
