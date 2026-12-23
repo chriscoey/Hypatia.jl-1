@@ -36,22 +36,22 @@ end
 mul_G_Q(G, Q) = G * Q
 mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
 
-# QR factorization, which overwrites a dense M and uses pivot only if the factors are dense
-function factorize_qr!(
-    M::AbstractMatrix{T},
+# QR factorization, where pivot is only used if it is dense
+function factorize_qr(
+    M::AbstractVecOrMat{T},
     tol::Real,
     pivot = ColumnNorm(),
 ) where {T <: Real}
-    if issparse(M) || M isa Diagonal
+    if issparse(M)
         USE_GPL_LIBS && T <: Float64 && return qr(sparse(M), tol = tol)
-        issparse(M) && @warn(
+        @warn(
             "using dense factorization in preprocessing and initial point finding because " *
             "sparse factorization for number type $T is not supported by SparseArrays " *
             "(or GPL libs are absent)",
             maxlog = 1
         )
     end
-    return qr!(convert(Matrix{T}, M), pivot)
+    return qr!(Matrix(M), pivot)
 end
 
 # Q factor and column permutation of a pivoted QR factorization
@@ -164,18 +164,24 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-# Whether each column of G has a row with its only nonzero in this column, larger than tol in
-# magnitude. Then norm([A; G] * v) > tol * norm(v) for all v != 0, so the dual equalities are
-# independent, also after eliminating the primal equalities, which only restricts v
-has_own_rows(G, tol::Real) = false
-has_own_rows(G::Diagonal, tol::Real) = all(d -> abs(d) > tol, G.diag)
-function has_own_rows(G::AbstractMatrix, tol::Real)
+# Whether the columns of [A; G] are certainly independent, because each column of G has a row
+# whose only nonzero is in this column. If these nonzeros are at least d in magnitude, then
+# norm([A; G] * v) >= d * norm(v) for all v, also after eliminating the primal equalities,
+# which only restricts v. Since d has to exceed tol by more than the rounding errors of a QR
+# factorization, which are relative to the norm of [A; G], a pivoted one finds full rank too
+has_certain_rank(A, G, tol::Real) = false
+function has_certain_rank(
+    A::AbstractMatrix{T},
+    G::AbstractMatrix{T},
+    tol::Real,
+) where {T <: Real}
+    G isa Diagonal && (G = sparse(G)) # slices of a Diagonal are dense
     is_single = (vec(sum(!iszero, G, dims = 2)) .== 1)
-    max_singles = maximum(abs, G[is_single, :], dims = 1, init = zero(eltype(G)))
-    return all(>(tol), max_singles)
+    max_singles = maximum(abs, G[is_single, :], dims = 1, init = zero(T))
+    return all(>(tol + sqrt(eps(T)) * hypot(norm(A), norm(G))), max_singles)
 end
 
-function handle_dual_eq(solver::Solver{T}, is_indep::Bool) where {T <: Real}
+function handle_dual_eq(solver::Solver{T}, is_full_rank::Bool) where {T <: Real}
     model = solver.model
     n = model.n
     solver.x_keep_idxs = 1:n
@@ -187,12 +193,14 @@ function handle_dual_eq(solver::Solver{T}, is_indep::Bool) where {T <: Real}
         return
     end
 
-    # direct method, where pivoting is slow and only needed to find dependent columns
-    pivot = (is_indep ? NoPivot() : ColumnNorm())
-    AG = (iszero(model.p) ? copy(G) : vcat(A, G))
-    AG_fact = solver.AG_fact = factorize_qr!(AG, solver.init_tol_qr, pivot)
-    is_indep && return
-    AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
+    # direct method, where pivoting is slow and only needed to find the rank
+    AG = (iszero(model.p) ? G : vcat(A, G))
+    if AG isa Diagonal && USE_GPL_LIBS && T <: Float64
+        AG = sparse(AG)
+    end
+    pivot = (is_full_rank ? NoPivot() : ColumnNorm())
+    AG_fact = solver.AG_fact = factorize_qr(AG, solver.init_tol_qr, pivot)
+    AG_rank = (is_full_rank ? n : get_rank_est(AG_fact, solver.init_tol_qr))
 
     if !solver.preprocess || (AG_rank == n)
         if AG_rank < n
@@ -273,7 +281,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     # factorize A'
     A = model.A
-    Ap_fact = solver.Ap_fact = factorize_qr!(copy(A'), solver.init_tol_qr)
+    Ap_fact = solver.Ap_fact = factorize_qr(A', solver.init_tol_qr)
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
     if !solver.preprocess
