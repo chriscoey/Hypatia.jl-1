@@ -50,11 +50,12 @@ struct IndependentQR{T <: Real} <: Factorization{T}
     R::UpperTriangular{T, <:AbstractMatrix{T}}
 end
 
-# from a pivoted QR factorization of M and its rank, also returning the column indices
+# from a pivoted QR factorization of M and its rank, also returning the indices of the
+# independent columns and of the other columns
 function independent_qr(qr_fact::Factorization{T}, rank::Integer) where {T <: Real}
     (Q, col_piv) = get_Q_piv(qr_fact)
     R = UpperTriangular(qr_fact.R[1:rank, 1:rank])
-    return (IndependentQR{T}(Q, R), col_piv[1:rank])
+    return (IndependentQR{T}(Q, R), col_piv[1:rank], col_piv[(rank + 1):end])
 end
 
 # least squares solution
@@ -63,20 +64,19 @@ function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
     return ldiv!(F.R, Qb[axes(F.R, 1)])
 end
 
-# largest residual of the equalities Σₖ Mₖ xₖ = rhs, each relative to the magnitude of its
-# own right-hand side if that exceeds 1, for checking the consistency of the equalities. Those
-# in indep_idxs are independent, so they are always consistent and not included
+# largest residual of the equalities Σₖ Mₖ xₖ = rhs in dep_idxs, each relative to the
+# magnitude of its own right-hand side if that exceeds 1, for checking the consistency of the
+# equalities. The others are independent, so they are always consistent and not included
 function max_rel_residual(
     Ms::Tuple,
     xs::Tuple,
     rhs::Vector{T},
-    indep_idxs::AbstractVector{<:Integer},
+    dep_idxs::AbstractVector{<:Integer},
 ) where {T <: Real}
     lhs = zero(rhs)
     for (M, x) in zip(Ms, xs)
         mul!(lhs, M, x, true, true)
     end
-    dep_idxs = setdiff(eachindex(rhs), indep_idxs)
     return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
 end
 
@@ -203,7 +203,7 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     end
 
     # preprocess
-    (AG_fact, x_keep_idxs) = independent_qr(AG_fact, AG_rank)
+    (AG_fact, x_keep_idxs, x_dep_idxs) = independent_qr(AG_fact, AG_rank)
     solver.AG_fact = AG_fact
 
     # yz_sub = Q * vcat((R' \ c_sub), zeros(p + q - AG_rank))
@@ -215,7 +215,7 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     lmul!(AG_fact.Q, yz_sub)
 
     @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    residual_max = max_rel_residual((A', G'), (y_sub, z_sub), model.c, x_keep_idxs)
+    residual_max = max_rel_residual((A', G'), (y_sub, z_sub), model.c, x_dep_idxs)
     if residual_max > solver.tol_inconsistent
         if solver.verbose
             println(
@@ -300,7 +300,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     end
 
     # preprocess
-    (Ap_fact, y_keep_idxs) = independent_qr(Ap_fact, Ap_rank)
+    (Ap_fact, y_keep_idxs, y_dep_idxs) = independent_qr(Ap_fact, Ap_rank)
     solver.Ap_fact = Ap_fact
 
     if Ap_rank < p
@@ -311,7 +311,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         @views copyto!(x_sub1, model.b[y_keep_idxs])
         ldiv!(Ap_fact.R', x_sub1)
         lmul!(Ap_fact.Q, x_sub)
-        residual_max = max_rel_residual((A,), (x_sub,), model.b, y_keep_idxs)
+        residual_max = max_rel_residual((A,), (x_sub,), model.b, y_dep_idxs)
         if residual_max > solver.tol_inconsistent
             if solver.verbose
                 println(
