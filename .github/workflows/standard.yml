@@ -1,7 +1,7 @@
 name: Standard set
 on:
   push:
-    branches: ['scratch/ci-standard']
+    branches: ['scratch/ci-scaled-dual-set']
 jobs:
   solve:
     name: shard ${{ matrix.s.n }}
@@ -11,11 +11,16 @@ jobs:
       fail-fast: false
       matrix:
         s:
-          - {n: 110, insts: "10"}
-          - {n: 139, insts: "39"}
-          - {n: 168, insts: "68"}
-          - {n: 197, insts: "97"}
-          - {n: 226, insts: "126"}
+          - {n: 1, insts: "81"}
+          - {n: 2, insts: "95"}
+          - {n: 3, insts: "40"}
+          - {n: 4, insts: "12 14 24 25 33 34 44 56 57 61 71 84 92 102 106 130 134 140"}
+          - {n: 5, insts: "7 11 30 41 47 49 52 63 67 68 74 96 104 107 109 110 116 117 132 145"}
+          - {n: 6, insts: "1 8 16 18 23 26 39 54 59 65 72 79 85 86 101 103 118 123 127 137"}
+          - {n: 7, insts: "6 13 20 27 35 45 55 62 70 73 75 76 83 99 114 119 120 121 133 135 138"}
+          - {n: 8, insts: "4 15 22 28 29 31 32 38 51 58 60 88 89 90 93 94 97 98 124 126 144"}
+          - {n: 9, insts: "3 5 17 19 36 46 50 66 69 78 82 105 108 111 113 128 129 131 136 141 143"}
+          - {n: 10, insts: "2 9 10 21 37 42 43 48 53 64 77 80 87 91 100 112 115 122 125 139 142"}
     env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}"}
     steps:
       - uses: actions/checkout@v7
@@ -26,47 +31,14 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in base=5f630084041627d1023794a205a24544404b251a premu=9e60f5297aaf42e87d2b58bae232d0586380dc5a setup=93df1be54ef7c8acdc74a04e2e088a319f44eec2 zero=5b8521871393f6eb8207a07c23445f71690cf2f4 sparsepsd=bdeb5d391740a6d3f5071a4b36210d3d94028d4f cholmod=ae9de63abda64d7e3753d9c586a14038bc6ffff7 cert=40dbb60494b82ca1e0300def1eb45e7a3ae55c38 again=5f630084041627d1023794a205a24544404b251a; do
+          for spec in base=5f630084041627d1023794a205a24544404b251a scaled=123fba2034b7666b05305f5618f7da994e696e4e; do
             v=${spec%%=*}; ref=${spec#*=}
             git worktree add -q /tmp/src-$v $ref
             [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
             cp -r /tmp/env /tmp/env-$v
             julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }
-            [ $v = dual ] && export DUAL_FORM=true || export DUAL_FORM=false
-            [ $v = sumprox ] && export SUM_PROX=true || export SUM_PROX=false
-            julia --project=/tmp/env-$v scratch/standard/run.jl rows/$v.csv 2>&1 | tee rows/$v.log || echo "failed $v" | tee -a rows/failed.txt
+            julia --project=/tmp/env-$v scratch/standard/run.jl rows/$v.csv 2>&1 | tee rows/$v.log || { echo "failed $v"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "shard-${{ matrix.s.n }}", path: rows}
-  perturb:
-    name: perturb ${{ matrix.i }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        i: [80, 109, 119, 120, 124]
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.i }}"}
-    steps:
-      - uses: actions/checkout@v7
-        with: {fetch-depth: 0}
-      - uses: julia-actions/setup-julia@v3
-        with: {version: '1'}
-      - name: solve
-        run: |
-          set -o pipefail
-          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in base=5f630084041627d1023794a205a24544404b251a sumprox=5f630084041627d1023794a205a24544404b251a setup=93df1be54ef7c8acdc74a04e2e088a319f44eec2 zero=5b8521871393f6eb8207a07c23445f71690cf2f4; do
-            v=${spec%%=*}; ref=${spec#*=}
-            git worktree add -q /tmp/src-$v $ref
-            [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
-            cp -r /tmp/env /tmp/env-$v
-            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }
-            [ $v = dual ] && export DUAL_FORM=true || export DUAL_FORM=false
-            [ $v = sumprox ] && export SUM_PROX=true || export SUM_PROX=false
-            julia --project=/tmp/env-$v scratch/standard/perturb.jl $v 2>&1 | tee rows/$v.log || echo "failed $v" | tee -a rows/failed.txt
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "perturb-${{ matrix.i }}", path: rows}
