@@ -714,7 +714,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         step(stepper, solver) || return NumericalFailure
         calc_mu(solver)
         if min(point.tau[], point.kap[], solver.mu) <= 0
-            @warn("tau, kappa, or mu is nonpositive; terminating")
+            solver.verbose && println("tau, kappa, or mu is nonpositive")
             return NumericalFailure
         end
 

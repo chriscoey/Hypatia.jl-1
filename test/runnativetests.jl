@@ -64,6 +64,30 @@ function Solvers.solve_system(s::InaccurateSystemSolver, solver::Solvers.Solver,
     return sol
 end
 
+# system solver that gets a point with NaNs in the third iteration, to test failures
+struct NaNPointSystemSolver{T <: Real} <: Solvers.SystemSolver{T}
+    syssolver::Solvers.SystemSolver{T}
+end
+
+function Solvers.load(s::NaNPointSystemSolver, solver::Solvers.Solver)
+    Solvers.load(s.syssolver, solver)
+    return s
+end
+
+function Solvers.update_lhs(s::NaNPointSystemSolver, solver::Solvers.Solver)
+    if solver.num_iters == 2
+        for cone in solver.model.cones
+            cone.point .= NaN
+            cone.grad_updated = cone.hess_updated = cone.inv_hess_updated = false
+        end
+    end
+    return Solvers.update_lhs(s.syssolver, solver)
+end
+
+function Solvers.solve_system(s::NaNPointSystemSolver, solver::Solvers.Solver, sol, rhs)
+    return Solvers.solve_system(s.syssolver, solver, sol, rhs)
+end
+
 # system solver that cannot be loaded, to test an interrupted setup
 struct FailingSystemSolver{T <: Real} <: Solvers.QRCholSystemSolver{T} end
 
@@ -403,12 +427,83 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             (nonsingular, singular) = (matrix(4), matrix(0))
             b = [1.0, 3, 5]
             for A in (singular, nonsingular, singular, singular, nonsingular)
-                Hypatia.update_fact(cache, A)
+                @test Hypatia.update_fact(cache, A)
                 x = Hypatia.inv_prod(cache, zeros(3), A, b)
                 shift = (A === singular ? sqrt(eps()) : 0.0)
                 @test (A + shift * I) * x ≈ b
             end
         end
+
+        @testset "singular sparse symmetric matrix" begin
+            # the diagonal entries differ in magnitude and sign
+            cache = Hypatia.CHOLMODSymCache{Float64}()
+            M = 1e12
+            A = sparse([1, 2, 2, 3, 4, 4], [1, 1, 2, 3, 3, 4], [M, M, M, -1, 1, -1])
+            @test Hypatia.update_fact(cache, A)
+            x = Hypatia.inv_prod(cache, zeros(4), A, [M, M, 1, -1])
+            @test Symmetric(A, :L) * x ≈ [M, M, 1, -1]
+        end
+
+        @testset "factorization of a matrix with large entries" begin
+            # minimize -3x subject to an infinity norm constraint with large slacks; after a
+            # few iterations, rounding errors make the matrix singular
+            T = Float64
+            G = T[1; -2; 2; -1;;]
+            h = 1e5 * T[1, 1, -1, 0.5] + vec(G)
+            cones = Cone{T}[Cones.EpiNormInf{T, T}(4)]
+            model = Hypatia.Models.Model{T}(T[-3], zeros(T, 0, 1), T[], G, h, cones)
+            syssolver = Solvers.SymIndefSparseSystemSolver{T}()
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
+            Solvers.load(solver, model)
+            @test_logs Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ -3 atol = 1e-5
+        end
+    end
+
+    @testset "failed step, $T" for T in diff_reals
+        syssolvers = [
+            Solvers.NaiveDenseSystemSolver,
+            Solvers.NaiveElimDenseSystemSolver,
+            Solvers.SymIndefDenseSystemSolver,
+            Solvers.QRCholDenseSystemSolver,
+            Solvers.SymIndefIndirectSystemSolver,
+        ]
+        if T == Float64 && Hypatia.USE_GPL_LIBS
+            push!(
+                syssolvers,
+                Solvers.NaiveSparseSystemSolver,
+                Solvers.NaiveElimSparseSystemSolver,
+                Solvers.SymIndefSparseSystemSolver,
+            )
+        end
+        # minimize x₁ + 2x₂ subject to x₁ + x₂ = 1 and x ≥ 0
+        for syssolver in syssolvers,
+            stepper in (Solvers.CombinedStepper{T}(), Solvers.PredOrCentStepper{T}())
+
+            cones = Cone{T}[Cones.Nonnegative{T}(2)]
+            G = -one(T) * I
+            model = Hypatia.Models.Model{T}(T[1, 2], T[1 1], T[1], G, zeros(T, 2), cones)
+            solver = Solvers.Solver{T}(;
+                verbose = false,
+                near_factor = 1,
+                stepper,
+                syssolver = NaNPointSystemSolver{T}(syssolver{T}()),
+            )
+            Solvers.load(solver, model)
+            @test_logs Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.NumericalFailure
+            @test Solvers.get_num_iters(solver) == 2
+            @test all(isfinite, Solvers.get_x(solver))
+        end
+    end
+
+    @testset "singular Hessian of a cone, $T" for T in all_reals
+        cone = Cones.LinMatrixIneq{T, T}(fill(Matrix{T}(I, 4, 4), 2))
+        Cones.setup_data!(cone)
+        Cones.load_point(cone, T[1, 0])
+        @test Cones.is_feas(cone)
+        @test !Cones.check_numerics(cone)
     end
 
     @testset "UniformScaling and LinearMap data" begin
@@ -596,7 +691,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), spoil!)
             solver = Solvers.Solver{T}(; verbose = false, stepper = stepper(), syssolver)
             Solvers.load(solver, model())
-            @test_logs (:warn, r"NaN") Solvers.solve(solver)
+            Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.NumericalFailure
             @test Solvers.get_num_iters(solver) == 0
             @test all(isfinite, Solvers.get_x(solver))
@@ -688,11 +783,19 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
 
     @testset "singular LHS, dependent equalities" begin
         T = Float64
-        for syssolver in (
+        syssolvers = [
             Solvers.NaiveDenseSystemSolver,
             Solvers.NaiveElimDenseSystemSolver,
             Solvers.SymIndefDenseSystemSolver,
-        )
+        ]
+        if Hypatia.USE_GPL_LIBS
+            push!(
+                syssolvers,
+                Solvers.NaiveSparseSystemSolver,
+                Solvers.NaiveElimSparseSystemSolver,
+            )
+        end
+        for syssolver in syssolvers
             n = 6
             model = Hypatia.Models.Model{T}(
                 T.(1:n),

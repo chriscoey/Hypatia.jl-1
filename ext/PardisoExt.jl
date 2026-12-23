@@ -58,9 +58,14 @@ function Hypatia.update_fact(cache::PardisoSparseCache, A::SparseMatrixCSC{Float
     end
 
     Pardiso.set_phase!(pardiso, Pardiso.NUM_FACT)
-    Pardiso.pardiso(pardiso, A, Float64[])
+    try
+        Pardiso.pardiso(pardiso, A, Float64[])
+    catch err
+        err isa Pardiso.PardisoPosDefException || rethrow() # zero pivot
+        return false
+    end
 
-    return
+    return true
 end
 
 function Hypatia.inv_prod(

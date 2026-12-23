@@ -16,6 +16,11 @@ A'*y + G'*z + c*tau = xrhs
 (pr bar) z_k + mu*H_k*s_k = srhs_k
 (du bar) mu*H_k*z_k + s_k = srhs_k
 mu/(taubar^2)*tau + kap = kaprhs
+
+each system solver has methods for
+- load: set up for a model
+- update_lhs: factorize the system at the current point, and return whether that succeeded
+- solve_system: solve for a right-hand side, after update_lhs succeeded
 =#
 
 # calculate residual on 6x6 linear system

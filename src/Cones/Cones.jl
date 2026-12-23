@@ -147,7 +147,8 @@ Compute the product of the inverse Hessian of the cone's barrier function at the
 currently-loaded primal point with a vector or array, in-place.
 """
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cone)
-    update_hess_fact(cone)
+    # check_numerics rejects a point where the product is NaN
+    update_hess_fact(cone) || return fill!(prod, NaN)
     # TODO try equilibration, iterative refinement etc like posvx/sysvx
     ldiv!(prod, cone.hess_fact, arr)
     return prod

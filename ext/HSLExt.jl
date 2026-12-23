@@ -41,8 +41,9 @@ function Hypatia.update_fact(
     else
         copyto!(cache.ma57.vals, A.nzval)
     end
+    # MA57 also factorizes a singular matrix
     HSL.ma57_factorize!(cache.ma57)
-    return
+    return true
 end
 
 function Hypatia.inv_prod(
