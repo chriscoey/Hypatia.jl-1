@@ -34,7 +34,7 @@ end
 # G Q, where a very inefficient method is used for sparse G and sparse QR
 # see https://github.com/JuliaLang/julia/issues/31124#issuecomment-501540818
 mul_G_Q(G, Q) = G * Q
-mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
+mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = permutedims(lmul!(Q.Q', Matrix(G')[Q.prow, :]))
 
 # Q factor and column permutation of a pivoted QR factorization
 get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
@@ -42,6 +42,53 @@ get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
     function get_Q_piv(qr_fact::SparseArrays.SPQR.QRSparse)
         return (RowPermutedQ(qr_fact.Q, qr_fact.prow), qr_fact.pcol)
     end
+end
+
+# the matrix G Q2 of the reduced model, applied as G (Q2 x) if that takes fewer operations
+struct ReducedMatrix{T <: Real, M <: AbstractMatrix{T}} <: AbstractMatrix{T}
+    dense::Matrix{T}
+    G::M
+    Q::LinearAlgebra.AbstractQ{T}
+    x::Vector{T}
+end
+
+Base.size(R::ReducedMatrix) = size(R.dense)
+Base.getindex(R::ReducedMatrix, i::Int, j::Int) = R.dense[i, j]
+Base.getindex(R::ReducedMatrix, i::Colon, j::AbstractVector) = R.dense[i, j]
+
+function LinearAlgebra.mul!(y::StridedVector{T}, R::ReducedMatrix{T}, x::StridedVector{T}, a::Number, b::Number) where {T <: Real}
+    p = length(R.x) - length(x)
+    R.x[1:p] .= 0
+    copyto!(R.x, p + 1, x, 1, length(x))
+    return mul!(y, R.G, lmul!(R.Q, R.x), a, b)
+end
+
+function LinearAlgebra.mul!(x::StridedVector{T}, Rt::Adjoint{T, <:ReducedMatrix{T}}, z::StridedVector{T}, a::Number, b::Number) where {T <: Real}
+    R = parent(Rt)
+    lmul!(R.Q', mul!(R.x, R.G', z))
+    @views return axpby!(a, R.x[(end - length(x) + 1):end], b, x)
+end
+
+num_nonzeros(Q::RowPermutedQ) = nnz(Q.Q.factors)
+num_nonzeros(Q::LinearAlgebra.AbstractQ, rank::Int) = rank * size(Q, 1) - div(rank^2, 2)
+
+function reduced_matrix(GQ2::Matrix{T}, G::AbstractMatrix{T}, Q, rank::Int) where {T <: Real}
+    num_G = (issparse(G) ? nnz(G) : length(G))
+    num_Q = (Q isa RowPermutedQ ? num_nonzeros(Q) : num_nonzeros(Q, rank))
+    2 * (num_G + 2 * num_Q) < length(GQ2) || return GQ2
+    return ReducedMatrix{T, typeof(G)}(GQ2, G, Q, zeros(T, size(G, 2)))
+end
+
+# QR of sparse [A; G], for the least squares solution to G Q2 x2 = h
+struct ReducedQR{T <: Real} <: Factorization{T}
+    AG_fact::Factorization{T}
+    Q::LinearAlgebra.AbstractQ{T}
+    p::Int
+end
+
+function Base.:\(F::ReducedQR{T}, h::Vector{T}) where {T <: Real}
+    x = lmul!(F.Q', F.AG_fact \ vcat(zeros(T, F.p), h))
+    return x[(F.p + 1):end]
 end
 
 # QR factorization of the independent columns of a matrix M, with M[:, idxs] = Q [R; 0]
@@ -157,6 +204,8 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     if solver.init_use_indirect || !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
         return
     end
+
+    solver.AG_fact isa ReducedQR && return # no dependent columns
 
     # direct method
     use_sparse_fact = (USE_GPL_LIBS && T <: Float64)
@@ -345,7 +394,14 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     GQ = mul_G_Q(convert(Matrix{T}, model.G), Ap_fact.Q)
     solver.reduction = Reduction{T}(GQ[:, 1:Ap_rank], zeros(T, Ap_rank), zeros(T, Ap_rank))
     # G = GQ2
-    model.G = GQ[:, (Ap_rank + 1):end]
+    G = model.G
+    model.G = reduced_matrix(GQ[:, (Ap_rank + 1):end], G, Ap_fact.Q, Ap_rank)
+    if issparse(A) && issparse(G) && USE_GPL_LIBS && T <: Float64
+        AG_fact = qr(vcat(A[y_keep_idxs, :], G), tol = solver.init_tol_qr)
+        if rank(AG_fact) == size(G, 2)
+            solver.AG_fact = ReducedQR{T}(AG_fact, Ap_fact.Q, Ap_rank)
+        end
+    end
 
     # A is empty; b is needed until `update_primal_eq` empties it
     model.p = 0
