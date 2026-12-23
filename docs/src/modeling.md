@@ -57,7 +57,7 @@ CurrentModule = Hypatia.PolyUtils
 The [`PolyUtils`](@ref) module provides tools for setting up polynomial interpolations for sum-of-squares models; see [PolyUtils module](@ref).
 For example, to find a lower bound on a polynomial over a box:
 
-```julia
+```@example
 using JuMP
 import Hypatia
 import Hypatia.PolyUtils
