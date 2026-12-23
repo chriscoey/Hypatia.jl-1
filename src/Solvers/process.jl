@@ -63,14 +63,49 @@ function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
     return ldiv!(F.R, Qb[axes(F.R, 1)])
 end
 
-# largest residual of the equalities Σₖ Mₖ xₖ = rhs, each relative to the magnitude of its
-# own right-hand side if that exceeds 1, for checking the consistency of the equalities
-function max_rel_residual(Ms::Tuple, xs::Tuple, rhs::Vector{T}) where {T <: Real}
-    lhs = zero(rhs)
+# whether the equalities lhs * x = rhs are consistent, given the residual for an x computed from
+# the independent ones, those in idxs. A residual that is large relative to its entry of rhs
+# can still be due to rounding errors of larger terms. To find out, `second_check()` gives
+# - a function of j for the multiples v of the equalities that add up to zero coefficients,
+#   where j is a dependent equality
+# - the residuals of the equalities, and the sums of the magnitudes of their terms
+# in the coordinates before any elimination
+function is_consistent(
+    second_check::Function,
+    solver::Solver{T},
+    residual::Vector{T},
+    rhs::Vector{T},
+    idxs::AbstractVector{<:Integer},
+    max_residual::T,
+) where {T <: Real}
+    tol = solver.tol_inconsistent
+    js = findall(abs.(residual) .> tol .* max.(one(T), abs.(rhs)))
+    isempty(js) && return true
+    maximum(abs, residual[js]) > max_residual && return false
+
+    (combination, residual0, magnitudes0) = second_check()
+    return all(setdiff(js, idxs)) do j
+        v = combination(j)
+        # rounding errors are usually below eps(T) relative to this sum
+        return abs(dot(v, residual0)) <= 10 * eps(T) * dot(abs.(v), magnitudes0)
+    end
+end
+
+# Σₖ Mₖ xₖ of length n
+function sum_products(Ms::Tuple, xs::Tuple, n::Int)
+    lhs = zeros(eltype(first(xs)), n)
     for (M, x) in zip(Ms, xs)
         mul!(lhs, M, x, true, true)
     end
-    return maximum(abs(l - r) / max(one(T), abs(r)) for (l, r) in zip(lhs, rhs))
+    return lhs
+end
+
+# v with v[j] = 1 and M * v near zero, where F is the factorization of M[:, idxs]
+function dependency(F::IndependentQR{T}, idxs, Mj::AbstractVector, j::Int, n::Int) where {T}
+    v = zeros(T, n)
+    v[idxs] = -(F \ Vector{T}(Mj))
+    v[j] = 1
+    return v
 end
 
 # rescale the rows and columns of the conic data to get an equivalent conic problem
@@ -139,7 +174,8 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-function handle_dual_eq(solver::Solver{T}) where {T <: Real}
+# A0, G0, and c0 are the data before any elimination of the primal equalities
+function handle_dual_eq(solver::Solver{T}, A0, G0, c0::Vector{T}) where {T <: Real}
     model = solver.model
     n = model.n
     solver.x_keep_idxs = 1:n
@@ -208,12 +244,33 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     lmul!(AG_fact.Q, yz_sub)
 
     @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    residual_max = max_rel_residual((A', G'), (y_sub, z_sub), model.c)
-    if residual_max > solver.tol_inconsistent
+    residual = model.c - sum_products((A', G'), (y_sub, z_sub), n)
+    max_residual = solver.tol_feas * (1 + norm(c0, Inf))
+    is_dual_consistent =
+        is_consistent(solver, residual, model.c, x_keep_idxs, max_residual) do
+            y0 = y_sub
+            n0 = length(c0)
+            if !isnothing(solver.reduction)
+                # recover y for the equalities before the elimination
+                (; GQ1, cQ1) = solver.reduction
+                y0 = zeros(T, size(A0, 1))
+                y0[solver.y_keep_idxs] = solver.Ap_fact.R \ (cQ1 - GQ1' * z_sub)
+            end
+            function combination(j)
+                AG_j = vcat(A[:, j], G[:, j])
+                v = dependency(solver.AG_fact, x_keep_idxs, AG_j, j, n)
+                isnothing(solver.reduction) && return v
+                return lmul!(solver.Ap_fact.Q, vcat(zeros(T, n0 - n), v))
+            end
+            residual0 = c0 - sum_products((A0', G0'), (y0, z_sub), n0)
+            abs_products = sum_products((abs.(A0'), abs.(G0')), (abs.(y0), abs.(z_sub)), n0)
+            return (combination, residual0, abs.(c0) + abs_products)
+        end
+    if !is_dual_consistent
         if solver.verbose
             println(
                 "some dual equality constraints are inconsistent " *
-                "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
+                "(residual norm $(norm(residual, Inf)))",
             )
         end
         solver.status = DualInconsistent
@@ -304,19 +361,26 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         @views copyto!(x_sub1, model.b[y_keep_idxs])
         ldiv!(Ap_fact.R', x_sub1)
         lmul!(Ap_fact.Q, x_sub)
-        residual_max = max_rel_residual((A,), (x_sub,), model.b)
-        if residual_max > solver.tol_inconsistent
+        b = model.b
+        residual = b - sum_products((A,), (x_sub,), p)
+        max_residual = solver.tol_feas * (1 + norm(b, Inf))
+        is_primal_consistent =
+            is_consistent(solver, residual, b, y_keep_idxs, max_residual) do
+                combination(j) = dependency(solver.Ap_fact, y_keep_idxs, A[j, :], j, p)
+                abs_products = sum_products((abs.(A),), (abs.(x_sub),), p)
+                return (combination, residual, abs.(b) + abs_products)
+            end
+        if !is_primal_consistent
             if solver.verbose
                 println(
                     "some primal equality constraints are inconsistent " *
-                    "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
+                    "(residual norm $(norm(residual, Inf)))",
                 )
             end
             solver.status = PrimalInconsistent
             return
         end
         if solver.verbose
-            p = model.p
             println("$(p - Ap_rank) of $p primal equality constraints " * "are dependent")
         end
     end

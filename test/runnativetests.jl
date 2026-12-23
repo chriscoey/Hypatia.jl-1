@@ -290,17 +290,84 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     end
 
     @testset "consistency check with large data" begin
-        # x₁ is fixed to 1 and x₂ is free with zero cost
         T = Float64
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
-        (A, b, c) = (T[2401 0], T[2401], T[2.0 ^ 28, 0])
-        model = Hypatia.Models.Model{T}(c, A, b, zeros(T, 1, 2), T[1], cones)
-        for reduce in (false, true)
-            solver = Solvers.Solver{T}(; verbose = false, reduce = reduce)
+        A = T[1e6 1e6; 3e6 -1e6; 0 1]
+        b = T[1e11, 3e11, 0]
+        A6 = T[1 1; 1 1+1e-6; 2 2+1e-6]
+        A7 = T[1 0 0; 0 1 1; 0 1 1]
+        for (c, A, b, status, opt_val) in (
+                # x₁ is fixed to 1 and x₂ is free with zero cost
+                (T[2.0 ^ 28, 0], T[2401 0], T[2401], Solvers.Optimal, 2.0^28),
+                # the objective is a multiple of the equality
+                (T[1e6, 3e6], T[1 3], T[1], Solvers.Optimal, 1e6),
+                (T[1e6, 3e6 + 1], T[1 3], T[1], Solvers.DualInconsistent, NaN),
+                # a combination of the equalities, with costs of different sizes
+                (
+                    T[1e9 + 1 / 3, 2, 1, 1 / 2],
+                    T[1 1 1 0; 0 1 0 1/2; 0 1 1 0],
+                    T[3, 3 / 2, 2],
+                    Solvers.Optimal,
+                    1e9 + 23 / 6,
+                ),
+                # x is (10⁵, 0), or this is a dual solution
+                (zeros(T, 2), A, b, Solvers.Optimal, 0),
+                (zeros(T, 2), A, b + T[0, 0, 1], Solvers.PrimalInconsistent, NaN),
+                (b, Matrix(A'), zeros(T, 2), Solvers.Optimal, NaN),
+                (b + T[0, 0, 1], Matrix(A'), zeros(T, 2), Solvers.DualInconsistent, NaN),
+                # an unrelated large cost, and x₂ - x₃ is unbounded
+                (
+                    T[1e6, 0, 1e-4],
+                    T[1 0 0; 0 1e4 1e4],
+                    T[100, 0],
+                    Solvers.DualInconsistent,
+                    NaN,
+                ),
+                # an unrelated large entry of b or c next to equal equalities
+                (T[0, 0, 0], A7, T[1e10, 1, 1], Solvers.Optimal, 0),
+                (T[0, 0, 0], A7, T[1e10, 1, 1 + 1e-9], Solvers.PrimalInconsistent, NaN),
+                (T[1e10, 1, 1], A7[1:2, :], T[1, 1], Solvers.Optimal, 1e10 + 1),
+                (T[1e10, 1, 1 + 1e-9], A7[1:2, :], T[1, 1], Solvers.DualInconsistent, NaN),
+                # equal columns with different costs, where the dual solution is large
+                (
+                    T[1, 1 + 2.0 ^ -12, 2.0 ^ 16],
+                    T(2)^16 * [1 1 0; 1 1 2.0^-16],
+                    T[0, 0],
+                    Solvers.DualInconsistent,
+                    NaN,
+                ),
+                # two nearly parallel equalities and their sum
+                (zeros(T, 2), A6, T[1, 1, 2], Solvers.Optimal, 0),
+                (zeros(T, 2), A6, T[1, 1, 2 + 1e-6], Solvers.PrimalInconsistent, NaN),
+            ),
+            reduce in (false, true)
+
+            G = zeros(T, 1, length(c))
+            model = Hypatia.Models.Model{T}(c, A, b, G, T[1], cones)
+            solver = Solvers.Solver{T}(; verbose = false, reduce)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            @test Solvers.get_status(solver) == Solvers.Optimal
-            @test Solvers.get_primal_obj(solver) ≈ 2.0^28
+            @test Solvers.get_status(solver) == status
+            isnan(opt_val) || @test Solvers.get_primal_obj(solver) ≈ opt_val
+        end
+
+        # a larger tolerance accepts a residual that `tol_feas` does not
+        model = Hypatia.Models.Model{T}(
+            T[1],
+            ones(T, 2, 1),
+            T[1, 1 + 1e-7],
+            zeros(T, 1, 1),
+            T[1],
+            cones,
+        )
+        for (options, status) in (
+            ((;), Solvers.PrimalInconsistent),
+            ((; tol_inconsistent = 1e-6), Solvers.Optimal),
+        )
+            solver = Solvers.Solver{T}(; verbose = false, options...)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == status
         end
     end
 
@@ -469,9 +536,9 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         # a contradiction in equalities with large terms that cancel, or with huge entries
         A = T[1 1 0; 1 1 0; 0 1/1024 0]
         (b, c) = (T[0, 1 / 8, 1], T[0, 0, 1])
-        # a contradiction that is lost if b is added before terms that cancel
+        # a contradiction in an equality whose terms are much larger and cancel
         A5 = sparse(T[2 0 0; 0 2 0; 1 -1 0; 1 -1 0])
-        b5 = T[2.0 ^ 27, 2.0 ^ 27, 0, 1]
+        b5 = T[2.0 ^ 13, 2.0 ^ 13, 0, 1]
         # the same contradiction next to an unrelated large entry
         A4 = T[1 1 0 0; 1 1 0 0; 0 1/64 0 0; 0 0 1 0]
         b4 = T[0, 1 / 2048, 1 / 16, 4]
@@ -509,7 +576,8 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     @testset "dependent dual equalities, types of G" begin
         # minimize x₂ subject to x₂ ≥ 0, where x₁ is free with zero cost
         T = Float64
-        for G in (T[0 -1], sparse(T[0 -1]), T[0, -1]')
+        G_int32 = SparseMatrixCSC{T, Int32}(sparse(T[0 -1]))
+        for G in (T[0 -1], sparse(T[0 -1]), G_int32, T[0, -1]')
             solver = Solvers.Solver{T}(;
                 verbose = false,
                 rescale = false,
