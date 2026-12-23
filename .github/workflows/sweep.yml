@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {path: new}
       - uses: actions/checkout@v7
-        with: {path: old, ref: 55971aad}
+        with: {path: old, ref: 55971aad753e2301b45f6ca4b76fbef49da2f439}
       - uses: julia-actions/setup-julia@v3
         with: {version: '1'}
       - uses: julia-actions/cache@v3
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {path: new}
       - uses: actions/checkout@v7
-        with: {path: old, ref: 55971aad}
+        with: {path: old, ref: 55971aad753e2301b45f6ca4b76fbef49da2f439}
       - uses: julia-actions/setup-julia@v3
         with: {version: '1'}
       - run: |
