@@ -13,10 +13,13 @@ The maximal cliques of the pattern form a tree (or a forest). A clique J is spli
 separator a, the vertices it shares with its parent, and its new vertices n, and each vertex
 is new in exactly one clique. A sparse Hermitian matrix is stored as one block column, with
 rows J and columns n, per clique. With children eliminated before parents, X = L Lᴴ has no
-fill, and its block columns are [L_n; L_a]. Let S = X⁻¹, S_aa = Rᴴ R for a lower triangular
-R, and K = L_a L_n⁻¹. Then
+fill, and its block columns are [L_n; L_a]. Let S = X⁻¹ and S_aa = Rᴴ R for a lower triangular
+R. Then S_JJ = Wᴴ W for the lower triangular matrix
 
-    S_JJ = Wᴴ W,  W = [L_n⁻¹, 0; -R K, R],  V = W⁻¹ = [L_n, 0; L_a, R⁻¹]
+    W = [L_n⁻¹, 0; -R L_a L_n⁻¹, R],  with W⁻¹ = V = [L_n, 0; L_a, R⁻¹]
+
+All the oracles are products with these blocks. Their condition numbers are at most the square
+root of that of X, since R is a triangular factor of the columns a of the parent's W.
 
 The barrier's conjugate at the elements of S in the pattern is, up to a constant, the sum
 over cliques of logdet(S_aa) - logdet(S_JJ). Its Hessian is H⁻¹, for the Hessian H at X, so
@@ -26,8 +29,9 @@ for a sparse T
 
 The subtracted term is the squared norm of the (a, a) block of Vᴴ T_JJ V, so the map from T
 to the block columns N = (Vᴴ T_JJ V)[:, n] is a square root of H⁻¹, for the inner product of
-sparse Hermitian matrices, in which N_a counts twice. The four functions below apply this map,
-its adjoint and their inverses, each in one pass over the tree.
+sparse Hermitian matrices, in which N_a counts twice. If H = Aᴴ A, this map is A⁻ᴴ. The four
+functions below apply A and Aᴴ, whose products with sparse matrices give H, and their inverses,
+each in one pass over the tree. They skip the cliques where all of the matrices are zero.
 =#
 
 """
@@ -43,18 +47,15 @@ struct PSDSparseChordal <: PSDSparseImpl end
 mutable struct PSDSparseClique{R <: RealOrComplex}
     const parent::Int # zero for a root
     const sep_idxs::Vector{Int} # rows of the parent clique that hold the separator
-    # whether B or the front can have nonzeros: set by load_blocks! and updated by the four
-    # maps. If false, B is zero, but the front can hold old data. Not meaningful after another
-    # function sets B, such as update_grad; store_blocks! ignores it
-    active::Bool
+    # index in the svec, row and column in the block column, and whether conjugated, for each
+    # element of the pattern
+    const entries::Vector{Tuple{Int, Int, Int, Bool}}
     const V::Matrix{R}
     const W::Matrix{R}
-    const K::Matrix{R}
-    const B::Matrix{R} # block column
-    const front::Matrix{R} # workspace indexed by J
-    const C::Matrix{R} # workspace of the size of B
-    # workspace with a row for each vertex of the parent and a column for each of the separator
+    const front::Vector{R} # see `blocks`
+    # workspace with the rows of the parent clique and the columns of the separator
     const Q::Matrix{R}
+    cols::UInt8 # bit c is set if the front holds column c of the block, see `front_idx`
 end
 
 mutable struct PSDSparseChordalCache{T <: Real, R <: RealOrComplex{T}} <:
@@ -62,12 +63,17 @@ mutable struct PSDSparseChordalCache{T <: Real, R <: RealOrComplex{T}} <:
     cliques::Vector{PSDSparseClique{R}} # each after its parent
     clique_rows::Vector{Vector{Int}} # J, as positions in the elimination order
     position::Vector{Int} # of each vertex in the elimination order
-    # clique, row and column in its block column, and whether conjugated, for each element of
-    # the pattern
-    entries::Vector{Tuple{Int, Int, Int, Bool}}
-    buffer::Matrix{R} # shared workspace, large enough for any clique's Q
+    work::Vector{R} # shared workspace, large enough for any clique's Q and block column
     PSDSparseChordalCache{T, R}() where {T <: Real, R <: RealOrComplex{T}} = new{T, R}()
 end
+
+# number of columns to which the maps are applied together, at most the bits of a clique's
+# `cols`. For small cliques, most of the time is the overhead of the calls to BLAS, so 8 columns
+# take about as long as 2, and more columns gain little
+const PSD_SPARSE_BLOCK = 8
+
+# the position of column c among those that a front holds, or zero if it does not hold it
+front_idx(cols::UInt8, c::Int) = (isodd(cols >> (c - 1)) ? count_ones(cols << (8 - c)) : 0)
 
 # the cone's cache field has an abstract type
 function get_cache(cone::PosSemidefTriSparse{PSDSparseChordal, T, R}) where {T, R}
@@ -136,32 +142,35 @@ function setup_extra_data!(
     cone.cache = cache = PSDSparseChordalCache{T, R}()
     cache.position = position
     cache.clique_rows = clique_rows
-    cache.buffer = zeros(R, maximum(length, clique_rows), maximum(length, separators))
     cache.cliques = map(clique_rows, parents, separators) do J, parent, sep_idxs
         s = length(J)
         a = length(sep_idxs)
-        n = s - a
         s_par = (iszero(parent) ? 0 : length(clique_rows[parent]))
         return PSDSparseClique{R}(
             parent,
             sep_idxs,
-            true,
+            Tuple{Int, Int, Int, Bool}[],
             zeros(R, s, s), # V
             zeros(R, s, s), # W
-            zeros(R, a, n), # K
-            zeros(R, s, n), # B
-            zeros(R, s, s), # front
-            zeros(R, s, n), # C
+            zeros(R, s^2 * PSD_SPARSE_BLOCK), # front
             zeros(R, s_par, a), # Q
+            0x01, # cols
         )
     end
 
-    cache.entries = map(cone.row_idxs, cone.col_idxs) do i, j
+    block_size =
+        maximum(clique -> prod(num_rows_cols(clique)), cache.cliques) * PSD_SPARSE_BLOCK
+    cache.work =
+        zeros(R, max(block_size, maximum(clique -> length(clique.Q), cache.cliques)))
+
+    idx = 1
+    for (i, j) in zip(cone.row_idxs, cone.col_idxs)
         # the vertex that is eliminated first gives the block column
         (col, row) = minmax(position[i], position[j])
-        k = owner[col]
-        J = clique_rows[k]
-        return (k, searchsortedfirst(J, row), col - J[1] + 1, position[i] < position[j])
+        J = clique_rows[owner[col]]
+        entry = (idx, searchsortedfirst(J, row), col - J[1] + 1, position[i] < position[j])
+        push!(cache.cliques[owner[col]].entries, entry)
+        idx += (i == j || R <: Real ? 1 : 2)
     end
 
     return cone
@@ -169,132 +178,237 @@ end
 
 use_sqrt_hess_oracles(::Int, ::PosSemidefTriSparse{PSDSparseChordal}) = true
 
-# rows n and rows a of a block column
-function split_rows(B::Matrix)
-    (s, n) = size(B)
-    return @views (B[1:n, :], B[(n + 1):s, :])
+# numbers of rows J and columns n of the block column
+function num_rows_cols(clique::PSDSparseClique)
+    s = size(clique.V, 1)
+    return (s, s - length(clique.sep_idxs))
 end
 
-# the blocks (n, n), (a, n) and (a, a) of a matrix indexed by J
-function split_blocks(clique::PSDSparseClique, F::Matrix)
-    (s, n) = size(clique.B)
-    return @views (F[1:n, 1:n], F[(n + 1):s, 1:n], F[(n + 1):s, (n + 1):s])
+# L_n, L_a and R
+function factors(clique::PSDSparseClique)
+    (s, n) = num_rows_cols(clique)
+    return @views (
+        LowerTriangular(clique.V[1:n, 1:n]),
+        clique.V[(n + 1):s, 1:n],
+        LowerTriangular(clique.W[(n + 1):s, (n + 1):s]),
+    )
 end
 
-# set the block columns from a svec, with both triangles of the diagonal blocks
-function load_blocks!(
+# the front holds a matrix indexed by J for each of k columns, as an array F[i, q, j] for the
+# element (i, j) of the q-th column in it, so a product with all of them is one matrix
+# product: from the left with s x (k s), from the right with (s k) x s. Returns F, its block
+# column B for the right, B_n and B_a for the left, and the rest U of F for the right
+function blocks(clique::PSDSparseClique)
+    (s, n) = num_rows_cols(clique)
+    k = count_ones(clique.cols)
+    F = reshape(view(clique.front, 1:(s * k * s)), s, k, s)
+    B = reshape(view(clique.front, 1:(s * k * n)), s * k, n)
+    U = reshape(view(clique.front, (s * k * n + 1):(s * k * s)), s * k, s - n)
+    B_left = reshape(B, s, k * n)
+    return @views (F, B, B_left[1:n, :], B_left[(n + 1):s, :], U)
+end
+
+# the front of one column as a matrix, or for q = 2 a workspace of the same size after it
+function front_matrix(clique::PSDSparseClique, q::Int = 1)
+    s = size(clique.V, 1)
+    return reshape(view(clique.front, ((q - 1) * s ^ 2 + 1):(q * s ^ 2)), s, s)
+end
+
+# a workspace of the size of the block columns, for the right and for the left
+function block_work(work::Vector, clique::PSDSparseClique)
+    (s, n) = num_rows_cols(clique)
+    k = count_ones(clique.cols)
+    P = reshape(view(work, 1:(s * k * n)), s * k, n)
+    return (P, reshape(P, s, k * n))
+end
+
+# set the cliques' `cols` to the columns of an array of svecs for which the block column has
+# nonzeros, or to all the columns
+function find_cols!(
     cone::PosSemidefTriSparse{PSDSparseChordal, T, R},
-    vec::AbstractVector{T},
+    arr::AbstractVecOrMat{T},
+    cols::UnitRange{Int},
+    skip::Bool,
 ) where {T <: Real, R <: RealOrComplex{T}}
-    @assert length(vec) == cone.dim
-    (; cliques, entries) = get_cache(cone)
-    idx = 1
-    @inbounds for (k, i, j, conjugated) in entries
-        (x, idx) = get_svec(R, vec, idx, i == j, cone.rt2)
-        cliques[k].B[i, j] = (conjugated ? conj(x) : x)
-    end
+    @assert size(arr, 1) == cone.dim
+    cliques = get_cache(cone).cliques
     for clique in cliques
-        copytri!(split_rows(clique.B)[1], 'L', true)
-        clique.active = !iszero(clique.B)
+        clique.cols = 0
+        for (c, col) in enumerate(cols)
+            vec = view(arr, :, col)
+            nonzero(entry) = @inbounds begin
+                !iszero(get_svec(R, vec, entry[1], entry[2] == entry[3], cone.rt2)[1])
+            end
+            (!skip || any(nonzero, clique.entries)) && (clique.cols |= 0x01 << (c - 1))
+        end
     end
     return cliques
 end
 
-# set a svec from the block columns
-function store_blocks!(
-    vec::AbstractVector{T},
-    cone::PosSemidefTriSparse{PSDSparseChordal, T, R},
+# set the blocks (J, n) and (n, J) of a front from columns of an array of svecs
+function load_block!(
+    clique::PSDSparseClique{R},
+    arr::AbstractVecOrMat{T},
+    cols::UnitRange{Int},
+    rt2::T,
 ) where {T <: Real, R <: RealOrComplex{T}}
-    @assert length(vec) == cone.dim
-    (; cliques, entries) = get_cache(cone)
-    idx = 1
-    @inbounds for (k, i, j, conjugated) in entries
-        x = cliques[k].B[i, j]
-        x = (conjugated ? conj(x) : x)
-        idx = set_svec!(vec, x, idx, i == j, cone.rt2)
+    F = blocks(clique)[1]
+    @inbounds for (c, col) in enumerate(cols)
+        q = front_idx(clique.cols, c)
+        iszero(q) && continue
+        vec = view(arr, :, col)
+        for (idx, i, j, conjugated) in clique.entries
+            (x, _) = get_svec(R, vec, idx, i == j, rt2)
+            x = (conjugated ? conj(x) : x)
+            F[i, q, j] = x
+            F[j, q, i] = conj(x)
+        end
     end
-    return vec
+    return
 end
 
-# start a pass over the children first: activate the ancestors of the active cliques, and set
-# the fronts of all these cliques to zero
-function start_upward!(cliques::Vector{<:PSDSparseClique})
+# for a pass over the children first: set the block columns, and the updates to zero. With
+# `skip`, a front holds only the columns with nonzeros in its block column or a descendant's
+function load_upward!(
+    cone::PosSemidefTriSparse{PSDSparseChordal, T},
+    arr::AbstractVecOrMat{T},
+    cols::UnitRange{Int} = 1:1;
+    skip::Bool = false,
+) where {T <: Real}
+    cliques = find_cols!(cone, arr, cols, skip)
     for clique in Iterators.reverse(cliques)
-        clique.active || continue
-        fill!(clique.front, 0)
-        iszero(clique.parent) || (cliques[clique.parent].active = true)
+        iszero(clique.parent) || (cliques[clique.parent].cols |= clique.cols)
+        fill!(blocks(clique)[5], 0)
+        load_block!(clique, arr, cols, cone.rt2)
     end
-    return
+    return cliques
 end
 
-# add the (a, a) block of a clique's front to its parent's front
+# set the fronts to the cliques' submatrices of sparse matrices. With `skip`, a front holds only
+# the columns for which the submatrix has nonzeros
+function load_submatrices!(
+    cone::PosSemidefTriSparse{PSDSparseChordal, T},
+    arr::AbstractVecOrMat{T},
+    cols::UnitRange{Int} = 1:1;
+    skip::Bool = false,
+) where {T <: Real}
+    cliques = find_cols!(cone, arr, cols, skip)
+    for clique in cliques
+        if skip && !iszero(clique.parent)
+            parent = cliques[clique.parent]
+            F_par = blocks(parent)[1]
+            idxs = clique.sep_idxs
+            for c in 1:PSD_SPARSE_BLOCK
+                q = front_idx(parent.cols, c)
+                (iszero(q) || front_idx(clique.cols, c) > 0) && continue
+                nonzero = any(!iszero(F_par[i, q, j]) for j in idxs for i in idxs if i >= j)
+                nonzero && (clique.cols |= 0x01 << (c - 1))
+            end
+        end
+        load_block!(clique, arr, cols, cone.rt2)
+        copy_from_parent!(cliques, clique)
+    end
+    return cliques
+end
+
+# set columns of an array of svecs from the block columns
+function store_blocks!(
+    arr::AbstractVecOrMat{T},
+    cone::PosSemidefTriSparse{PSDSparseChordal, T, R},
+    cols::UnitRange{Int} = 1:1,
+) where {T <: Real, R <: RealOrComplex{T}}
+    @assert size(arr, 1) == cone.dim
+    for clique in get_cache(cone).cliques
+        F = blocks(clique)[1]
+        @inbounds for (c, col) in enumerate(cols)
+            vec = view(arr, :, col)
+            q = front_idx(clique.cols, c)
+            for (idx, i, j, conjugated) in clique.entries
+                x = (iszero(q) ? zero(R) : F[i, q, j])
+                set_svec!(vec, conjugated ? conj(x) : x, idx, i == j, cone.rt2)
+            end
+        end
+    end
+    return arr
+end
+
+# add F_aa + F_aaᴴ, for the front F of a clique, to its parent's front, which keeps the same
+# form in its own block (a, a). The parent has all of the clique's columns
 function add_to_parent!(cliques::Vector{<:PSDSparseClique}, clique::PSDSparseClique)
-    (_, _, F_aa) = split_blocks(clique, clique.front)
-    F_par = cliques[clique.parent].front
+    iszero(clique.parent) && return
+    parent = cliques[clique.parent]
+    F = blocks(clique)[1]
+    F_par = blocks(parent)[1]
+    (n, n_par) = (num_rows_cols(clique)[2], num_rows_cols(parent)[2])
     idxs = clique.sep_idxs
-    @inbounds for (j, j_par) in enumerate(idxs), (i, i_par) in enumerate(idxs)
-        F_par[i_par, j_par] += F_aa[i, j]
+    @inbounds for c in 1:PSD_SPARSE_BLOCK
+        q = front_idx(clique.cols, c)
+        iszero(q) && continue
+        q_par = front_idx(parent.cols, c)
+        for (j, j_par) in enumerate(idxs)
+            if j_par <= n_par
+                for (i, i_par) in enumerate(idxs)
+                    F_par[i_par, q_par, j_par] +=
+                        F[n + i, q, n + j] + conj(F[n + j, q, n + i])
+                end
+            else
+                for (i, i_par) in enumerate(idxs)
+                    F_par[i_par, q_par, j_par] += F[n + i, q, n + j]
+                end
+            end
+        end
     end
     return
 end
 
-# copy the (a, a) block of a clique's front from its parent's front, which is zero if the
-# parent is not active, and activate the clique if the block has a nonzero
+# set the block (a, a) of a clique's front from its parent's front, where it is zero for the
+# columns that the parent does not have
 function copy_from_parent!(cliques::Vector{<:PSDSparseClique}, clique::PSDSparseClique)
     iszero(clique.parent) && return
-    (_, _, F_aa) = split_blocks(clique, clique.front)
     parent = cliques[clique.parent]
-    if !parent.active
-        clique.active && fill!(F_aa, 0)
-        return
-    end
+    F = blocks(clique)[1]
+    F_par = blocks(parent)[1]
+    n = num_rows_cols(clique)[2]
     idxs = clique.sep_idxs
-    @inbounds for (j, j_par) in enumerate(idxs), (i, i_par) in enumerate(idxs)
-        F_aa[i, j] = parent.front[i_par, j_par]
-    end
-    clique.active = clique.active || !iszero(F_aa)
-    return
-end
-
-# copy a clique's block column to its front, and its adjoint to the block row
-function copy_to_front!(clique::PSDSparseClique)
-    (F, B) = (clique.front, clique.B)
-    @inbounds for j in axes(B, 2), i in j:size(B, 1)
-        F[j, i] = conj(B[i, j])
-        F[i, j] = B[i, j]
+    @inbounds for c in 1:PSD_SPARSE_BLOCK
+        q = front_idx(clique.cols, c)
+        iszero(q) && continue
+        q_par = front_idx(parent.cols, c)
+        for (j, j_par) in enumerate(idxs), i in j:length(idxs)
+            x = (iszero(q_par) ? zero(eltype(F)) : F_par[idxs[i], q_par, j_par])
+            F[n + i, q, n + j] = x
+            F[n + j, q, n + i] = conj(x)
+        end
     end
     return
 end
 
-# add the block column of F + Fᴴ to a clique's block column, for its front F
-function add_from_front!(clique::PSDSparseClique)
-    (F, B) = (clique.front, clique.B)
-    @inbounds for j in axes(B, 2), i in axes(B, 1)
-        B[i, j] += F[i, j] + conj(F[j, i])
+# add to the first rows of the block column the adjoint of the block row, and scale
+function add_adjoint!(clique::PSDSparseClique, num_rows::Int, scale::Real)
+    F = blocks(clique)[1]
+    @inbounds for j in 1:num_rows_cols(clique)[2], q in axes(F, 2), i in j:num_rows
+        x = (F[i, q, j] + conj(F[j, q, i])) * scale
+        F[i, q, j] = x
+        F[j, q, i] = conj(x)
     end
     return
 end
 
-function update_feas(cone::PosSemidefTriSparse{PSDSparseChordal})
+function update_feas(cone::PosSemidefTriSparse{PSDSparseChordal, T}) where {T <: Real}
     @assert !cone.feas_updated
     cone.feas_updated = true
     cone.is_feas = false
 
-    cliques = load_blocks!(cone, cone.point)
-    foreach(clique -> fill!(clique.front, 0), cliques)
+    cliques = load_upward!(cone, cone.point)
     for clique in Iterators.reverse(cliques)
-        (L_n, L_a, _) = split_blocks(clique, clique.V)
-        (F_n, F_a, F_aa) = split_blocks(clique, clique.front)
-        (B_n, B_a) = split_rows(clique.B)
-        @. L_n = B_n + F_n
-        isposdef(cholesky!(Hermitian(L_n, :L), check = false)) || return false
-        tril!(L_n)
-        if !iszero(clique.parent)
-            @. L_a = B_a + F_a
-            rdiv!(L_a, LowerTriangular(L_n)')
-            mul!(F_aa, L_a, L_a', -1, true)
-            add_to_parent!(cliques, clique)
-        end
+        (L_n, L_a, _) = factors(clique)
+        (_, B, _, _, U) = blocks(clique)
+        copyto!(view(clique.V, :, axes(B, 2)), B)
+        isposdef(cholesky!(Hermitian(parent(L_n), :L), check = false)) || return false
+        tril!(parent(L_n))
+        rdiv!(L_a, L_n')
+        @views mul!(U[(end - size(L_a, 1) + 1):end, :], L_a, L_a', -inv(T(2)), true)
+        add_to_parent!(cliques, clique)
     end
 
     cone.is_feas = true
@@ -304,26 +418,36 @@ end
 # the dual cone's matrices have a positive definite completion if and only if their clique
 # submatrices are positive definite
 function is_dual_feas(cone::PosSemidefTriSparse{PSDSparseChordal})
-    cliques = load_blocks!(cone, cone.dual_point)
-    for clique in cliques
-        clique.active || return false # a zero diagonal block
-        copy_to_front!(clique)
-        copy_from_parent!(cliques, clique)
-    end
-    # a front is overwritten only after its children have copied from it
-    return all(cliques) do clique
-        return isposdef(cholesky!(Hermitian(clique.front, :L), check = false))
+    return all(load_submatrices!(cone, cone.dual_point)) do clique
+        return isposdef(cholesky!(Hermitian(front_matrix(clique), :L), check = false))
     end
 end
 
-# for Q, the columns idxs of a lower triangular matrix, rotate the rows so that the last ones
-# are lower triangular and the others are zero. A column needs a rotation for each later column
-# that is not in idxs, and these are few if a separator is most of the parent clique
-function rotate_to_lower!(Q::Matrix, idxs::Vector{Int})
+# for Q, the columns idxs of a lower triangular matrix, apply Householder reflections so that
+# the last rows are lower triangular and the others are zero. The reflection for column k, from
+# the last to the first, zeros the rows from idxs[k] to the pivot, which are few if a separator
+# is most of the parent clique
+function reduce_to_lower!(Q::Matrix, idxs::Vector{Int})
     (s, a) = size(Q)
-    for k in a:-1:1, i in idxs[k]:(s - a + k - 1)
-        (G, _) = givens(Q[s - a + k, k], Q[i, k], s - a + k, i)
-        lmul!(G, view(Q, :, 1:k))
+    @inbounds for k in a:-1:1
+        rows = idxs[k]:(s - a + k)
+        length(rows) == 1 && continue
+        v = view(Q, rows, k)
+        (x, v_norm) = (v[end], norm(v))
+        pivot = (iszero(x) ? one(x) : x / abs(x)) * v_norm
+        v[end] += pivot
+        for j in 1:(k - 1)
+            c = zero(x)
+            @simd for i in rows
+                c += conj(Q[i, k]) * Q[i, j]
+            end
+            c /= v_norm * abs(v[end])
+            @simd for i in rows
+                Q[i, j] -= c * Q[i, k]
+            end
+        end
+        fill!(v, 0)
+        v[end] = -pivot
     end
     return
 end
@@ -333,22 +457,24 @@ function update_grad(cone::PosSemidefTriSparse{PSDSparseChordal})
     cliques = get_cache(cone).cliques
 
     for clique in cliques
-        (; V, W, K, B, Q) = clique
-        (L_n, L_a, R_inv) = split_blocks(clique, V)
-        (W_n, W_a, R) = split_blocks(clique, W)
+        (; V, W, Q) = clique
+        (L_n, L_a, R) = factors(clique)
+        (s, n) = num_rows_cols(clique)
+        @views (W_n, W_a, R_inv) = (W[1:n, 1:n], W[(n + 1):s, 1:n], V[(n + 1):s, (n + 1):s])
         copyto!(W_n, I)
-        ldiv!(LowerTriangular(L_n), W_n)
+        ldiv!(L_n, W_n)
         if !iszero(clique.parent)
             # S_aa is a submatrix of the parent's S_JJ = Wᴴ W
             copyto!(Q, view(cliques[clique.parent].W, :, clique.sep_idxs))
-            rotate_to_lower!(Q, clique.sep_idxs)
-            copyto!(R, LowerTriangular(@view Q[(end - size(R, 1) + 1):end, :]))
+            reduce_to_lower!(Q, clique.sep_idxs)
+            copyto!(parent(R), LowerTriangular(@view Q[(end - s + n + 1):end, :]))
             copyto!(R_inv, I)
-            ldiv!(LowerTriangular(R), R_inv)
-            mul!(K, L_a, W_n)
-            mul!(W_a, R, K, -1, false)
+            ldiv!(R, R_inv)
+            mul!(W_a, L_a, W_n, -1, false)
+            lmul!(R, W_a)
         end
-        mul!(B, W', view(W, :, axes(B, 2)))
+        clique.cols = 0x01
+        mul!(blocks(clique)[2], W', view(W, :, 1:n))
     end
 
     store_blocks!(cone.grad, cone)
@@ -358,17 +484,18 @@ function update_grad(cone::PosSemidefTriSparse{PSDSparseChordal})
     return cone.grad
 end
 
-# the dense inverse S, from S_xn = -S_xa K for all vertices x in earlier cliques
+# the dense inverse S, from S_xn = -S_xa L_a L_n⁻¹ for all vertices x in earlier cliques
 function inv_matrix(cone::PosSemidefTriSparse{PSDSparseChordal, T, R}) where {T, R}
     @assert cone.grad_updated
     cache = get_cache(cone)
     S = zeros(R, cone.side, cone.side)
     for (clique, J) in zip(cache.cliques, cache.clique_rows)
-        n = size(clique.B, 2)
+        (L_n, L_a, _) = factors(clique)
+        n = size(L_n, 1)
         (new, sep, prev) = (J[1:n], J[(n + 1):end], (J[n] + 1):(cone.side))
         W_new = view(clique.W, :, 1:n)
         S[new, new] = W_new' * W_new
-        S[prev, new] = -S[prev, sep] * clique.K
+        S[prev, new] = -S[prev, sep] * L_a / L_n
         S[new, prev] = S[prev, new]'
     end
     return S[cache.position, cache.position]
@@ -383,7 +510,11 @@ function hess_prod!(
     arr::AbstractVecOrMat,
     cone::PosSemidefTriSparse{PSDSparseChordal},
 )
-    return apply_maps!(prod, arr, cone, _hess_root!, _hess_root_adj!)
+    return apply_maps!(prod, arr, cone) do cols
+        cliques = load_upward!(cone, arr, cols)
+        _hess_root!(cliques, get_cache(cone).work)
+        return _hess_root_adj!(cliques, get_cache(cone).work)
+    end
 end
 
 function inv_hess_prod!(
@@ -391,7 +522,11 @@ function inv_hess_prod!(
     arr::AbstractVecOrMat,
     cone::PosSemidefTriSparse{PSDSparseChordal},
 )
-    return apply_maps!(prod, arr, cone, _inv_hess_root!, _inv_hess_root_adj!)
+    return apply_maps!(prod, arr, cone) do cols
+        cliques = load_submatrices!(cone, arr, cols)
+        _inv_hess_root!(cliques, get_cache(cone).work)
+        return _inv_hess_root_adj!(cliques, get_cache(cone).work)
+    end
 end
 
 function sqrt_hess_prod!(
@@ -399,7 +534,9 @@ function sqrt_hess_prod!(
     arr::AbstractVecOrMat,
     cone::PosSemidefTriSparse{PSDSparseChordal},
 )
-    return apply_maps!(prod, arr, cone, _hess_root!)
+    return apply_maps!(prod, arr, cone) do cols
+        return _hess_root!(load_upward!(cone, arr, cols; skip = true), get_cache(cone).work)
+    end
 end
 
 function inv_sqrt_hess_prod!(
@@ -407,20 +544,26 @@ function inv_sqrt_hess_prod!(
     arr::AbstractVecOrMat,
     cone::PosSemidefTriSparse{PSDSparseChordal},
 )
-    return apply_maps!(prod, arr, cone, _inv_hess_root!)
+    return apply_maps!(prod, arr, cone) do cols
+        return _inv_hess_root!(
+            load_submatrices!(cone, arr, cols; skip = true),
+            get_cache(cone).work,
+        )
+    end
 end
 
+# load and apply maps to a few columns at a time
 function apply_maps!(
+    maps!::Function,
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
     cone::PosSemidefTriSparse{PSDSparseChordal},
-    maps::Vararg{Function, M},
-) where {M}
+)
     cone.grad_updated || update_grad(cone)
-    for j in 1:size(arr, 2)
-        cliques = load_blocks!(cone, view(arr, :, j))
-        foreach(f! -> f!(cliques), maps)
-        store_blocks!(view(prod, :, j), cone)
+    for start in 1:PSD_SPARSE_BLOCK:size(arr, 2)
+        cols = start:min(start + PSD_SPARSE_BLOCK - 1, size(arr, 2))
+        maps!(cols)
+        store_blocks!(prod, cone, cols)
     end
     return prod
 end
@@ -436,89 +579,84 @@ function get_proxsqr(
     return sum(abs2, inv_sqrt_hess_prod!(cone.vec2, cone.vec1, cone))
 end
 
-# With A = _hess_root!, the other three maps are Aᴴ = _hess_root_adj!, A⁻ᴴ = _inv_hess_root!
-# and A⁻¹ = _inv_hess_root_adj!, so H = Aᴴ A and H⁻¹ = A⁻¹ A⁻ᴴ. Each overwrites the block
-# columns B; V, W and K depend only on the point. For sparse directions, a map skips the
-# inactive cliques, in which its input, its output and the updates that pass through are zero.
-# _hess_root! and _inv_hess_root_adj! visit children first, and the fronts sum the updates for
-# the ancestors, with a Hermitian update F + Fᴴ passed as F. _hess_root_adj! and
-# _inv_hess_root! visit parents first, and the fronts are T_JJ. The Hermitian part of a scaled
-# diagonal block is taken because reading only one triangle turns the skew part of the
-# rounding error into an error up to cond(L_n L_nᴴ) times larger in the local norm
-
-# D to N: D = Σ V [N_n N_aᴴ; N_a 0] Vᴴ over cliques determines N
-function _hess_root!(cliques::Vector{<:PSDSparseClique})
-    start_upward!(cliques)
+# A, from D to N, children first. With D including the updates U of the children,
+#     N_n = L_n⁻¹ D_n L_n⁻ᴴ,  N_a = R (E - L_a N_n / 2),  U = -E L_aᴴ - L_a Eᴴ
+# for E = D_a L_n⁻ᴴ - L_a N_n / 2. The front keeps -E L_aᴴ
+function _hess_root!(cliques::Vector{<:PSDSparseClique{R}}, work::Vector{R}) where {R}
+    half = inv(real(R)(2))
     for clique in Iterators.reverse(cliques)
-        clique.active || continue
-        (; W, B, C) = clique
-        add_from_front!(clique)
-        update_parent!(cliques, clique, -1)
-        mul!(C, W, B)
-        mul!(B, C, split_blocks(clique, W)[1]')
-        hermitianpart!(split_rows(B)[1])
+        iszero(clique.cols) && continue
+        (L_n, L_a, R_a) = factors(clique)
+        (_, B, B_n, B_a, U) = blocks(clique)
+        rdiv!(B, L_n')
+        ldiv!(L_n, B_n)
+        add_adjoint!(clique, size(L_n, 1), half)
+        P_a = view(block_work(work, clique)[2], axes(B_a)...)
+        mul!(P_a, L_a, B_n, half, false)
+        B_a .-= P_a
+        mul!(U, B, L_a', -1, true)
+        B_a .-= P_a
+        lmul!(R_a, B_a)
+        add_to_parent!(cliques, clique)
     end
     return
 end
 
-# N to T
-function _hess_root_adj!(cliques::Vector{<:PSDSparseClique})
+# Aᴴ, from N to T, parents first. With T_aa from the parent,
+#     T_a = (E - T_aa L_a / 2) L_n⁻¹,  T_n = L_n⁻ᴴ (N_n - L_aᴴ E - Eᴴ L_a) L_n⁻¹
+# for E = Rᴴ N_a - T_aa L_a / 2
+function _hess_root_adj!(cliques::Vector{<:PSDSparseClique{R}}, work::Vector{R}) where {R}
+    half = inv(real(R)(2))
     for clique in cliques
+        (L_n, L_a, R_a) = factors(clique)
+        (_, B, B_n, B_a, U) = blocks(clique)
+        fill!(U, 0)
         copy_from_parent!(cliques, clique)
-        clique.active || continue
-        (; W, K, B, C) = clique
-        (B_n, B_a) = split_rows(B)
-        mul!(C, W', B)
-        mul!(B, C, split_blocks(clique, W)[1])
-        mul!(B_a, split_blocks(clique, clique.front)[3], K, -1, true)
-        mul!(B_n, B_a', K, -1, true) # B_a is T_an now
-        hermitianpart!(B_n)
-        copy_to_front!(clique)
+        lmul!(R_a', B_a)
+        P = block_work(work, clique)[1]
+        mul!(P, U, L_a, half, false)
+        B .-= P
+        mul!(B_n, L_a', B_a, -2, true) # its Hermitian part is taken below
+        B .-= P
+        ldiv!(L_n', B_n)
+        rdiv!(B, L_n)
+        add_adjoint!(clique, size(L_n, 1), half)
     end
     return
 end
 
-# T to N = (Vᴴ T_JJ V)[:, n]
-function _inv_hess_root!(cliques::Vector{<:PSDSparseClique})
+# A⁻ᴴ, from the submatrices T_JJ to N = Vᴴ (T_JJ V)[:, n]
+function _inv_hess_root!(cliques::Vector{<:PSDSparseClique{R}}, work::Vector{R}) where {R}
     for clique in cliques
-        copy_from_parent!(cliques, clique)
-        clique.active || continue
-        (; V, B, C) = clique
-        copy_to_front!(clique)
-        mul!(C, clique.front, view(V, :, axes(B, 2)))
-        mul!(B, V', C)
-        hermitianpart!(split_rows(B)[1])
+        iszero(clique.cols) && continue
+        (s, n) = num_rows_cols(clique)
+        (F, B, _, _, _) = blocks(clique)
+        (P, P_left) = block_work(work, clique)
+        mul!(P, reshape(F, :, s), view(clique.V, :, 1:n))
+        mul!(reshape(B, s, :), clique.V', P_left)
+        add_adjoint!(clique, n, inv(real(R)(2)))
     end
     return
 end
 
-# N to D
-function _inv_hess_root_adj!(cliques::Vector{<:PSDSparseClique})
-    start_upward!(cliques)
+# A⁻¹, from N to D, which is the sum over the cliques of E Lᴴ + L Eᴴ, padded by zeros, for
+# E = V [N_n / 2; N_a] and L = V[:, n]. The fronts keep E Lᴴ
+function _inv_hess_root_adj!(
+    cliques::Vector{<:PSDSparseClique{R}},
+    work::Vector{R},
+) where {R}
+    for clique in cliques
+        (s, n) = num_rows_cols(clique)
+        (F, B, B_n, _, _) = blocks(clique)
+        (E, E_left) = block_work(work, clique)
+        B_n ./= 2
+        mul!(E_left, clique.V, reshape(B, s, :))
+        mul!(reshape(F, :, s), E, view(clique.V, :, 1:n)')
+        add_adjoint!(clique, s, true)
+    end
     for clique in Iterators.reverse(cliques)
-        clique.active || continue
-        (; V, B, C) = clique
-        mul!(C, V, B)
-        mul!(B, C, split_blocks(clique, V)[1]')
-        hermitianpart!(split_rows(B)[1])
-        update_parent!(cliques, clique, 1)
-        add_from_front!(clique)
+        add_to_parent!(cliques, clique)
     end
-    return
-end
-
-# for the block column B of V [N_n N_aᴴ; N_a 0] Vᴴ, add α times its block (a, a), which is
-# B_a Kᴴ + K B_aᴴ - K B_n Kᴴ, to the parent
-function update_parent!(cliques::Vector{<:PSDSparseClique}, clique::PSDSparseClique, α::Int)
-    iszero(clique.parent) && return
-    (; K, B, C, front) = clique
-    (B_n, B_a) = split_rows(B)
-    (_, C_a) = split_rows(C)
-    (_, _, F_aa) = split_blocks(clique, front)
-    mul!(C_a, K, B_n)
-    @. C_a = B_a - C_a / 2
-    mul!(F_aa, C_a, K', α, true)
-    add_to_parent!(cliques, clique)
     return
 end
 
@@ -542,38 +680,41 @@ end
 function dder3(cone::PosSemidefTriSparse{PSDSparseChordal}, dir::AbstractVector)
     cone.grad_updated || update_grad(cone)
 
-    cliques = load_blocks!(cone, dir)
-    buffer = get_cache(cone).buffer
-    _hess_root!(cliques)
+    cliques = load_upward!(cone, dir)
+    work = get_cache(cone).work
+    _hess_root!(cliques, work)
 
-    # the fronts are M, and C keeps M[:, n]
-    foreach(clique -> fill!(clique.front, 0), cliques)
+    foreach(clique -> fill!(front_matrix(clique, 2), 0), cliques)
     for clique in Iterators.reverse(cliques)
-        (; B, front, C, Q) = clique
-        copyto!(C, view(front, :, axes(B, 2)))
         iszero(clique.parent) && continue
         parent = cliques[clique.parent]
-        (_, N_a) = split_rows(B)
-        (_, _, M_aa) = split_blocks(clique, front)
+        (s, n) = num_rows_cols(clique)
+        N_a = view(front_matrix(clique), (n + 1):s, 1:n)
+        M_aa = view(front_matrix(clique, 2), (n + 1):s, (n + 1):s)
         mul!(M_aa, N_a, N_a', true, true)
-        copyto!(Q, view(parent.W, :, clique.sep_idxs))
-        rdiv!(Q, LowerTriangular(split_blocks(clique, clique.W)[3]))
-        QM = mul!(view(buffer, axes(Q)...), Q, M_aa)
-        mul!(parent.front, QM, Q', true, true)
+        Q = copyto!(clique.Q, view(parent.W, :, clique.sep_idxs))
+        rdiv!(Q, factors(clique)[3])
+        QM = mul!(reshape(view(work, 1:length(Q)), size(Q)), Q, M_aa)
+        mul!(front_matrix(parent, 2), QM, Q', true, true)
     end
 
-    # the fronts are Z, and C and then B are (Z² + M)[:, n]
+    # the fronts become Z, and the first columns of M become (Z² + M)[:, n]
     for clique in cliques
-        (; B, front, C, Q) = clique
-        copy_to_front!(clique)
-        if !iszero(clique.parent)
-            ZQ = mul!(view(buffer, axes(Q)...), cliques[clique.parent].front, Q)
-            mul!(split_blocks(clique, front)[3], Q', ZQ)
+        (; Q) = clique
+        (s, n) = num_rows_cols(clique)
+        Z = front_matrix(clique)
+        @views if !iszero(clique.parent)
+            adjoint!(Z[1:n, (n + 1):end], Z[(n + 1):end, 1:n])
+            ZQ = reshape(work[1:length(Q)], size(Q))
+            mul!(ZQ, front_matrix(cliques[clique.parent]), Q)
+            mul!(Z[(n + 1):end, (n + 1):end], Q', ZQ)
         end
-        mul!(C, front, B, true, true)
-        copyto!(B, C)
-        clique.active = true
+        mul!(view(front_matrix(clique, 2), :, 1:n), Z, view(Z, :, 1:n), true, true)
     end
-    _hess_root_adj!(cliques)
+    foreach(cliques) do clique
+        (s, n) = num_rows_cols(clique)
+        return copyto!(clique.front, 1, clique.front, s^2 + 1, s * n)
+    end
+    _hess_root_adj!(cliques, work)
     return store_blocks!(cone.dder3, cone)
 end
