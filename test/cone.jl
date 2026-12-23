@@ -918,7 +918,7 @@ function test_oracles(
 
     # a cycle of four vertices is not chordal
     cone = C(4, [1, 2, 3, 4, 2, 3, 4, 4], [1, 2, 3, 4, 1, 2, 3, 1])
-    @test_throws ArgumentError Cones.setup_data!(cone)
+    @test_throws "element (3, 1) is missing" Cones.setup_data!(cone)
 
     # for a path of three vertices, a dual point needs only its two 2 x 2 submatrices to be
     # positive definite

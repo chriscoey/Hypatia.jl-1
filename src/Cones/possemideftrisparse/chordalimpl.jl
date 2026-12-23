@@ -38,8 +38,9 @@ each in one pass over the tree. They skip the cliques where all of the matrices 
 $(TYPEDEF)
 
 Implementation for the sparse positive semidefinite cone [`PosSemidefTriSparse`](@ref) with
-a chordal sparsity pattern, with closed-form inverse Hessian and square root oracles. For
-other patterns, see [`chordal_extension`](@ref).
+a chordal sparsity pattern: one for which, after some reordering of the rows and columns, the
+Cholesky factorization of a matrix with the pattern has no other nonzeros. With other patterns,
+the cone throws an error; see [`chordal_extension`](@ref).
 """
 struct PSDSparseChordal <: PSDSparseImpl end
 
@@ -86,7 +87,7 @@ end
 # which gains the vertex, or a part of an earlier clique, the parent of a new clique.
 # Returns each vertex's position in the elimination order, the clique in which each position is
 # new, and for each maximal clique its sorted positions, its parent, and the rows of the parent
-# that hold its separator; or nothing if the pattern is not chordal
+# that hold its separator
 function clique_tree(side::Int, row_idxs::Vector{Int}, col_idxs::Vector{Int})
     neighbors = [Int[] for _ in 1:side]
     for (i, j) in zip(row_idxs, col_idxs)
@@ -112,7 +113,20 @@ function clique_tree(side::Int, row_idxs::Vector{Int}, col_idxs::Vector{Int})
         else
             parent = (isempty(sep) ? 0 : owner[first(sep)])
             sep_idxs = (iszero(parent) ? Int[] : indexin(sep, cliques[parent]))
-            any(isnothing, sep_idxs) && return nothing
+            k = findfirst(isnothing, sep_idxs)
+            if !isnothing(k)
+                # two neighbors of v that are not neighbors of each other
+                (j, i) = minmax(indexin((first(sep), sep[k]), position)...)
+                throw(
+                    ArgumentError(
+                        "PSDSparseChordal needs a chordal sparsity pattern, but the element " *
+                        "($i, $j) is missing, for example, although $i and $j both have " *
+                        "elements with $v. `Cones.chordal_extension` gives the elements to " *
+                        "add, and its docstring how to set them. Other implementations, such " *
+                        "as PSDSparseDense, accept any pattern",
+                    ),
+                )
+            end
             push!(cliques, pushfirst!(sep, pos))
             push!(parents, parent)
             push!(separators, sep_idxs)
@@ -127,17 +141,8 @@ end
 function setup_extra_data!(
     cone::PosSemidefTriSparse{PSDSparseChordal, T, R},
 ) where {T <: Real, R <: RealOrComplex{T}}
-    tree = clique_tree(cone.side, cone.row_idxs, cone.col_idxs)
-    if isnothing(tree)
-        throw(
-            ArgumentError(
-                "PSDSparseChordal needs a chordal sparsity pattern; extend the pattern with " *
-                "`Cones.chordal_extension`, whose docstring says how to set the added " *
-                "elements, or use another implementation, such as PSDSparseDense",
-            ),
-        )
-    end
-    (position, owner, clique_rows, parents, separators) = tree
+    (position, owner, clique_rows, parents, separators) =
+        clique_tree(cone.side, cone.row_idxs, cone.col_idxs)
 
     cone.cache = cache = PSDSparseChordalCache{T, R}()
     cache.position = position

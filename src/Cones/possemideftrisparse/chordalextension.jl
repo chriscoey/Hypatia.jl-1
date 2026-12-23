@@ -27,12 +27,3 @@ its dual cone (`use_dual = true`), the PSD-completable matrices. An added elemen
 entries of a complex cone.
 """
 function chordal_extension end
-
-function __init__()
-    Base.Experimental.register_error_hint(MethodError) do io, exc, _, _
-        if exc.f === chordal_extension && isempty(methods(chordal_extension))
-            print(io, "\nLoad CliqueTrees.jl, e.g. with `import CliqueTrees`.")
-        end
-    end
-    return
-end

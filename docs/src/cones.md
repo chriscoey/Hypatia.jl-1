@@ -66,7 +66,11 @@ The values of each polynomial at the points are consecutive, with the epigraph p
 ### Chordal extension of sparsity patterns
 
 A sparse cone [`PosSemidefTriSparse`](@ref) has several implementations, compared in [Helpers for PosSemidefTriSparse](@ref).
-[`PSDSparseChordal`](@ref) needs a chordal sparsity pattern.
+[`PSDSparseChordal`](@ref) needs a chordal sparsity pattern, and throws an error for other patterns.
+A pattern is chordal if the rows and columns can be reordered so that the Cholesky factorization of a positive definite matrix with this pattern has no other nonzeros.
+Equivalently, in the graph with a vertex for each row and an edge for each off-diagonal element, every cycle of four or more vertices has a chord, which is an edge between two vertices that are not consecutive in the cycle.
+For example, the patterns of band matrices, of block diagonal matrices with dense blocks, and of trees are chordal.
+
 A pattern that is not chordal can be extended to a chordal one with [`chordal_extension`](@ref), which requires loading [CliqueTrees.jl](https://github.com/AlgebraicJulia/CliqueTrees.jl).
 The constraint on the extended pattern is equivalent to the original one if the added elements are:
 
