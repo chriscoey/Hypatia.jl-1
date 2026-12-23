@@ -580,6 +580,19 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "progress from a feasible initial point $T" for T in all_reals
+        # minimize -x₂ subject to x₁ = 1, x₂ ≥ 0
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}(T[0, -1], T[1 0], T[1], T[0 -1], T[0], cones)
+        solver = Solvers.Solver{T}(verbose = false, reduce = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
+        x = Solvers.get_x(solver)
+        @test x[2] > 0
+        @test abs(x[1]) <= test_tol(T) * x[2]
+    end
+
     @testset "dependent dual equalities, G a multiple of I" begin
         # minimize x₁ subject to x₁ = 1, where x₂ is free with zero cost
         T = Float64
