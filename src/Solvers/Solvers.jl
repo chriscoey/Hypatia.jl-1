@@ -860,7 +860,7 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
     is_feas = (worst_feas <= near_factor * solver.tol_feas)
     if is_feas
         is_abs_opt = (solver.gap <= near_factor * solver.tol_abs_opt)
-        worst_gap = min(solver.gap * tau, abs(primal_obj_t - dual_obj_t))
+        worst_gap = max(solver.gap * tau, abs(primal_obj_t - dual_obj_t))
         max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
         is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
         if is_abs_opt || is_rel_opt
