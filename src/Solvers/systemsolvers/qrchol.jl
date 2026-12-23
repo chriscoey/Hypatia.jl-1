@@ -201,12 +201,24 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     return syssolver
 end
 
-# the columns of G Q2 with nonzeros in the rows of a cone, or all columns if these are at least
-# half of them, because a separate outer product for a cone has a cost too
+# the columns of G Q2 with nonzeros in the rows of a cone, or all columns if a separate outer
+# product for the cone would take longer: adding its block to the LHS takes about as long as
+# 25 more rows of the product
 function nonzero_cols(GQ2::AbstractMatrix, idxs::UnitRange{Int})
-    n = size(GQ2, 2)
+    (q, n) = (length(idxs), size(GQ2, 2))
     cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:n)
-    return (2 * length(cols) < n ? cols : collect(1:n))
+    return ((q + 25) * abs2(length(cols)) < q * abs2(n) ? cols : collect(1:n))
+end
+
+# add the upper triangle of a block to the given rows and columns; a separate method so that
+# the block has a concrete type
+function add_block!(lhs::Matrix, block::AbstractMatrix, cols::Vector{Int})
+    @inbounds for (j, col_j) in enumerate(cols)
+        @simd ivdep for i in 1:j
+            lhs[cols[i], col_j] += block[i, j]
+        end
+    end
+    return lhs
 end
 
 function update_lhs(
@@ -270,9 +282,7 @@ function update_lhs_fact(
             mul!(lhs_mm, arr_k', prod_k)
         end
 
-        for (j, col_j) in enumerate(cols), i in 1:j
-            lhs[cols[i], col_j] += lhs_mm[i, j]
-        end
+        add_block!(lhs, lhs_mm, cols)
     end
     iszero(num_rows) || outer_prod!(view(HGQ2, 1:num_rows, :), lhs, true, true)
 
