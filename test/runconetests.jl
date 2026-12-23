@@ -256,6 +256,46 @@ sep_spectral_funs = [
         end
     end
 
+    # columns with at most one nonzero element do not use the general product U⁻ᴴ A U⁻¹
+    @testset "PSD square root product, $R" for T in (Float32, Float64, BigFloat),
+        R in (T, Complex{T})
+
+        (side, rt2) = (4, sqrt(T(2)))
+        dim = Cones.svec_length(R, side)
+        smat(a) = Hermitian(Cones.svec_to_smat!(zeros(R, side, side), a, rt2), :U)
+        svec(M) = Cones.smat_to_svec!(zeros(T, dim), M, rt2)
+        Random.seed!(1)
+        M = randn(R, side, side)
+        X = M * M' + I
+        cone = Cones.PosSemidefTri{T, R}(dim)
+        Cones.setup_data!(cone)
+        Cones.load_point(cone, svec(X))
+        @test Cones.is_feas(cone)
+        U = cholesky(Hermitian(X)).U
+
+        # one nonzero in each position, two, all, and none
+        units = Matrix(Diagonal(randn(T, dim)))
+        two = units[:, 2] + units[:, dim]
+        arr = hcat(randn(T, dim), units, two, zeros(T, dim), randn(T, dim))
+        prod = Cones.sqrt_hess_prod!(similar(arr), arr, cone)
+        for (prod_i, arr_i) in zip(eachcol(prod), eachcol(arr))
+            @test prod_i ≈ svec(U' \ Matrix(smat(arr_i)) / U)
+        end
+    end
+
+    # a / x where a / 2 is zero or 1 / x + 1 / x is infinite
+    @testset "PSD square root product, extreme values" for R in (Float64, ComplexF64)
+        for (side, x, a) in ((1, 1e-300, nextfloat(0.0)), (2, 1e-308, 1e-308))
+            dim = Cones.svec_length(R, side)
+            cone = Cones.PosSemidefTri{Float64, R}(dim)
+            Cones.setup_data!(cone)
+            Cones.load_point(cone, x * Cones.set_initial_point!(zeros(dim), cone))
+            @test Cones.is_feas(cone)
+            arr = a * Matrix(I, dim, dim)
+            @test Cones.sqrt_hess_prod!(similar(arr), arr, cone) ≈ arr / x
+        end
+    end
+
     println("starting oracle tests")
     @testset "oracle tests" begin
         real_types = [
