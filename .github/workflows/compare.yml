@@ -1,0 +1,30 @@
+name: Compare solves
+on:
+  push:
+    branches: ['scratch/ci-failed-directions']
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: solve with both versions
+        run: |
+          git worktree add /tmp/base 55971aad
+          for v in base candidate; do
+            [ $v = base ] && src=/tmp/base || src=$PWD
+            mkdir -p rows/$v
+            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.instantiate()' $src
+            julia --project=/tmp/env-$v scratch/compare/solves.jl 150 rows/$v/default.txt
+            for sys in PredOrCent SymIndefDenseSystemSolver NaiveDenseSystemSolver NaiveElimDenseSystemSolver; do
+              SYS=$sys julia --project=/tmp/env-$v scratch/compare/solves.jl 60 rows/$v/$sys.txt
+            done
+          done
+      - run: python3 scratch/compare/compare.py rows/base rows/candidate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: rows, path: rows}
