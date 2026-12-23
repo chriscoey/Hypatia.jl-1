@@ -14,7 +14,7 @@ jobs:
         with: {version: '1'}
       - name: solve with both versions
         run: |
-          git worktree add /tmp/base 4c8759fe
+          git worktree add /tmp/base fd19c927
           for v in base candidate; do
             [ $v = base ] && src=/tmp/base || src=$PWD
             mkdir -p rows/$v
