@@ -34,7 +34,7 @@ jobs:
             [ $v = base ] && src=/tmp/base || src=$PWD
             mkdir -p rows/$v
             cp -r examples /tmp/env-$v
-            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers"])' $src > pkg.log 2>&1 || cat pkg.log
+            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' $src > pkg.log 2>&1 || cat pkg.log
             julia --project=/tmp/env-$v scratch/compare/${{ matrix.j.run }} rows/$v/${{ matrix.j.name }}.txt
           done
       - run: python3 scratch/compare/compare.py rows/base rows/candidate
