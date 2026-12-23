@@ -36,6 +36,24 @@ end
 mul_G_Q(G, Q) = G * Q
 mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
 
+# QR factorization, which may overwrite M; pivot is only used if it is dense
+function factorize_qr!(
+    M::AbstractMatrix{T},
+    tol::Real,
+    pivot = ColumnNorm(),
+) where {T <: Real}
+    if issparse(M)
+        USE_GPL_LIBS && T <: Float64 && return qr(M, tol = tol)
+        @warn(
+            "using dense factorization in preprocessing and initial point finding because " *
+            "sparse factorization for number type $T is not supported by SparseArrays " *
+            "(or GPL libs are absent)",
+            maxlog = 1
+        )
+    end
+    return qr!(convert(Matrix{T}, M), pivot)
+end
+
 # Q factor and column permutation of a pivoted QR factorization
 get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
 @static if USE_GPL_LIBS
@@ -146,7 +164,23 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-function handle_dual_eq(solver::Solver{T}) where {T <: Real}
+# Whether [A; G] certainly has full column rank, because each column of G has a row with no
+# other nonzero. If these nonzeros are at least d in magnitude, norm([A; G] * v) >= d * norm(v)
+# for all v, also after eliminating the primal equalities, which only restricts v. The margin
+# above tol allows for the rounding errors of the elimination and the factorization
+has_certain_rank(A, G, tol::Real) = false
+function has_certain_rank(
+    A::AbstractMatrix{T},
+    G::AbstractMatrix{T},
+    tol::Real,
+) where {T <: Real}
+    G isa Diagonal && (G = sparse(G)) # slices of a Diagonal are dense
+    is_single = (vec(sum(!iszero, G, dims = 2)) .== 1)
+    max_singles = maximum(abs, G[is_single, :], dims = 1, init = zero(T))
+    return all(>(tol + sqrt(eps(T)) * hypot(norm(A), norm(G))), max_singles)
+end
+
+function handle_dual_eq(solver::Solver{T}, is_full_rank::Bool) where {T <: Real}
     model = solver.model
     n = model.n
     solver.x_keep_idxs = 1:n
@@ -158,39 +192,14 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
         return
     end
 
-    # direct method
-    use_sparse_fact = (USE_GPL_LIBS && T <: Float64)
-    AG = if iszero(model.p)
-        # A is empty
-        if issparse(G)
-            G
-        elseif G isa Diagonal && use_sparse_fact
-            sparse(G)
-        elseif G isa Matrix{T}
-            copy(G)
-        else
-            Matrix(G)
-        end
-    else
-        vcat(A, G)
+    # direct method, where pivoting is slow and only needed to find the rank
+    AG = (iszero(model.p) ? copy(G) : vcat(A, G))
+    if AG isa Diagonal && USE_GPL_LIBS && T <: Float64
+        AG = sparse(AG)
     end
-    AG_fact =
-        solver.AG_fact = if issparse(AG)
-            if !use_sparse_fact
-                @warn(
-                    "using dense factorization of [A; G] in preprocessing and " *
-                    "initial point finding because sparse factorization for number " *
-                    "type $T is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(AG), ColumnNorm())
-            else
-                qr(AG, tol = solver.init_tol_qr)
-            end
-        else
-            qr!(AG, ColumnNorm())
-        end
-    AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
+    pivot = (is_full_rank ? NoPivot() : ColumnNorm())
+    AG_fact = solver.AG_fact = factorize_qr!(AG, solver.init_tol_qr, pivot)
+    AG_rank = (is_full_rank ? n : get_rank_est(AG_fact, solver.init_tol_qr))
 
     if !solver.preprocess || (AG_rank == n)
         if AG_rank < n
@@ -271,22 +280,8 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     # factorize A'
     A = model.A
-    Ap_fact =
-        solver.Ap_fact = if issparse(A)
-            if !(USE_GPL_LIBS && T <: Float64)
-                @warn(
-                    "using dense factorization of A' in preprocessing and initial " *
-                    "point finding because sparse factorization for number type $T " *
-                    "is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(A'), ColumnNorm())
-            else
-                qr(sparse(A'), tol = solver.init_tol_qr)
-            end
-        else
-            qr!(Matrix(A'), ColumnNorm())
-        end
+    At = (issparse(A) ? sparse(A') : Matrix(A'))
+    Ap_fact = solver.Ap_fact = factorize_qr!(At, solver.init_tol_qr)
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
     if !solver.preprocess

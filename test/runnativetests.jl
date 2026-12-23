@@ -551,6 +551,30 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "independent dual equalities, $T" for T in all_reals
+        # each column of G has a row with no other nonzero, so pivoting is not needed to find
+        # the rank, unless these nonzeros are tiny
+        for d in (one(T), sqrt(eps(T))), p in (0, 1), reduce in (true, false)
+            G = T[-d 0 0; 0 -2 0; 0 0 -3; 1 1 1]
+            (A, h) = (ones(T, p, 3), T[1, 2, 3, 4])
+            cones = Cone{T}[Cones.Nonnegative{T}(4)]
+            model = Hypatia.Models.Model{T}(ones(T, 3), A, ones(T, p), G, h, cones)
+            solver = Solvers.Solver{T}(;
+                verbose = false,
+                iter_limit = 0,
+                rescale = false,
+                reduce,
+            )
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test (solver.AG_fact isa QRPivoted) == (d < 1)
+            (point, model) = (solver.point, solver.model)
+            @test model.n == (reduce ? 3 - p : 3)
+            AG = Matrix(vcat(model.A, model.G))
+            @test point.x ≈ AG \ vcat(model.b, model.h - point.s) rtol = sqrt(eps(T))
+        end
+    end
+
     @testset "refinement of the directions, $T" for T in all_reals
         # minimize the norm of x subject to sum(x) = 6
         model() = Hypatia.Models.Model{T}(

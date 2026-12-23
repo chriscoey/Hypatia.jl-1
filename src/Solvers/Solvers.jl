@@ -615,6 +615,8 @@ end
 # find the initial point, first preprocessing the equalities if the setup is not reused
 function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     (init_z, init_s) = initialize_cone_point(solver.model)
+    is_full_rank =
+        is_loaded && has_certain_rank(solver.model.A, solver.model.G, solver.init_tol_qr)
 
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
@@ -623,11 +625,11 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
         solver.status == PrimalInconsistent && return
         init_y = update_primal_eq(solver, init_z)
 
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver, is_full_rank))
         solver.status == DualInconsistent && return
         init_x = update_dual_eq(solver, init_s)
     else
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver, is_full_rank))
         solver.status == DualInconsistent && return
         init_x = update_dual_eq(solver, init_s)
 
