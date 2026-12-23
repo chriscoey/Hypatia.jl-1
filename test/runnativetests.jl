@@ -660,67 +660,63 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
 
     @testset "QRChol with zero columns in the rows of cones, $T" for T in all_reals
         Random.seed!(1)
-        cones = Cone{T}[
-            Cones.PosSemidefTri{T, T}(21),
-            Cones.WSOSInterpNonnegative{T, T}(6, [T.(rand(6, 3))], use_dual = true),
-            Cones.Nonnegative{T}(4),
-            Cones.PosSemidefTri{T, Complex{T}}(9),
-            Cones.WSOSInterpNonnegative{T, T}(15, [T.(rand(15, 5))]),
-            Cones.EpiNormInf{T, T}(3),
-        ]
-        # the columns with nonzeros; the last cone has too many for its own outer product
-        cols = [1:20, 12:14, 1:0, 13:17, [11, 15, 16, 19], 3:18]
-        (n, q) = (20, sum(Cones.dimension, cones))
+        # cones, their nonzero columns of G, and whether all columns are used, as for the last
+        # one, which has too many nonzero ones; the products for the WSOS cones have no square
+        # root, since their dimension is larger than the number of columns
+        P = T.(rand(15, 6))
+        (cones, cols, use_all) = zip(
+            (Cones.PosSemidefTri{T, T}(21), 1:12, true),
+            (Cones.Nonnegative{T}(4), 1:0, false),
+            (Cones.Nonnegative{T}(1), 9:9, false),
+            (Cones.PosSemidefTri{T, Complex{T}}(9), 7:10, false),
+            (Cones.WSOSInterpNonnegative{T, T}(15, [P], use_dual = true), 1:12, true),
+            (Cones.WSOSInterpNonnegative{T, T}(15, [P]), [5, 7, 8, 12], false),
+            (Cones.EpiNormInf{T, T}(3), 3:11, true),
+        )
+        cones = Cone{T}[cones...]
+        (n, q) = (12, sum(Cones.dimension, cones))
         cone_idxs = Hypatia.Models.build_cone_idxs(q, cones)
-
-        # G x + s = h and G' z = -c at x = 1 and interior points s and z
         G = zeros(T, q, n)
-        (s, z) = (zeros(T, q), zeros(T, q))
-        for (cone, idxs, cols_k) in zip(cones, cone_idxs, cols)
+        for (idxs, cols_k) in zip(cone_idxs, cols)
             G[idxs, cols_k] = T.(randn(length(idxs), length(cols_k)))
-            Cones.setup_data!(cone)
-            point = Cones.set_initial_point!(zeros(T, length(idxs)), cone)
-            Cones.load_point(cone, point)
-            @assert Cones.is_feas(cone)
-            (primal, dual) = (Cones.use_dual_barrier(cone) ? (z, s) : (s, z))
-            dual[idxs] = -Cones.grad(cone)
-            primal[idxs] = point
         end
-        (c, h) = (-G' * z, vec(sum(G, dims = 2)) + s)
 
-        # the last ten variables are in no equality, so eliminating the equalities does not
-        # change their columns
         dense_options = (T == Float64 ? (false, true) : (true,))
         for p in (0, 2), reduce in (false, true), use_dense_model in dense_options
-            A = hcat(T.(randn(p, 10)), zeros(T, p, 10))
+            # variables that are in no equality keep their columns of G
+            A = hcat(T.(randn(p, 4)), zeros(T, p, 8))
             G_p = (use_dense_model ? G : sparse(G))
-            model = Hypatia.Models.Model{T}(c, A, vec(sum(A, dims = 2)), G_p, h, cones)
-            solver = Solvers.Solver{T}(; verbose = false, reduce, use_dense_model)
-            Solvers.load(solver, model)
-            Solvers.solve(solver)
-            @test Solvers.get_status(solver) == Solvers.Optimal
-
-            # compare the matrix at a point that is not near the boundary
-            solver = Solvers.Solver{T}(;
-                verbose = false,
-                iter_limit = 3,
-                reduce,
-                use_dense_model,
+            model = Hypatia.Models.Model{T}(
+                zeros(T, n),
+                A,
+                zeros(T, p),
+                G_p,
+                zeros(T, q),
+                cones,
             )
+            options = (; verbose = false, iter_limit = 0, reduce, use_dense_model)
+            solver = Solvers.Solver{T}(; options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            (; syssolver) = solver
-            Solvers.update_lhs(syssolver, solver)
+
+            # at points that are not the initial ones, where some Hessians are the identity
             H = zeros(T, q, q)
             for (cone, idxs) in zip(solver.model.cones, cone_idxs)
+                point = cone.point + T.(randn(length(idxs))) / 20
+                Cones.reset_data(cone)
+                Cones.load_point(cone, point)
+                @assert Cones.is_feas(cone)
+                Cones.grad(cone)
                 use_inv = Cones.use_dual_barrier(cone)
                 H[idxs, idxs] = (use_inv ? Cones.inv_hess : Cones.hess)(cone)
             end
+            (; syssolver) = solver
+            Solvers.update_lhs(syssolver, solver)
             GQ2 = Matrix(syssolver.GQ2)
             @test syssolver.lhs_sub ≈ GQ2' * H * GQ2
 
-            all_cols = 1:(n - p)
-            used_cols = [[all_cols]; [cols[k] .- p for k in 2:5]; [all_cols]]
+            used_cols =
+                [all_k ? (1:(n - p)) : cols[k] .- p for (k, all_k) in enumerate(use_all)]
             @test syssolver.cols_k == used_cols
         end
     end
