@@ -206,7 +206,9 @@ end
 function nonzero_cols(GQ2::AbstractMatrix, idxs::UnitRange{Int})
     n = size(GQ2, 2)
     cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:n)
-    return (2 * length(cols) < n ? cols : collect(1:n))
+    (q, m, r) = (length(idxs), length(cols), parse(Int, get(ENV, "COLS", "2")))
+    own = (iszero(r) ? (q + 25) * abs2(m) < q * abs2(n) : r * m < n)
+    return (own ? cols : collect(1:n))
 end
 
 function update_lhs(
