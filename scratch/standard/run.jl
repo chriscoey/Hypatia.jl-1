@@ -36,6 +36,10 @@ for inst_num in chosen
     flush(stdout)
     ex_type = first(test_insts[model_type][example]){Float64}
     function solve(options)
+        if get(ENV, "SUM_PROX", "") == "true"
+            stepper = Hypatia.Solvers.CombinedStepper{Float64}(; use_max_prox = false)
+            options = (; options..., stepper)
+        end
         return Examples.run_instance(
             ex_type,
             inst...;
