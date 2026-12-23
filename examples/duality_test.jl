@@ -238,6 +238,8 @@ function cone_types(T::Type{<:Real})
         Hypatia.DoublyNonnegativeTriCone{T},
         Hypatia.PosSemidefTriSparseCone{Cones.PSDSparseDense, T, T},
         Hypatia.PosSemidefTriSparseCone{Cones.PSDSparseDense, T, Complex{T}},
+        Hypatia.PosSemidefTriSparseCone{Cones.PSDSparseChordal, T, T},
+        Hypatia.PosSemidefTriSparseCone{Cones.PSDSparseChordal, T, Complex{T}},
         Hypatia.LinMatrixIneqCone{T, T},
         Hypatia.LinMatrixIneqCone{T, Complex{T}},
         Hypatia.EpiNormInfCone{T, T},
