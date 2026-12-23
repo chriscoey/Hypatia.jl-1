@@ -430,11 +430,10 @@ end
 # the squared norm of the root's product is never negative and takes one pass
 function get_proxsqr(
     cone::PosSemidefTriSparse{PSDSparseChordal, T},
-    irtmu::T,
     ::Bool,
 ) where {T <: Real}
     g = grad(cone)
-    @. cone.vec1 = irtmu * cone.dual_point + g
+    @. cone.vec1 = cone.dual_point + g
     return sum(abs2, inv_sqrt_hess_prod!(cone.vec2, cone.vec1, cone))
 end
 

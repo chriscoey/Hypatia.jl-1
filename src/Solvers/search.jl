@@ -171,7 +171,7 @@ function check_cone_prox(
     aggfun = (use_max_prox ? max : +)
 
     Cones.load_point(cone_k, cand.primal_views[k], irtmu)
-    Cones.load_dual_point(cone_k, cand.dual_views[k])
+    Cones.load_dual_point(cone_k, cand.dual_views[k], irtmu)
     Cones.reset_data(cone_k)
 
     in_prox_k = false
@@ -179,10 +179,10 @@ function check_cone_prox(
        Cones.is_dual_feas(cone_k) &&
        !(
            searcher.screen_cones[k] &&
-           aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k, irtmu)) >= proxsqr_bound
+           aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k)) >= proxsqr_bound
        ) &&
        Cones.check_numerics(cone_k)
-        proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
+        proxsqr_k = Cones.get_proxsqr(cone_k, use_max_prox)
         agg_proxsqr = T(aggfun(agg_proxsqr, proxsqr_k))
         in_prox_k = (agg_proxsqr < proxsqr_bound)
         # if the exact check factorized the Hessian, try the cheaper lower bound first
