@@ -1,0 +1,21 @@
+name: Bench
+on:
+  push:
+    branches: ['scratch/ci-psd-columns-bench*']
+jobs:
+  bench:
+    name: bench ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: {shard: [1, 2, 3, 4, 5, 6]}
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - run: timeout 2700 julia --project=examples scripts/bench.jl $PWD ${{ matrix.shard }} 6 | tee bench.log || true
+      - uses: actions/upload-artifact@v5
+        with: {name: "bench-${{ matrix.shard }}", path: bench.log}
