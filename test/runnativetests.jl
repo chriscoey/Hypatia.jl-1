@@ -328,9 +328,19 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 (T[0, 0, 0], A7, T[1e10, 1, 1 + 1e-9], Solvers.PrimalInconsistent, NaN),
                 (T[1e10, 1, 1], A7[1:2, :], T[1, 1], Solvers.Optimal, 1e10 + 1),
                 (T[1e10, 1, 1 + 1e-9], A7[1:2, :], T[1, 1], Solvers.DualInconsistent, NaN),
+                # equal columns with different costs, where the dual solution is large
+                (
+                    T[1, 1 + 2.0 ^ -12, 2.0 ^ 16],
+                    T(2)^16 * [1 1 0; 1 1 2.0^-16],
+                    T[0, 0],
+                    Solvers.DualInconsistent,
+                    NaN,
+                ),
                 # two nearly parallel equalities and their sum
                 (zeros(T, 2), A6, T[1, 1, 2], Solvers.Optimal, 0),
                 (zeros(T, 2), A6, T[1, 1, 2 + 1e-6], Solvers.PrimalInconsistent, NaN),
+                # nearly parallel equalities, which have a large solution, and 0 = 0
+                (zeros(T, 2), T[1 1; 1 1+1e-8; 0 0], T[1, 2, 0], Solvers.Optimal, 0),
             ),
             reduce in (false, true)
 
@@ -568,7 +578,8 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     @testset "dependent dual equalities, types of G" begin
         # minimize x₂ subject to x₂ ≥ 0, where x₁ is free with zero cost
         T = Float64
-        for G in (T[0 -1], sparse(T[0 -1]), T[0, -1]')
+        G_int32 = SparseMatrixCSC{T, Int32}(sparse(T[0 -1]))
+        for G in (T[0 -1], sparse(T[0 -1]), G_int32, T[0, -1]')
             solver = Solvers.Solver{T}(;
                 verbose = false,
                 rescale = false,

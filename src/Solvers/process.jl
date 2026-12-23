@@ -63,41 +63,42 @@ function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
     return ldiv!(F.R, Qb[axes(F.R, 1)])
 end
 
-# whether the dependent equalities among lhs * x = rhs, those not in idxs, are consistent, given
-# the residual for an x computed from the independent ones. If a residual is large relative to
-# its entry of rhs, this can be due to rounding errors of larger terms, so then check the
-# combination of the equalities that has zero coefficients, relative to all of its terms:
-# `combination(j)` gives the multiples v of the equalities before any elimination, which have
-# residual0 and the sums magnitudes0 of the magnitudes of their terms
+# whether the equalities lhs * x = rhs are consistent, given the residual for an x computed from
+# the independent ones, those in idxs. If the residual of another one is large relative to its
+# entry of rhs, this can still be due to rounding errors of larger terms. To find out,
+# `second_check()` gives
+# - a function of j for the multiples v of the equalities that add up to zero coefficients,
+#   where j is a dependent equality
+# - the residuals of the equalities, and the sums of the magnitudes of their terms
+# in the coordinates before any elimination
 function is_consistent(
-    combination::Function,
+    second_check::Function,
     solver::Solver{T},
     residual::Vector{T},
     rhs::Vector{T},
-    idxs::AbstractVector{Int},
-    residual0::Vector{T},
-    magnitudes0::Vector{T},
+    idxs::AbstractVector{<:Integer},
     max_residual::T,
 ) where {T <: Real}
-    for j in eachindex(residual)
-        abs(residual[j]) > solver.tol_inconsistent * max(one(T), abs(rhs[j])) || continue
-        abs(residual[j]) > max_residual && return false
-        j in idxs && continue
+    tol = solver.tol_inconsistent
+    js = setdiff(findall(abs.(residual) .> tol .* max.(one(T), abs.(rhs))), idxs)
+    isempty(js) && return true
+    maximum(abs, residual[js]) > max_residual && return false
+
+    (combination, residual0, magnitudes0) = second_check()
+    return all(js) do j
         v = combination(j)
-        abs(dot(v, residual0)) <= 100 * eps(T) * dot(abs.(v), magnitudes0) || return false
+        # rounding errors are usually below eps(T) relative to this sum, which can overflow
+        return abs(dot(v, residual0)) <= 10 * eps(T) * dot(abs.(v), magnitudes0) < T(Inf)
     end
-    return true
 end
 
-# residual rhs - Σₖ Mₖ xₖ, and the sums of the magnitudes of its terms
-function residual_and_magnitudes(rhs::Vector{T}, Ms::Tuple, xs::Tuple) where {T <: Real}
-    residual = copy(rhs)
-    magnitudes = abs.(rhs)
+# Σₖ Mₖ xₖ of length n
+function sum_products(Ms::Tuple, xs::Tuple, n::Int)
+    lhs = zeros(eltype(first(xs)), n)
     for (M, x) in zip(Ms, xs)
-        mul!(residual, M, x, -1, true)
-        mul!(magnitudes, abs.(M), abs.(x), true, true)
+        mul!(lhs, M, x, true, true)
     end
-    return (residual, magnitudes)
+    return lhs
 end
 
 # v with v[j] = 1 and M * v near zero, where F is the factorization of M[:, idxs]
@@ -244,29 +245,28 @@ function handle_dual_eq(solver::Solver{T}, A0, G0, c0::Vector{T}) where {T <: Re
     lmul!(AG_fact.Q, yz_sub)
 
     @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    (residual, magnitudes) = residual_and_magnitudes(model.c, (A', G'), (y_sub, z_sub))
-    (residual0, magnitudes0) = (residual, magnitudes)
-    if !isnothing(solver.reduction)
-        # recover y for the equalities before the elimination
-        (; GQ1, cQ1) = solver.reduction
-        y0 = zeros(T, size(A0, 1))
-        y0[solver.y_keep_idxs] = solver.Ap_fact.R \ (cQ1 - GQ1' * z_sub)
-        (residual0, magnitudes0) = residual_and_magnitudes(c0, (A0', G0'), (y0, z_sub))
-    end
+    residual = model.c - sum_products((A', G'), (y_sub, z_sub), n)
     max_residual = solver.tol_feas * (1 + norm(c0, Inf))
-    is_dual_consistent = is_consistent(
-        solver,
-        residual,
-        model.c,
-        x_keep_idxs,
-        residual0,
-        magnitudes0,
-        max_residual,
-    ) do j
-        v = dependency(solver.AG_fact, x_keep_idxs, vcat(A[:, j], G[:, j]), j, n)
-        isnothing(solver.reduction) && return v
-        return lmul!(solver.Ap_fact.Q, vcat(zeros(T, length(c0) - n), v))
-    end
+    is_dual_consistent =
+        is_consistent(solver, residual, model.c, x_keep_idxs, max_residual) do
+            y0 = y_sub
+            n0 = length(c0)
+            if !isnothing(solver.reduction)
+                # recover y for the equalities before the elimination
+                (; GQ1, cQ1) = solver.reduction
+                y0 = zeros(T, size(A0, 1))
+                y0[solver.y_keep_idxs] = solver.Ap_fact.R \ (cQ1 - GQ1' * z_sub)
+            end
+            function combination(j)
+                AG_j = vcat(A[:, j], G[:, j])
+                v = dependency(solver.AG_fact, x_keep_idxs, AG_j, j, n)
+                isnothing(solver.reduction) && return v
+                return lmul!(solver.Ap_fact.Q, vcat(zeros(T, n0 - n), v))
+            end
+            residual0 = c0 - sum_products((A0', G0'), (y0, z_sub), n0)
+            abs_products = sum_products((abs.(A0'), abs.(G0')), (abs.(y0), abs.(z_sub)), n0)
+            return (combination, residual0, abs.(c0) + abs_products)
+        end
     if !is_dual_consistent
         if solver.verbose
             println(
@@ -363,19 +363,14 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         ldiv!(Ap_fact.R', x_sub1)
         lmul!(Ap_fact.Q, x_sub)
         b = model.b
-        (residual, magnitudes) = residual_and_magnitudes(b, (A,), (x_sub,))
+        residual = b - sum_products((A,), (x_sub,), p)
         max_residual = solver.tol_feas * (1 + norm(b, Inf))
-        is_primal_consistent = is_consistent(
-            solver,
-            residual,
-            b,
-            y_keep_idxs,
-            residual,
-            magnitudes,
-            max_residual,
-        ) do j
-            return dependency(solver.Ap_fact, y_keep_idxs, A[j, :], j, p)
-        end
+        is_primal_consistent =
+            is_consistent(solver, residual, b, y_keep_idxs, max_residual) do
+                combination(j) = dependency(solver.Ap_fact, y_keep_idxs, A[j, :], j, p)
+                abs_products = sum_products((abs.(A),), (abs.(x_sub),), p)
+                return (combination, residual, abs.(b) + abs_products)
+            end
         if !is_primal_consistent
             if solver.verbose
                 println(
