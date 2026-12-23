@@ -1,7 +1,8 @@
 # Benchmarking scripts
 
 In the [benchmarks folder](https://github.com/jump-dev/Hypatia.jl/tree/master/benchmarks), we have scripts for running performance benchmarks on instances derived from our examples.
-See [Examples](@ref) for descriptions of our examples, and see the [examples folder](https://github.com/jump-dev/Hypatia.jl/tree/master/examples) for the instances, which are generated on-the-fly.
+See [Examples](@ref) for descriptions of our examples, and see the [examples folder](https://github.com/jump-dev/Hypatia.jl/tree/master/examples) for the instances.
+Most instances are generated on the fly, but some are read from data files.
 The two types of benchmarks we run are:
 
   - natural versus extended formulations, for a selection of examples; see [natvsext](https://github.com/jump-dev/Hypatia.jl/tree/master/benchmarks/natvsext),
