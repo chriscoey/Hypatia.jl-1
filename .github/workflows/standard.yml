@@ -11,35 +11,11 @@ jobs:
       fail-fast: false
       matrix:
         s:
-          - {n: 1, insts: "1 30 59 88 117"}
-          - {n: 2, insts: "2 31 60 89 118"}
-          - {n: 3, insts: "3 32 61 90 119"}
-          - {n: 4, insts: "4 33 62 91 120"}
-          - {n: 5, insts: "5 34 63 92 121"}
-          - {n: 6, insts: "6 35 64 93 122"}
-          - {n: 7, insts: "7 36 65 94 123"}
-          - {n: 8, insts: "8 37 66 95 124"}
-          - {n: 9, insts: "9 38 67 96 125"}
-          - {n: 10, insts: "10 39 68 97 126"}
-          - {n: 11, insts: "11 40 69 98 127"}
-          - {n: 12, insts: "12 41 70 99 128"}
-          - {n: 13, insts: "13 42 71 100 129"}
-          - {n: 14, insts: "14 43 72 101 130"}
-          - {n: 15, insts: "15 44 73 102 131"}
-          - {n: 16, insts: "16 45 74 103 132"}
-          - {n: 17, insts: "17 46 75 104 133"}
-          - {n: 18, insts: "18 47 76 105 134"}
-          - {n: 19, insts: "19 48 77 106 135"}
-          - {n: 20, insts: "20 49 78 107 136"}
-          - {n: 21, insts: "21 50 79 108 137"}
-          - {n: 22, insts: "22 51 80 109 138"}
-          - {n: 23, insts: "23 52 81 110 139"}
-          - {n: 24, insts: "24 53 82 111 140"}
-          - {n: 25, insts: "25 54 83 112 141"}
-          - {n: 26, insts: "26 55 84 113 142"}
-          - {n: 27, insts: "27 56 85 114 143"}
-          - {n: 28, insts: "28 57 86 115 144"}
-          - {n: 29, insts: "29 58 87 116 145"}
+          - {n: 110, insts: "10"}
+          - {n: 139, insts: "39"}
+          - {n: 168, insts: "68"}
+          - {n: 197, insts: "97"}
+          - {n: 226, insts: "126"}
     env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}"}
     steps:
       - uses: actions/checkout@v7
@@ -50,7 +26,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in sumprox=5f630084041627d1023794a205a24544404b251a base=5f630084041627d1023794a205a24544404b251a; do
+          for spec in base=5f630084041627d1023794a205a24544404b251a premu=9e60f5297aaf42e87d2b58bae232d0586380dc5a setup=93df1be54ef7c8acdc74a04e2e088a319f44eec2 zero=5b8521871393f6eb8207a07c23445f71690cf2f4 sparsepsd=bdeb5d391740a6d3f5071a4b36210d3d94028d4f cholmod=ae9de63abda64d7e3753d9c586a14038bc6ffff7 cert=40dbb60494b82ca1e0300def1eb45e7a3ae55c38 again=5f630084041627d1023794a205a24544404b251a; do
             v=${spec%%=*}; ref=${spec#*=}
             git worktree add -q /tmp/src-$v $ref
             [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
