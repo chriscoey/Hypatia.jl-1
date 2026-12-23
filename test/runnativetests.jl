@@ -69,6 +69,8 @@ struct FailingSystemSolver{T <: Real} <: Solvers.QRCholSystemSolver{T} end
 
 Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
 
+struct ConeWithoutDual{T <: Real} <: Cone{T} end
+
 @testset "native tests" begin
     @testset "sparse rescaling $T" for T in all_reals
         c = T[0, -16, 0, 0]
@@ -668,6 +670,77 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             options = (; default_options..., default_tol_relax)
             test_instance_solver(inst_name, Float64, options)
         end
+    end
+
+    @testset "dual form" begin
+        println("\nstarting dual form tests")
+        inst_names = [inst_cones_few; inst_minimal; inst_modify]
+        for (inst_names, real_types) in
+            ((inst_names, [Float64]), ([inst_preproc; inst_infeas], all_reals)),
+            inst_name in inst_names,
+            T in real_types
+
+            options = (; default_options..., default_tol_relax = 10, use_dual_form = true)
+            test_instance_solver(inst_name, T, options)
+        end
+
+        T = Float64
+        cones(q) = Cone{T}[Cones.Nonnegative{T}(q)]
+        function dual_solver(model)
+            solver = Solvers.Solver{T}(; verbose = false, use_dual_form = true)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            return solver
+        end
+
+        # minimize x₁ + 2x₂ + 3x₃ + 5 subject to x₁ + x₂ + x₃ = 2, x₁ ≥ 0, 2x₂ ≥ -h₂, and
+        # x₁ + x₂ - x₃ ≤ 1, where x₁ and x₂ are eliminated if h₂ = 0
+        G = T[-1 0 0; 0 -2 0; 1 1 -1]
+        (c, A, b, h) = (T[1, 2, 3], T[1 1 1], T[2], T[0, 0, 1])
+        model = Hypatia.Models.Model{T}(c, A, b, G, h, cones(3), obj_offset = T(5))
+        solver = dual_solver(model)
+        @test (solver.model.n, solver.model.p) == (1, 0) # (2, 0) in the original form
+        for (h2, x) in ((-1, [1, 0.5, 0.5]), (0, [1.5, 0, 0.5]))
+            Solvers.modify_h(solver, [2], T[h2])
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ x atol = 1e-6
+            @test Solvers.get_primal_obj(solver) ≈ dot(c, x) + 5
+            @test Solvers.get_dual_obj(solver) ≈ dot(c, x) + 5
+        end
+
+        # minimize x subject to x = 1 and g x ≥ -h, with integer A and G if g is an integer
+        for (g, h, statuses) in (
+            (2, 0, [Solvers.Optimal]),
+            (1, 1e6, [Solvers.Optimal]),
+            (1, 1e12, [Solvers.NearOptimal, Solvers.SlowProgress]),
+            (1e18, 0, [Solvers.NearOptimal, Solvers.NumericalFailure]),
+        )
+            (A, G) = ([1;;], [-g;;])
+            model = Hypatia.Models.Model{T}(T[1], A, T[1], G, T[h], cones(1))
+            solver = dual_solver(model)
+            @test Solvers.get_status(solver) in statuses
+            if solver.has_result
+                @test Solvers.get_primal_obj(solver) ≈ 1 rtol = 1e-4
+            end
+        end
+
+        # the point recovered from a certificate of the dual form is not finite
+        (c, A, b) = (Float32[-2.0 ^ -126], [2.0 ^ -130;;], Float32[0])
+        cone = Cones.Nonnegative{Float32}(1)
+        model = Hypatia.Models.Model{Float32}(c, A, b, [-2.0 ^ -140;;], Float32[0], [cone])
+        solver =
+            Solvers.Solver{Float32}(; verbose = false, use_dual_form = true, iter_limit = 0)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.IterationLimit
+        @test !solver.has_result
+
+        G = LinearMaps.LinearMap(Matrix{T}(-I, 3, 3))
+        model =
+            Hypatia.Models.Model{T}(zeros(T, 3), T[1 1 1], T[2], G, zeros(T, 3), cones(3))
+        @test_throws "linear operators" dual_solver(model)
+        @test_throws "dual_cone is not implemented" Cones.dual_cone(ConeWithoutDual{T}())
     end
 
     @testset "no preprocess tests" begin

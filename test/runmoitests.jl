@@ -484,6 +484,40 @@ end
         @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
     end
 
+    @testset "maximization in the dual form" begin
+        # maximize 3x₁ + x₂ + 5 subject to x₁ + x₂ = b, x ≥ 0
+        opt = MOI.instantiate(
+            MOI.OptimizerWithAttributes(
+                Hypatia.Optimizer,
+                MOI.Silent() => true,
+                MOI.RawOptimizerAttribute("use_dual_form") => true,
+            ),
+            with_bridge_type = Float64,
+            with_cache_type = Float64,
+        )
+        x = MOI.add_variables(opt, 2)
+        MOI.add_constraint.(opt, x, MOI.GreaterThan(0.0))
+        ci = MOI.add_constraint(opt, 1.0 * x[1] + 1.0 * x[2], MOI.EqualTo(2.0))
+        F = MOI.ScalarAffineFunction{Float64}
+        MOI.set(opt, MOI.ObjectiveSense(), MOI.MAX_SENSE)
+        MOI.set(opt, MOI.ObjectiveFunction{F}(), 3.0 * x[1] + 1.0 * x[2] + 5.0)
+        MOI.optimize!(opt)
+        @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+        @test MOI.get(opt, MOI.ObjectiveValue()) ≈ 11
+        @test MOI.get(opt, MOI.DualObjectiveValue()) ≈ 11
+        @test MOI.get(opt, MOI.VariablePrimal(), x) ≈ [2, 0] atol = 1e-6
+        @test MOI.get(opt, MOI.ConstraintDual(), ci) ≈ -3 atol = 1e-6
+
+        MOI.set(opt, MOI.ConstraintSet(), ci, MOI.EqualTo(-1.0))
+        MOI.optimize!(opt)
+        @test MOI.get(opt, MOI.TerminationStatus()) == MOI.INFEASIBLE
+        @test MOI.get(opt, MOI.DualStatus()) == MOI.INFEASIBILITY_CERTIFICATE
+        MOI.delete(opt, ci)
+        MOI.optimize!(opt)
+        @test MOI.get(opt, MOI.TerminationStatus()) == MOI.DUAL_INFEASIBLE
+        @test MOI.get(opt, MOI.PrimalStatus()) == MOI.INFEASIBILITY_CERTIFICATE
+    end
+
     @testset "Silent takes precedence over verbose" begin
         verbose = MOI.RawOptimizerAttribute("verbose")
         opt = Hypatia.Optimizer(verbose = false)

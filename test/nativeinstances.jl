@@ -3030,8 +3030,10 @@ function modify1(T; options...)
     @test r.status == Solvers.Optimal
     @test r.primal_obj ≈ -1 atol = tol rtol = tol
     @test r.x ≈ [-1, 3] atol = tol rtol = tol
-    @test iszero(solver.time_rescale)
-    @test iszero(solver.time_loadsys)
+    if !solver.use_dual_form # h is no longer zero in a pivot row of the dual form
+        @test iszero(solver.time_rescale)
+        @test iszero(solver.time_loadsys)
+    end
 
     # modify a newly loaded model before solving it
     A = Matrix{T}(I, 2, 2)

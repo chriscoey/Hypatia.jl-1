@@ -411,13 +411,15 @@ function get_rank_est(qr_fact::QRPivoted, init_tol_qr::Real)
     return rank_est
 end
 
-# postprocess the interior point and save in result point
+# postprocess the interior point and save the result for the loaded model
 function postprocess(solver::Solver{T}) where {T <: Real}
     point = solver.point
-    result = solver.result
+    result = Point(solver.form.model)
     tau = point.tau[]
-    if tau <= 0 || any(isnan, point.vec)
+    solver.has_result = (tau > 0 && !any(isnan, point.vec))
+    if !solver.has_result
         result.vec .= NaN
+        recover_result(solver.form, solver, result)
         return
     end
 
@@ -444,8 +446,7 @@ function postprocess(solver::Solver{T}) where {T <: Real}
         result.y ./= solver.b_scale
         result.x ./= solver.c_scale
     end
-    solver.has_result = true
-
+    recover_result(solver.form, solver, result)
     return
 end
 
