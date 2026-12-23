@@ -50,34 +50,81 @@ struct IndependentQR{T <: Real} <: Factorization{T}
     R::UpperTriangular{T, <:AbstractMatrix{T}}
 end
 
-# from a pivoted QR factorization of M and its rank, also returning the column indices
-function independent_qr(qr_fact::Factorization{T}, rank::Integer) where {T <: Real}
-    (Q, col_piv) = get_Q_piv(qr_fact)
-    R = UpperTriangular(qr_fact.R[1:rank, 1:rank])
-    return (IndependentQR{T}(Q, R), col_piv[1:rank])
-end
-
 # least squares solution
 function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
     Qb = lmul!(F.Q', copy(b))
     return ldiv!(F.R, Qb[axes(F.R, 1)])
 end
 
-# largest residual of the equalities Σₖ Mₖ xₖ = rhs, each relative to the magnitude of its
-# own right-hand side if that exceeds 1, for checking the consistency of the equalities. Those
-# in indep_idxs are independent, so they are always consistent and not included
-function max_rel_residual(
-    Ms::Tuple,
-    xs::Tuple,
-    rhs::Vector{T},
-    indep_idxs::AbstractVector{<:Integer},
-) where {T <: Real}
-    lhs = zero(rhs)
-    for (M, x) in zip(Ms, xs)
-        mul!(lhs, M, x, true, true)
+# pivoted QR factorization and rank of M, whose columns are the primal or dual equalities. A
+# dense M is overwritten
+function factorize_eq(solver::Solver{T}, M::AbstractMatrix, name::String) where {T <: Real}
+    qr_fact = if !issparse(M)
+        qr!(M, ColumnNorm())
+    elseif USE_GPL_LIBS && T <: Float64
+        qr(M, tol = solver.init_tol_qr)
+    else
+        @warn(
+            "using dense factorizations of the equalities in preprocessing and initial " *
+            "point finding because sparse factorization for number type $T is not " *
+            "supported by SparseArrays (or GPL libs are absent)",
+            maxlog = 1
+        )
+        qr!(Matrix(M), ColumnNorm())
     end
-    dep_idxs = setdiff(eachindex(rhs), indep_idxs)
-    return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
+    rank = get_rank_est(qr_fact, solver.init_tol_qr)
+    if !solver.preprocess && rank < size(M, 2)
+        @warn(
+            "some $name equalities appear to be dependent " *
+            "(possibly inconsistent); try using preprocess = true"
+        )
+    end
+    return (qr_fact, rank)
+end
+
+# from the pivoted QR factorization and rank of M = [M₁; M₂; ...], for the equalities
+# M₁' x₁ + M₂' x₂ + ... = rhs, get the QR factorization and the indices of independent
+# equalities, and whether the others are consistent with them
+function independent_eq(
+    solver::Solver{T},
+    qr_fact::Factorization{T},
+    rank::Integer,
+    M_adjs::Tuple,
+    rhs::Vector{T},
+    name::String,
+) where {T <: Real}
+    (Q, col_piv) = get_Q_piv(qr_fact)
+    fact = IndependentQR{T}(Q, UpperTriangular(qr_fact.R[1:rank, 1:rank]))
+    keep_idxs = col_piv[1:rank]
+    # LAPACK does not set the column permutation of a matrix without rows
+    dep_idxs = setdiff(eachindex(rhs), keep_idxs)
+    isempty(dep_idxs) && return (fact, keep_idxs, true)
+
+    # solution x = Q [R' \ rhs[keep_idxs]; 0] of the independent equalities
+    x = zeros(T, size(Q, 1))
+    x_sub = view(x, 1:rank)
+    ldiv!(fact.R', copyto!(x_sub, rhs[keep_idxs]))
+    lmul!(Q, x)
+    lhs = zero(rhs)
+    offset = 0
+    for M_adj in M_adjs
+        @views mul!(lhs, M_adj, x[offset .+ axes(M_adj, 2)], true, true)
+        offset += size(M_adj, 2)
+    end
+
+    # each residual is relative to the magnitude of its own right-hand side if that exceeds 1
+    residual = maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
+    if residual > solver.tol_inconsistent
+        solver.verbose && println(
+            "some $name equality constraints are inconsistent " *
+            "(relative residual $residual, tolerance $(solver.tol_inconsistent))",
+        )
+        return (fact, keep_idxs, false)
+    end
+    solver.verbose && println(
+        "$(length(dep_idxs)) of $(length(rhs)) $name equality constraints are dependent",
+    )
+    return (fact, keep_idxs, true)
 end
 
 # rescale the rows and columns of the conic data to get an equivalent conic problem
@@ -159,12 +206,11 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     end
 
     # direct method
-    use_sparse_fact = (USE_GPL_LIBS && T <: Float64)
     AG = if iszero(model.p)
         # A is empty
         if issparse(G)
             G
-        elseif G isa Diagonal && use_sparse_fact
+        elseif G isa Diagonal && USE_GPL_LIBS && T <: Float64
             sparse(G)
         elseif G isa Matrix{T}
             copy(G)
@@ -174,60 +220,16 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     else
         vcat(A, G)
     end
-    AG_fact =
-        solver.AG_fact = if issparse(AG)
-            if !use_sparse_fact
-                @warn(
-                    "using dense factorization of [A; G] in preprocessing and " *
-                    "initial point finding because sparse factorization for number " *
-                    "type $T is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(AG), ColumnNorm())
-            else
-                qr(AG, tol = solver.init_tol_qr)
-            end
-        else
-            qr!(AG, ColumnNorm())
-        end
-    AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
-
-    if !solver.preprocess || (AG_rank == n)
-        if AG_rank < n
-            @warn(
-                "some dual equalities appear to be dependent " *
-                "(possibly inconsistent); try using preprocess = true"
-            )
-        end
-        return
-    end
+    (AG_fact, AG_rank) = factorize_eq(solver, AG, "dual")
+    solver.AG_fact = AG_fact
+    (!solver.preprocess || AG_rank == n) && return
 
     # preprocess
-    (AG_fact, x_keep_idxs) = independent_qr(AG_fact, AG_rank)
-    solver.AG_fact = AG_fact
-
-    # yz_sub = Q * vcat((R' \ c_sub), zeros(p + q - AG_rank))
-    p = model.p
-    yz_sub = zeros(T, p + model.q)
-    yz_sub1 = view(yz_sub, 1:AG_rank)
-    @views copyto!(yz_sub1, model.c[x_keep_idxs])
-    ldiv!(AG_fact.R', yz_sub1)
-    lmul!(AG_fact.Q, yz_sub)
-
-    @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    residual_max = max_rel_residual((A', G'), (y_sub, z_sub), model.c, x_keep_idxs)
-    if residual_max > solver.tol_inconsistent
-        if solver.verbose
-            println(
-                "some dual equality constraints are inconsistent " *
-                "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
-            )
-        end
+    (solver.AG_fact, x_keep_idxs, is_consistent) =
+        independent_eq(solver, AG_fact, AG_rank, (A', G'), model.c, "dual")
+    if !is_consistent
         solver.status = DualInconsistent
         return
-    end
-    if solver.verbose
-        println("$(n - AG_rank) of $n dual equality constraints are dependent")
     end
 
     # modify model to remove/reorder some primal variables x
@@ -271,63 +273,19 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     # factorize A'
     A = model.A
-    Ap_fact =
-        solver.Ap_fact = if issparse(A)
-            if !(USE_GPL_LIBS && T <: Float64)
-                @warn(
-                    "using dense factorization of A' in preprocessing and initial " *
-                    "point finding because sparse factorization for number type $T " *
-                    "is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(A'), ColumnNorm())
-            else
-                qr(sparse(A'), tol = solver.init_tol_qr)
-            end
-        else
-            qr!(Matrix(A'), ColumnNorm())
-        end
-    Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
-
-    if !solver.preprocess
-        if Ap_rank < p
-            @warn(
-                "some primal equalities appear to be dependent " *
-                "(possibly inconsistent); try using preprocess = true"
-            )
-        end
-        return
-    end
+    (Ap_fact, Ap_rank) =
+        factorize_eq(solver, issparse(A) ? sparse(A') : Matrix(A'), "primal")
+    solver.Ap_fact = Ap_fact
+    solver.preprocess || return
 
     # preprocess
-    (Ap_fact, y_keep_idxs) = independent_qr(Ap_fact, Ap_rank)
+    (Ap_fact, y_keep_idxs, is_consistent) =
+        independent_eq(solver, Ap_fact, Ap_rank, (A,), model.b, "primal")
     solver.Ap_fact = Ap_fact
-
-    if Ap_rank < p
-        # some dependent primal equalities, so check if they are consistent
-        # x_sub = Q * vcat((R' \ b_sub), zeros(n - Ap_rank))
-        x_sub = zeros(T, model.n)
-        @views x_sub1 = x_sub[1:Ap_rank]
-        @views copyto!(x_sub1, model.b[y_keep_idxs])
-        ldiv!(Ap_fact.R', x_sub1)
-        lmul!(Ap_fact.Q, x_sub)
-        residual_max = max_rel_residual((A,), (x_sub,), model.b, y_keep_idxs)
-        if residual_max > solver.tol_inconsistent
-            if solver.verbose
-                println(
-                    "some primal equality constraints are inconsistent " *
-                    "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
-                )
-            end
-            solver.status = PrimalInconsistent
-            return
-        end
-        if solver.verbose
-            p = model.p
-            println("$(p - Ap_rank) of $p primal equality constraints " * "are dependent")
-        end
+    if !is_consistent
+        solver.status = PrimalInconsistent
+        return
     end
-
     solver.y_keep_idxs = y_keep_idxs
 
     if !solver.config.reduce
