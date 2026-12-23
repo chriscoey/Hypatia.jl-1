@@ -15,12 +15,12 @@ insts["minimal"] = [
     ((1, 3, 2, true, :chordal),),
 ]
 insts["fast"] = [
-    ((3, 10, 5, false, :psd),),
-    ((3, 10, 5, false, :linmatrixineq),),
-    ((3, 10, 5, true, :dense),),
-    ((3, 10, 5, true, :linmatrixineq),),
-    ((3, 10, 5, true, :cholmod),),
-    ((3, 10, 5, true, :chordal),),
+    ((3, 20, 2, false, :psd),),
+    ((3, 20, 2, false, :linmatrixineq),),
+    ((3, 20, 2, true, :dense),),
+    ((3, 20, 2, true, :linmatrixineq),),
+    ((3, 20, 2, true, :cholmod),),
+    ((3, 20, 2, true, :chordal),),
 ]
 insts["various"] = [
     ((5, 20, 20, false, :psd),),
