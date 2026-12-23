@@ -551,6 +551,34 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "independent dual equalities with small entries, $T" for T in all_reals
+        tol = 1000 * eps(T)
+        e = eps(T)^(3 // 5)
+        # minimize x₁ + c₂ x₂ subject to x ≥ 0 and x₁ + e x₂ ≥ 1, where each column of G has a
+        # row with its only nonzero -d. If d > tol, no column is dependent, though a pivoted QR
+        # can have a diagonal entry of R that is rounded to tol
+        for (d, c2) in ((nextfloat(tol), e), (nextfloat(tol), one(T)), (tol / 2, e)),
+            p in (0, 1)
+
+            c = T[1, c2, 0][1:(2 + p)]
+            G = T[0 -d 0; -d 0 0; -1 -e 0; 0 0 -1][1:(3 + p), 1:(2 + p)]
+            h = T[0, 0, -1, 0][1:(3 + p)]
+            A = T[0 0 1][1:p, 1:(2 + p)] # x₃ = 1
+            cones = Cone{T}[Cones.Nonnegative{T}(3 + p)]
+            model = Hypatia.Models.Model{T}(c, A, ones(T, p), G, h, cones)
+            solver = Solvers.Solver{T}(verbose = false, rescale = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test solver.status != Solvers.DualInconsistent
+            @test length(solver.x_keep_idxs) == (d > tol ? 2 : 1)
+            @test (solver.AG_fact isa Solvers.IndependentQR) == (d < tol)
+            if c2 == e
+                @test solver.status == Solvers.Optimal
+                @test solver.primal_obj ≈ 1 rtol = sqrt(sqrt(eps(T)))
+            end
+        end
+    end
+
     @testset "refinement of the directions, $T" for T in all_reals
         # minimize the norm of x subject to sum(x) = 6
         model() = Hypatia.Models.Model{T}(
