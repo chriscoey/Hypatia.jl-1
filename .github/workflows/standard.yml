@@ -50,7 +50,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in base=5f630084041627d1023794a205a24544404b251a again=5f630084041627d1023794a205a24544404b251a; do
+          for spec in base=5f630084041627d1023794a205a24544404b251a premu=9e60f5297aaf42e87d2b58bae232d0586380dc5a setup=93df1be54ef7c8acdc74a04e2e088a319f44eec2 zero=5b8521871393f6eb8207a07c23445f71690cf2f4 sparsepsd=bdeb5d391740a6d3f5071a4b36210d3d94028d4f cholmod=ae9de63abda64d7e3753d9c586a14038bc6ffff7 dual=2574aa62c9bb3da64117a8e20aa0d9a993d0e93f cert=40dbb60494b82ca1e0300def1eb45e7a3ae55c38 again=5f630084041627d1023794a205a24544404b251a; do
             v=${spec%%=*}; ref=${spec#*=}
             git worktree add -q /tmp/src-$v $ref
             [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
