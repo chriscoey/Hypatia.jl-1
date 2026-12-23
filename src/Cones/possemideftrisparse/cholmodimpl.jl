@@ -6,8 +6,7 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
 
 #=
-NOTE currently we do not restrict the sparsity pattern to be chordal here (at the
-cost of not being able to obtain "closed form" hess sqrt and inv hess oracles)
+NOTE the sparsity pattern need not be chordal here, so the inverse Hessian has no closed form
 
 TODO
 - improve efficiency of hessian calculations using structure
@@ -45,6 +44,7 @@ mutable struct PSDSparseCholmodCache{T <: BlasReal, R <: RealOrComplex{T}} <:
     map_blocks::Vector{Tuple{Int, Int, Int, Bool, Bool}}
     temp_blocks::Vector{Matrix{R}}
     rel_idxs::Vector{Vector{Tuple{Int, Int}}}
+    hess_root::Matrix{T} # see update_hess_fact
     PSDSparseCholmodCache{T, R}() where {T <: BlasReal, R <: RealOrComplex{T}} = new{T, R}()
 end
 
@@ -270,27 +270,83 @@ function inv_matrix(cone::PosSemidefTriSparse{PSDSparseCholmod, T, R}) where {T,
     return inv_mat
 end
 
-function hess_prod_slow!(
+function hess_prod!(
     prod::AbstractVecOrMat,
     arr::AbstractVecOrMat,
     cone::PosSemidefTriSparse{PSDSparseCholmod},
 )
-    cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
-    @assert cone.hess_updated
-    cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
-    @assert cone.grad_updated
-    cache = get_cache(cone)
-    temp_blocks = cache.temp_blocks
+    cone.grad_updated || update_grad(cone)
+    temp_blocks = get_cache(cone).temp_blocks
 
-    @inbounds for i in 1:size(arr, 2)
-        @views svec_to_smat_sparse!(temp_blocks, arr[:, i], cone)
+    for i in 1:size(arr, 2)
+        svec_to_smat_sparse!(temp_blocks, view(arr, :, i), cone)
         _hess_step1(cone)
         _hess_step2(cone, false)
         _hess_step3(cone)
-        @views smat_to_svec_sparse!(prod[:, i], temp_blocks, cone)
+        smat_to_svec_sparse!(view(prod, :, i), temp_blocks, cone)
     end
 
     return prod
+end
+
+# The condition number of the Hessian H is about the square of that of the point, so near the
+# boundary the Cholesky factorization of H fails or is inaccurate. H also has a root in closed
+# form, in which the condition number is not squared: for a direction D, let B_n and B_a be the
+# rows of a block column of the linearized factorization (see _hess_step1). Then, with
+# S_aa = Rᴴ R, the sum over block columns
+#
+#     ⟨D, H D⟩ = Σ (‖L_n⁻¹ B_n L_n⁻ᴴ‖² + 2 ‖R B_a L_n⁻ᴴ‖²)
+#
+# is the squared norm of A vec(D). A has a row for each element of L, so more rows than columns
+# if there is fill, and its QR factorization gives a square root U = Qᴴ A with H = Uᴴ U
+function update_hess_fact(
+    cone::PosSemidefTriSparse{PSDSparseCholmod, T, R},
+) where {T <: BlasReal, R <: RealOrComplex{T}}
+    cone.hess_fact_updated && return issuccess(cone.hess_fact)
+    cone.grad_updated || update_grad(cone)
+    cache = get_cache(cone)
+    (; num_cols, num_rows, L_blocks, S_blocks, temp_blocks) = cache
+    rt2 = cone.rt2
+    if !isdefined(cache, :hess_root)
+        num_A_rows = sum(zip(num_cols, num_rows)) do (n, s)
+            return svec_length(R, n) + n * (s - n) * (R <: Complex ? 2 : 1)
+        end
+        cache.hess_root = zeros(T, num_A_rows, cone.dim)
+    end
+    A = cache.hess_root
+
+    S_facts = [cholesky(Hermitian(S, :L), check = false) for S in S_blocks]
+    info = (all(issuccess, S_facts) ? 0 : 1)
+    e = zeros(T, cone.dim)
+    for j in 1:(iszero(info) ? cone.dim : 0)
+        e[j] = 1
+        svec_to_smat_sparse!(temp_blocks, e, cone)
+        e[j] = 0
+        _hess_step1(cone)
+        idx = 0
+        for (k, B) in enumerate(temp_blocks)
+            n = num_cols[k]
+            @views (B_n, B_a) = (B[1:n, :], B[(n + 1):end, :])
+            L_n = LowerTriangular(view(L_blocks[k], 1:n, :))
+            copytri!(B_n, 'L', true)
+            ldiv!(L_n, B_n)
+            rdiv!(B, L_n')
+            hermitianpart!(B_n)
+            len = svec_length(R, n)
+            smat_to_svec!(view(A, idx .+ (1:len), j), B_n, rt2)
+            idx += len
+            lmul!(S_facts[k].U, B_a)
+            for x in B_a, y in (R <: Complex ? reim(x) : x)
+                idx += 1
+                A[idx, j] = rt2 * y
+            end
+        end
+    end
+
+    U = view(qr!(A).factors, 1:(cone.dim), :)
+    cone.hess_fact = Cholesky(Matrix(U), 'U', info)
+    cone.hess_fact_updated = true
+    return issuccess(cone.hess_fact)
 end
 
 function _hess_step1(cone::PosSemidefTriSparse{PSDSparseCholmod})
