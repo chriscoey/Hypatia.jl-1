@@ -93,7 +93,8 @@ Except for `default_tol_power` and `default_tol_relax`, each option is also a
 field of the solver that can be changed after construction; load the model again
 after changing an option that affects the setup, such as `syssolver`. With JuMP
 or MathOptInterface, options are passed to `Hypatia.Optimizer` as keyword
-arguments or set as raw optimizer attributes, and no reload is needed.
+arguments or, except for these two, set as raw optimizer attributes, and no reload is
+needed.
 
 For `reduce` and `use_dense_model`, `nothing` means that the value is chosen
 automatically when the model is set up, and kept when a modified model reuses the
@@ -118,8 +119,8 @@ does not change. The values used are printed above the iteration log.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
     that depend on `p`.
   - `tol_slow::Real = 1e-3`: an iteration is slow if the largest relative
-    improvement in the residuals is below this value; consecutive slow
-    iterations stop the solve.
+    improvement in the residuals and the complementarity gap `mu` of the homogeneous
+    embedding is below this value; consecutive slow iterations stop the solve.
   - `near_factor::Real = 1000`: factor, at least 1, by which the tolerances are
     relaxed to check for near convergence (statuses such as `NearOptimal`) when
     the solve stops early because of slow progress, a limit, or a numerical
@@ -239,6 +240,7 @@ mutable struct Solver{T <: Real}
     y_feas::T
     z_feas::T
     tau_feas::T
+    prev_mu::T
 
     # termination condition helpers
     x_conv_tol::T
@@ -708,6 +710,7 @@ function setup_solver(solver::Solver{T}) where {T <: Real}
     solver.y_feas = NaN
     solver.z_feas = NaN
     solver.tau_feas = NaN
+    solver.prev_mu = NaN
     return
 end
 
@@ -815,13 +818,15 @@ function calc_convergence_params(solver::Solver{T}) where {T <: Real}
     solver.tau_residual = solver.primal_obj_t - solver.dual_obj_t + point.kap[]
     tau_feas = abs(solver.tau_residual)
 
-    # check improvement
+    # check improvement, including in mu since the residuals can be zero or proportional
+    # to tau at every iterate of an infeasible or unbounded model
     improv = zero(T)
     for (curr, prev) in (
         (x_feas, solver.x_feas),
         (y_feas, solver.y_feas),
         (z_feas, solver.z_feas),
         (tau_feas, solver.tau_feas),
+        (solver.mu, solver.prev_mu),
     )
         if isnan(prev) || isnan(curr)
             continue
@@ -832,6 +837,7 @@ function calc_convergence_params(solver::Solver{T}) where {T <: Real}
     solver.y_feas = y_feas
     solver.z_feas = z_feas
     solver.tau_feas = tau_feas
+    solver.prev_mu = solver.mu
 
     # gap
     solver.primal_obj = solver.primal_obj_t / tau + model.obj_offset
