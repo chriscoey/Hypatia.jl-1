@@ -88,8 +88,8 @@ function test_oracles(
     Cones.load_dual_point(cone, dual_point)
     @test Cones.is_dual_feas(cone)
     @test cone.dual_point == dual_point
-    @test Cones.get_proxsqr(cone, one(T), true) <= 1 # max proximity
-    @test Cones.get_proxsqr(cone, one(T), false) <= dim # sum proximity
+    @test Cones.get_proxsqr(cone, true) <= 1 # max proximity
+    @test Cones.get_proxsqr(cone, false) <= dim # sum proximity
 
     # test centrality of initial point
     if isfinite(init_tol)
@@ -126,7 +126,7 @@ function test_oracles(
     @test dot(point, grad) ≈ -nu atol = tol rtol = tol
 
     # bound from the initial point's Hessian factorization, before this point's Hessian
-    proxsqr_lb = Cones.proxsqr_lower_bound(cone, one(T))
+    proxsqr_lb = Cones.proxsqr_lower_bound(cone)
 
     hess = Matrix(Cones.hess(cone))
     inv_hess = Matrix(Cones.inv_hess(cone))
@@ -142,14 +142,14 @@ function test_oracles(
 
     psi = dual_point + grad
     proxsqr = dot(psi, Cones.inv_hess_prod!(prod_vec, psi, cone))
-    @test Cones.get_proxsqr(cone, one(T), false) ≈ proxsqr atol = tol rtol = tol
+    @test Cones.get_proxsqr(cone, false) ≈ proxsqr atol = tol rtol = tol
 
     if isdefined(cone, :hess_fact)
         @test 0 < proxsqr_lb <= proxsqr
         # the Hessian factorization is now from this point, so the bound is tight, and the
         # default margin keeps it below the proximity
-        @test Cones.proxsqr_lower_bound(cone, one(T)) <= proxsqr
-        proxsqr_lb = Cones.proxsqr_lower_bound(cone, one(T), zero(T))
+        @test Cones.proxsqr_lower_bound(cone) <= proxsqr
+        proxsqr_lb = Cones.proxsqr_lower_bound(cone, zero(T))
         @test proxsqr_lb ≈ proxsqr atol = tol rtol = tol
     else
         @test iszero(proxsqr_lb)
@@ -309,7 +309,7 @@ function show_time_alloc(
     end
 
     println("get_proxsqr")
-    @time Cones.get_proxsqr(cone, one(T), true)
+    @time Cones.get_proxsqr(cone, true)
 
     return
 end
@@ -774,8 +774,8 @@ function test_oracles(C::Type{Cones.Nonnegative{T}}) where {T}
     Cones.load_point(cone, ones(T, 3))
     Cones.load_dual_point(cone, T[1.75, 0.75, 0.5])
     @test Cones.is_feas(cone)
-    @test Cones.get_proxsqr(cone, one(T), true) ≈ 0.75^2
-    @test Cones.get_proxsqr(cone, one(T), false) ≈ 0.75^2 + 0.25^2 + 0.5^2
+    @test Cones.get_proxsqr(cone, true) ≈ 0.75^2
+    @test Cones.get_proxsqr(cone, false) ≈ 0.75^2 + 0.25^2 + 0.5^2
     return
 end
 
@@ -1183,7 +1183,7 @@ function test_oracles(C::Type{Cones.EpiNormInf{T, R}}) where {T, R}
     @test Cones.grad(cone)[1] ≈ g_big[1] rtol = 64 * eps(T)
     @test Cones.hess_prod!(zero(point), point, cone)[1] ≈ Hx_big[1] rtol = 8 * eps(T)
     @test Cones.dder3(cone, point)[1] ≈ T3x_big[1] rtol = 8 * eps(T)
-    @test Cones.get_proxsqr(cone, one(T), true) < T(0.01)
+    @test Cones.get_proxsqr(cone, true) < T(0.01)
     # the stored Hessian's quadratic form x'Hx = ν, evaluated exactly to isolate the rounding
     # of its entries, at a gap where that rounding leaves a few percent
     point[1] = 1 + 27 * sqrt(eps(T)) / 4
@@ -1477,7 +1477,7 @@ function test_tied_spectral(cone::Cones.Cone{T}, tovec, d::Int, k::Int) where {T
     @test Cones.is_feas(cone)
     @test Cones.is_dual_feas(cone)
     @test Cones.grad(cone)[1] ≈ g1 rtol = 64 * eps(T)
-    @test Cones.get_proxsqr(cone, one(T), true) < T(0.01)
+    @test Cones.get_proxsqr(cone, true) < T(0.01)
     return
 end
 
@@ -2489,7 +2489,7 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
         Cones.load_point(cone, point)
         @test Cones.is_feas(cone)
         Cones.load_dual_point(cone, T[0, h, t, -h, h, t, -h] - Cones.grad(cone))
-        @test Cones.get_proxsqr(cone, one(T), true) ≈ prox rtol = 1e-3
+        @test Cones.get_proxsqr(cone, true) ≈ prox rtol = 1e-3
     end
     return
 end

@@ -200,6 +200,10 @@ end
 
 load_point(cone::Cone, point::AbstractVector) = copyto!(cone.point, point)
 
+function load_dual_point(cone::Cone{T}, point::AbstractVector{T}, scal::T) where {T <: Real}
+    return (@. cone.dual_point = scal * point)
+end
+
 load_dual_point(cone::Cone, point::AbstractVector) = copyto!(cone.dual_point, point)
 
 function alloc_hess!(cone::Cone{T}) where {T <: Real}
@@ -546,17 +550,12 @@ end
 
 # compute squared proximity value for a cone
 # NOTE if cone is not primitive (eg nonnegative), sum and max proximities differ
-function get_proxsqr(
-    cone::Cone{T},
-    irtmu::T,
-    ::Bool,
-    negtol::T = sqrt(eps(T)),
-) where {T <: Real}
+function get_proxsqr(cone::Cone{T}, ::Bool, negtol::T = sqrt(eps(T))) where {T <: Real}
     g = grad(cone)
     vec1 = cone.vec1
     vec2 = cone.vec2
 
-    @. vec1 = irtmu * cone.dual_point + g
+    @. vec1 = cone.dual_point + g
     inv_hess_prod!(vec2, vec1, cone)
     prox_sqr = dot(vec2, vec1)
     (prox_sqr < -negtol * length(g)) && return T(Inf) # should be positive
@@ -565,12 +564,11 @@ function get_proxsqr(
 end
 
 # lower bound on the squared proximity r'H⁻¹r that does not form or factorize the current
-# Hessian H: with r = irtmu * dual_point + grad, r'H⁻¹r ≥ (u'r)² / u'Hu for any u, and
+# Hessian H: with r = dual_point + grad, r'H⁻¹r ≥ (u'r)² / u'Hu for any u, and
 # u'Hu = x'dder3(u); u = H₀⁻¹r for the cone's previous Hessian factorization H₀ is exact
 # when H₀ = H; reltol is an empirical margin for rounding in dder3
 function proxsqr_lower_bound(
     cone::Cone{T},
-    irtmu::T,
     reltol::T = sqrt(sqrt(eps(T))),
 ) where {T <: Real}
     (use_dder3(cone) && isdefined(cone, :hess_fact) && issuccess(cone.hess_fact)) ||
@@ -579,7 +577,7 @@ function proxsqr_lower_bound(
     r = cone.vec1
     u = cone.vec2
 
-    @. r = irtmu * cone.dual_point + g
+    @. r = cone.dual_point + g
     ldiv!(cone.hess_fact, copyto!(u, r))
     ru = dot(r, u)
     ru > 0 || return zero(T)
