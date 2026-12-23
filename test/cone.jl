@@ -810,7 +810,7 @@ function test_sparse_columns(C::Type{Cones.PosSemidefTri{T, R}}) where {T, R}
     X = X * X' + I
     @test load(X)
     U = cholesky(Hermitian(X)).U
-    supports = ([], [side], [1, 7], [2, 3, 11], [1, 4, 5, 12], 1:side, [6])
+    supports = [[], [side], [1, 7], [2, 3, 11], [1, 4, 5, 12], 1:side, [6]]
     mats = map(supports) do J
         A = zeros(R, side, side)
         B = randn(R, length(J), length(J))
