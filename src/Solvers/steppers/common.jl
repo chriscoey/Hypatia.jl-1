@@ -12,10 +12,7 @@ homogeneous self dual embedding
 
 # update the RHS for prediction direction
 function update_rhs_pred(solver::Solver{T}, rhs::Point{T}) where {T <: Real}
-    rhs.x .= solver.x_residual
-    rhs.y .= solver.y_residual
-    rhs.z .= solver.z_residual
-    rhs.tau[] = solver.tau_residual
+    copyto!(rhs.vec, solver.residual.vec)
 
     for (s_k, d_k) in zip(rhs.s_views, solver.point.dual_views)
         @. s_k = -d_k
