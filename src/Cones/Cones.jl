@@ -588,5 +588,6 @@ include("wsosinterpnonnegative.jl")
 include("wsosinterppossemideftri.jl")
 include("wsosinterpepinormone.jl")
 include("wsosinterpepinormeucl.jl")
+include("dualcones.jl")
 
 end

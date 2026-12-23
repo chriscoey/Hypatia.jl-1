@@ -81,6 +81,9 @@ struct Reduction{T <: Real}
     Rpib0::Vector{T} # R' \ b
 end
 
+# a form of the loaded model that can be solved, see form.jl
+abstract type ModelForm{T <: Real} end
+
 """
 $(TYPEDEF)
 
@@ -151,6 +154,13 @@ does not change. The values used are printed above the iteration log.
     `QRCholDenseSystemSolver`; if `false`, `G` can still become dense because of
     `reduce`, and linear operators require a `SymIndefIndirectSystemSolver`, without
     `reduce` and, for an operator `A`, with `init_use_indirect`.
+  - `use_dual_form::Bool = false`: solve the conic dual of the model instead, after
+    eliminating the variables that are a multiple of a cone slack; faster if
+    `p + q - n` is much smaller than `n - p`; the statuses and results are still
+    for the loaded model; requires that `A` and `G` are matrices, or linear operators
+    that are converted because of `use_dense_model`, and that every cone type has a
+    method of `Cones.dual_cone`; the two forms can give different statuses for poorly
+    scaled models.
 """
 mutable struct Solver{T <: Real}
     # options (all fields before `status`), set by the constructor keyword arguments
@@ -174,6 +184,7 @@ mutable struct Solver{T <: Real}
     stepper::Stepper{T}
     syssolver::SystemSolver{T}
     use_dense_model::BoolOrNothing
+    use_dual_form::Bool
 
     # current status of the solver object and info
     status::Status
@@ -191,8 +202,9 @@ mutable struct Solver{T <: Real}
     time_getdir::Float64 # solve for directions
     time_search::Float64 # searches for alpha parameters
 
-    # loaded model, read during setup, which shares its cones with `model`
+    # loaded model, read during setup, and the form of it to solve, which may share its cones
     orig_model::Models.Model{T}
+    form::ModelForm{T}
 
     # model to solve, after rescaling and preprocessing, and its preprocessing data
     model::Models.Model{T}
@@ -209,7 +221,7 @@ mutable struct Solver{T <: Real}
     point::Point{T}
     mu::T
 
-    # result (solution) point of the model before rescaling and preprocessing
+    # result (solution) point of the loaded model
     result::Point{T}
     has_result::Bool # last solve finished with a solution or certificate in result
 
@@ -278,6 +290,7 @@ mutable struct Solver{T <: Real}
         syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}(),
         reduce::BoolOrNothing = nothing,
         use_dense_model::BoolOrNothing = nothing,
+        use_dual_form::Bool = false,
     ) where {T <: Real}
         if isnothing(default_tol_power)
             default_tol_power = (T <: LinearAlgebra.BlasReal ? 0.5 : 0.4)
@@ -331,6 +344,7 @@ mutable struct Solver{T <: Real}
         solver.use_dense_model = use_dense_model
         solver.status = NotLoaded
         solver.has_result = false
+        solver.use_dual_form = use_dual_form
         check_options(solver)
 
         return solver
@@ -502,7 +516,8 @@ function solve(solver::Solver{T}) where {T <: Real}
         return
     end
     check_options(solver)
-    reuse_setup = (init_status == Modified && solver.reuse_setup)
+    reuse_setup =
+        (init_status == Modified && solver.reuse_setup && update_form(solver.form))
     if !reuse_setup
         solver.config = resolve_options(solver)
     end
@@ -510,11 +525,20 @@ function solve(solver::Solver{T}) where {T <: Real}
     setup_solver(solver)
     if reuse_setup
         setup_modified(solver)
+    elseif solver.use_dual_form
+        setup_loaded(solver, DualForm(solver.orig_model))
+        if solver.status != SolveCalled
+            # the pivots scale the equalities, so check the equalities of the loaded model
+            solver.status = SolveCalled
+            setup_loaded(solver, PrimalForm(solver.orig_model))
+            solver.reuse_setup = false
+            solver.status == SolveCalled && (solver.status = NumericalFailure)
+        end
     else
-        setup_loaded(solver)
+        setup_loaded(solver, PrimalForm(solver.orig_model))
     end
 
-    if !in(solver.status, (PrimalInconsistent, DualInconsistent))
+    if solver.status == SolveCalled
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
@@ -543,22 +567,13 @@ function solve(solver::Solver{T}) where {T <: Real}
     return
 end
 
-function setup_loaded(solver::Solver{T}) where {T <: Real}
+function setup_loaded(solver::Solver{T}, form::ModelForm{T}) where {T <: Real}
     solver.reuse_setup = false # until the setup finishes
+    solver.form = form
+    solver.result = Point(solver.orig_model)
 
-    # copy original model to solver.model, which may be modified
-    orig_model = solver.orig_model
-    model =
-        solver.model = Models.Model{T}(
-            orig_model.c,
-            orig_model.A,
-            orig_model.b,
-            orig_model.G,
-            orig_model.h,
-            orig_model.cones,
-            obj_offset = orig_model.obj_offset,
-        )
-    solver.result = Point(model)
+    # copy the form's model to solver.model, which may be modified
+    model = solver.model = copy(form.model)
     use_dense_model = solver.config.use_dense_model
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
@@ -582,7 +597,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     # TODO support the others
     can_update = solver.syssolver isa Union{QRCholSystemSolver{T}, SymIndefSystemSolver{T}}
     # nor does it check removed equalities again, whose consistency depends on b or c
-    (n, p) = (length(solver.result.x), length(solver.result.y))
+    (n, p) = (form.model.n, form.model.p)
     solver.config.reduce && (n -= p)
     kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
     solver.reuse_setup = can_update && kept_all
@@ -590,13 +605,13 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
 end
 
 function setup_modified(solver::Solver{T}) where {T <: Real}
-    orig_model = solver.orig_model
+    form_model = solver.form.model
     model = solver.model
 
-    model.obj_offset = orig_model.obj_offset
-    model.c = copy(orig_model.c)
-    model.b = copy(orig_model.b)
-    model.h = copy(orig_model.h)
+    model.obj_offset = form_model.obj_offset
+    model.c = copy(form_model.c)
+    model.b = copy(form_model.b)
+    model.h = copy(form_model.h)
     if solver.used_rescaling
         # rescale using scalings computed during first load
         model.c ./= solver.c_scale
@@ -851,49 +866,81 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
 
     # check optimality
     worst_feas = max(solver.x_feas, solver.y_feas, solver.z_feas)
-    is_feas = (worst_feas <= near_factor * solver.tol_feas)
-    if is_feas
-        is_abs_opt = (solver.gap <= near_factor * solver.tol_abs_opt)
-        worst_gap = min(solver.gap * tau, abs(primal_obj_t - dual_obj_t))
-        max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
-        if is_abs_opt || is_rel_opt
-            solver.verbose && println(near, "optimal solution found; terminating")
-            solver.status = (check_near ? NearOptimal : Optimal)
-            return true
-        end
+    if is_optimal(
+        solver,
+        worst_feas,
+        solver.gap,
+        primal_obj_t,
+        dual_obj_t,
+        tau,
+        near_factor,
+    )
+        status = (check_near ? NearOptimal : Optimal)
+        finish(solver, status, near_factor, near * "optimal solution found") && return true
     end
 
     # check primal or dual infeasibility
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
 
-        if (dual_obj_t > eps(T)) && (solver.x_norm_res_t <= tol * dual_obj_t)
-            solver.verbose && println(near, "primal infeasibility detected; terminating")
-            solver.status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
+        if is_certificate(dual_obj_t, solver.x_norm_res_t, tol)
             solver.primal_obj = primal_obj_t
             solver.dual_obj = dual_obj_t
-            return true
+            status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
+            message = near * "primal infeasibility detected"
+            finish(solver, status, near_factor, message) && return true
         end
 
         yz_res = max(solver.y_norm_res_t, solver.z_norm_res_t)
-        if (primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
-            solver.verbose && println(near, "dual infeasibility detected; terminating")
-            solver.status = (check_near ? NearDualInfeasible : DualInfeasible)
+        if is_certificate(-primal_obj_t, yz_res, tol)
             solver.primal_obj = primal_obj_t
             solver.dual_obj = dual_obj_t
-            return true
+            status = (check_near ? NearDualInfeasible : DualInfeasible)
+            message = near * "dual infeasibility detected"
+            finish(solver, status, near_factor, message) && return true
         end
     end
 
     # check ill-posedness
     if max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed
-        solver.verbose && println(near, "ill-posedness detected; terminating")
-        solver.status = (check_near ? NearIllPosed : IllPosed)
-        return true
+        status = (check_near ? NearIllPosed : IllPosed)
+        finish(solver, status, near_factor, near * "ill-posedness detected") && return true
     end
 
     return false
+end
+
+# whether a point is optimal, given its worst relative residual, its gap, and its objective
+# values without the offset and multiplied by tau
+function is_optimal(
+    solver::Solver,
+    worst_feas,
+    gap,
+    primal_obj_t,
+    dual_obj_t,
+    tau,
+    near_factor,
+)
+    worst_feas <= near_factor * solver.tol_feas || return false
+    gap <= near_factor * solver.tol_abs_opt && return true
+    worst_gap = min(gap * tau, abs(primal_obj_t - dual_obj_t))
+    max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
+    return worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj
+end
+
+# whether an improving ray certifies infeasibility
+is_certificate(obj::T, res, tol) where {T <: Real} = (obj > eps(T)) && (res <= tol * obj)
+
+# finish with a status of the form's model, unless it does not hold for the loaded model
+function finish(solver::Solver, status::Status, near_factor, message::String)
+    prev_status = solver.status
+    solver.status = loaded_status(solver.form, status)
+    if !confirm_status(solver.form, solver, near_factor)
+        solver.status = prev_status
+        return false
+    end
+    solver.verbose && println(message, "; terminating")
+    return true
 end
 
 function initialize_cone_point(model::Models.Model{T}) where {T <: Real}
@@ -939,6 +986,8 @@ get_tau(solver::Solver) = solver.point.tau[]
 get_kappa(solver::Solver) = solver.point.kap[]
 get_mu(solver::Solver) = solver.mu
 
+include("form.jl")
+
 include("process.jl")
 
 include("search.jl")
@@ -969,6 +1018,10 @@ function print_header(stepper::Stepper, solver::Solver{T}) where {T}
     println("Hypatia v" * HYPATIA_VERSION)
     println()
     (model, config) = (solver.model, solver.config)
+    if solver.form isa DualForm
+        println("Solving the dual form. The log is for this form, whose objective values")
+        println("have the opposite sign and whose infeasibility statuses are swapped.")
+    end
     @printf "Floating-point type: %s." string(T)
     println()
     @printf "System solver: %s, with reduce = %s and use_dense_model = %s." nameof(

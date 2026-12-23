@@ -41,6 +41,7 @@ hess_prod!
 inv_hess_prod!
 use_dder3
 dder3
+dual_cone
 ```
 
 ## Predefined cone types

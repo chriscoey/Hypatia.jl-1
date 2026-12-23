@@ -61,6 +61,12 @@ mutable struct Model{T <: Real}
     end
 end
 
+# a model with the same data and cones
+function Base.copy(model::Model{T}) where {T <: Real}
+    (; c, A, b, G, h, cones, obj_offset) = model
+    return Model{T}(c, A, b, G, h, cones; obj_offset)
+end
+
 # cones store the state of their oracles, so each block needs its own cone object
 function copy_repeated(cones::Vector{<:Cones.Cone{T}}) where {T <: Real}
     seen = Base.IdSet{Cones.Cone{T}}()
