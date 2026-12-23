@@ -62,7 +62,7 @@ perf = Examples.setup_benchmark_dataframe()
         end
     end
 
-    show(perf[:, [:inst_set, :inst_data, :status, :iters, :solve_time, :prim_obj]], allrows = true, allcols = true, truncate = 60)
+    show(perf[:, [:inst_set, :inst_data, :status, :iters, :solve_time, :primal_obj]], allrows = true, allcols = true, truncate = 60)
     # println("\n")
 end;
 
