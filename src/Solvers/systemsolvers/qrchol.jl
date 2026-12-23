@@ -322,7 +322,7 @@ function update_lhs_fact(
     cones = solver.model.cones
 
     group_outer_prod!(lhs, cone_groups[1], cones)
-    for group in cone_groups[2:end]
+    for group in Iterators.drop(cone_groups, 1)
         cols = group.cols
         # lhs_sub_fact is overwritten before it is factorized
         lhs_group = view(lhs_sub_fact.data, eachindex(cols), eachindex(cols))
@@ -333,8 +333,7 @@ function update_lhs_fact(
     end
 
     # TODO try equilibration, iterative refinement etc like posvx/sysvx
-    solver.time_upfact +=
-        @elapsed syssolver.fact = posdef_fact_copy!(lhs_sub_fact, lhs_sub)
+    solver.time_upfact += @elapsed syssolver.fact = posdef_fact_copy!(lhs_sub_fact, lhs_sub)
 
     if !issuccess(syssolver.fact)
         println("positive definite linear system factorization failed")
