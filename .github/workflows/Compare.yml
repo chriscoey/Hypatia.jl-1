@@ -1,7 +1,7 @@
 name: Compare statuses
 on:
   push:
-    branches: ['scratch/ci-sign-status']
+    branches: ['scratch/ci-gap-status']
 jobs:
   compare:
     name: ${{ matrix.j.name }}
@@ -31,16 +31,14 @@ jobs:
         run: |
           cp -r examples /tmp/env
           git worktree add -q /tmp/src-master 5f630084041627d1023794a205a24544404b251a
-          git worktree add -q /tmp/src-scaled 123fba2034b7666b05305f5618f7da994e696e4e
-          git worktree add -q /tmp/src-sign 624557c1391e44d96504d1dac0680e82bdb7023b
-          git worktree add -q /tmp/src-both d8175d6b6e78d6e4de43fd9a23f4977d21407699
+          git worktree add -q /tmp/src-gap ed89429bf84904d456712959c2df724a0427e7dd
           julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' /tmp/src-master > pkg.log 2>&1 || { cat pkg.log; exit 1; }
-          for v in master scaled sign both; do
+          for v in master gap; do
             mkdir -p rows/$v; cp -r /tmp/env /tmp/env-$v
             julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); using Hypatia; println(pkgdir(Hypatia))' /tmp/src-$v 2>&1 | tail -1
           done
-          printf 'master\nscaled\nsign\nboth\n' | xargs -P 4 -I{} sh -c 'julia --project=/tmp/env-{} scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
-      - run: python3 scratch/compare/compare.py rows/master rows/sign | sed '/^all changes/,$d'
+          printf 'master\ngap\n' | xargs -P 2 -I{} sh -c 'julia --project=/tmp/env-{} scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
+      - run: python3 scratch/compare/compare.py rows/master rows/gap | sed '/^all changes/,$d'
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "${{ matrix.j.name }}", path: rows}
