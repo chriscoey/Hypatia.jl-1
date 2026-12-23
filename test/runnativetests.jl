@@ -683,7 +683,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
 
         dense_options = (T == Float64 ? (false, true) : (true,))
         for p in (0, 2), reduce in (false, true), use_dense_model in dense_options
-            # variables that are in no equality keep their columns of G
+            # eliminating these equalities does not change the last eight columns of G
             A = hcat(T.(randn(p, 4)), zeros(T, p, 8))
             G_p = (use_dense_model ? G : sparse(G))
             model = Hypatia.Models.Model{T}(
