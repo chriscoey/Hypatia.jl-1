@@ -791,6 +791,47 @@ function test_oracles(C::Type{Cones.PosSemidefTri{T, R}}) where {T, R}
     for dW in [1, 2, 3, 5]
         test_oracles(C(Cones.svec_length(R, dW)))
     end
+    test_sparse_columns(C)
+    return
+end
+
+# sqrt_hess_prod! for matrices with nonzeros in few rows and columns, which it treats separately
+function test_sparse_columns(C::Type{Cones.PosSemidefTri{T, R}}) where {T, R}
+    Random.seed!(1)
+    side = 12
+    rt2 = sqrt(T(2))
+    dim = Cones.svec_length(R, side)
+    svec(M) = Cones.smat_to_svec!(zeros(T, dim), Matrix{R}(M), rt2)
+    cone = C(dim)
+    Cones.setup_data!(cone)
+    load(X) = (Cones.reset_data(cone); Cones.load_point(cone, svec(X)); Cones.is_feas(cone))
+
+    X = randn(R, side, side)
+    X = X * X' + I
+    @test load(X)
+    U = cholesky(Hermitian(X)).U
+    supports = ([], [side], [1, 7], [2, 3, 11], [1, 4, 5, 12], 1:side, [6])
+    mats = map(supports) do J
+        A = zeros(R, side, side)
+        B = randn(R, length(J), length(J))
+        A[J, J] = B + B'
+        return A
+    end
+    # one element off the diagonal
+    push!(mats, zeros(R, side, side))
+    mats[end][3, 8] = mats[end][8, 3] = 1
+    prod = zeros(T, dim, length(mats))
+    Cones.sqrt_hess_prod!(prod, reduce(hcat, svec.(mats)), cone)
+    @test prod ≈ reduce(hcat, [svec(U' \ A / U) for A in mats])
+
+    # near the boundary, with a block of the point itself, for which the product is I
+    b = (R <: Complex ? R(3, 4) / 5 : one(T)) / 2
+    A = zeros(R, side, side)
+    A[[2, 9], [2, 9]] = [1 b; b' (abs2(b)+100*eps(T))]
+    @test load(A + Diagonal([!(i in (2, 9)) for i in 1:side]))
+    prod = Cones.sqrt_hess_prod!(zeros(T, dim), svec(A), cone)
+    @test prod ≈ svec(Diagonal([i in (2, 9) for i in 1:side])) rtol = sqrt(eps(T))
+    return
 end
 
 function test_barrier(C::Type{Cones.PosSemidefTri{T, R}}) where {T, R}

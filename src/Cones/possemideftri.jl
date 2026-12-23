@@ -210,7 +210,8 @@ end
 function nonzero_rows!(J::Vector{Int}, A::Matrix)
     num_J = 0
     @inbounds for j in axes(A, 1)
-        has_nonzero = any(!iszero, view(A, 1:j, j)) || any(!iszero, view(A, j, j:size(A, 2)))
+        has_nonzero =
+            any(!iszero, view(A, 1:j, j)) || any(!iszero, view(A, j, j:size(A, 2)))
         has_nonzero || continue
         num_J += 1
         num_J > length(J) && break
