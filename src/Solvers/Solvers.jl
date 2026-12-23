@@ -874,26 +874,14 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
 
     # check primal or dual infeasibility
     if tau <= near_factor * solver.tol_tau_infeas
-        # any feasible point is large, and the certificate is exact for a nearby model
-        tol = near_factor * solver.tol_infeas
-        max_change = near_factor * solver.tol_feas
-
-        if (dual_obj_t > eps(T)) &&
-           (solver.x_norm_res_t <= tol * dual_obj_t) &&
-           accept_certificate(solver, true, max_change)
-            solver.verbose && println(near, "primal infeasibility detected; terminating")
-            solver.status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
-            solver.primal_obj = primal_obj_t
-            solver.dual_obj = dual_obj_t
-            return true
-        end
-
-        yz_res = max(solver.y_norm_res_t, solver.z_norm_res_t)
-        if (primal_obj_t < -eps(T)) &&
-           (yz_res <= tol * -primal_obj_t) &&
-           accept_certificate(solver, false, max_change)
-            solver.verbose && println(near, "dual infeasibility detected; terminating")
-            solver.status = (check_near ? NearDualInfeasible : DualInfeasible)
+        for is_primal in (true, false)
+            is_certificate(solver, is_primal, near_factor) || continue
+            solver.verbose && println(near, "infeasibility detected; terminating")
+            if is_primal
+                solver.status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
+            else
+                solver.status = (check_near ? NearDualInfeasible : DualInfeasible)
+            end
             solver.primal_obj = primal_obj_t
             solver.dual_obj = dual_obj_t
             return true

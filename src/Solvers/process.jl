@@ -572,3 +572,56 @@ function certificate_change2(solver::Solver{T}, is_primal::Bool) where {T <: Rea
     end
     return maximum(abs(r) / (iszero(d) ? one(T) : d) for (r, d) in zip(res, scale); init = zero(T)) / w
 end
+
+# comparison only: (floor, limit), powers of eps(T) or a multiple of it, by name
+const CERT_RULES = Dict{String, NTuple{2, Function}}(
+    "today" => (T -> zero(T), T -> T(Inf)),
+    "row" => (T -> zero(T), T -> eps(T)^T(0.25)),
+    "f100row" => (T -> 100 * eps(T), T -> eps(T)^T(0.25)),
+    "f1000row" => (T -> 1000 * eps(T), T -> eps(T)^T(0.25)),
+    "ftolrow" => (T -> eps(T)^T(0.75), T -> eps(T)^T(0.25)),
+    "f1000feas" => (T -> 1000 * eps(T), T -> eps(T)^T(0.5)),
+    "ftolfeas" => (T -> eps(T)^T(0.75), T -> eps(T)^T(0.5)),
+)
+
+largest_entries(M::AbstractMatrix, dims::Int, ::Int, ::Type{T}) where {T} =
+    convert(Vector{T}, vec(maximum(abs, M; dims, init = zero(eltype(M)))))
+largest_entries(M::UniformScaling, ::Int, n::Int, ::Type{T}) where {T} = fill(T(abs(M.λ)), n)
+largest_entries(M, ::Int, n::Int, ::Type{T}) where {T} = ones(T, n) # linear operator
+
+# smallest e such that changing entries of A and G by at most e times the largest entry in their
+# row (dual infeasibility) or column (primal) makes the certificate exact, up to a factor for
+# operators; Inf if the objective of the certificate could be zero up to a relative change floor
+function certificate_error(solver::Solver{T}, is_primal::Bool, floor::T) where {T <: Real}
+    recover_result!(solver, false)
+    (; A, G, b, c, h, n, p, q) = solver.orig_model
+    (; x, y, z, s) = solver.result
+    dot_abs(u, v) = sum(abs(ui * vi) for (ui, vi) in zip(u, v); init = zero(T))
+    if is_primal
+        obj = -dot(b, y) - dot(h, z)
+        obj > floor * (dot_abs(b, y) + dot_abs(h, z)) || return T(Inf)
+        res = A' * y + G' * z
+        size = max.(largest_entries(A, 1, n, T), largest_entries(G, 1, n, T))
+        w = max(norm(y, Inf), norm(z, Inf))
+    else
+        obj = -dot(c, x)
+        obj > floor * dot_abs(c, x) || return T(Inf)
+        res = vcat(A * x, G * x + s)
+        size = vcat(largest_entries(A, 2, p, T), largest_entries(G, 2, q, T))
+        w = norm(x, Inf)
+    end
+    return maximum(abs(r) / (iszero(d) ? one(T) : d) for (r, d) in zip(res, size); init = zero(T)) / w
+end
+
+function is_certificate(solver::Solver{T}, is_primal::Bool, near_factor::T) where {T <: Real}
+    rule = CERT_RULES[ENV["CERT_RULE"]]
+    (floor, limit) = (rule[1](T)::T, rule[2](T)::T)
+    obj = (is_primal ? solver.dual_obj_t : -solver.primal_obj_t)
+    obj > (iszero(floor) ? eps(T) : zero(T)) || return false
+    res = (is_primal ? solver.x_norm_res_t : max(solver.y_norm_res_t, solver.z_norm_res_t))
+    by_obj = (res <= near_factor * solver.tol_infeas * obj)
+    isinf(limit) && return by_obj
+    (by_obj || floor > 0) || return false
+    err = certificate_error(solver, is_primal, floor)::T
+    return err <= near_factor * (by_obj ? limit : floor)
+end
