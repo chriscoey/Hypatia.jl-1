@@ -1,9 +1,7 @@
 name: Examples
 on:
   push:
-    branches: [master]
-  pull_request:
-    types: [opened, synchronize, reopened]
+    branches: ['scratch/**']
 jobs:
   build:
     runs-on: ubuntu-latest
