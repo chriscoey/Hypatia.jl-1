@@ -1,0 +1,30 @@
+name: Sparse cases
+on:
+  push:
+    branches: ['scratch/ci-trussdesign']
+jobs:
+  cases:
+    name: ${{ matrix.g.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        g:
+          - {name: truss 20 x 5, ex: "JuMP:trussdesign", cases: "[(3, 3, :chordal), [(20, 5, f) for f in (:chordal, :cholmod, :psd, :linmatrixineq)]...]"}
+          - {name: truss slender, ex: "JuMP:trussdesign", cases: "[(3, 3, :chordal), [(nx, ny, f) for (nx, ny) in ((20, 3), (30, 4), (40, 3)) for f in (:chordal, :cholmod, :psd)]...]"}
+          - {name: flow sparse, ex: "JuMP:optimalpowerflow", cases: "[(\"pglib_opf_\" * c, true) for c in (\"case5_pjm\", \"case30_ieee\", \"case39_epri\", \"case57_ieee\", \"case89_pegase\", \"case118_ieee\", \"case162_ieee_dtc\", \"case240_pserc\", \"case300_ieee\")]"}
+          - {name: flow dense, ex: "JuMP:optimalpowerflow", cases: "[(\"pglib_opf_\" * c, false) for c in (\"case5_pjm\", \"case30_ieee\", \"case39_epri\", \"case57_ieee\", \"case89_pegase\")]"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: fetch the network files
+        if: contains(matrix.g.ex, 'powerflow')
+        run: cd examples/optimalpowerflow/data && for c in 30_ieee 39_epri 57_ieee 89_pegase 118_ieee 162_ieee_dtc 240_pserc 300_ieee; do curl -sSfLO --retry 3 https://raw.githubusercontent.com/power-grid-lib/pglib-opf/v23.07/pglib_opf_case$c.m; done
+      - env: {CASES: "${{ matrix.g.cases }}", SETS: cases}
+        run: julia --project=examples audit/sweep.jl ${{ matrix.g.ex }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ matrix.g.name }}", path: audit.csv}
