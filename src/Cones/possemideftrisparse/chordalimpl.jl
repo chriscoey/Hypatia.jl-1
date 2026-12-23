@@ -13,7 +13,8 @@ The maximal cliques of the pattern form a tree (or a forest). A clique J is spli
 separator a, the vertices it shares with its parent, and its new vertices n, and each vertex
 is new in exactly one clique. A sparse Hermitian matrix is stored as one block column, with
 rows J and columns n, per clique. With children eliminated before parents, X = L Lᴴ has no
-fill, and its block columns are [L_n; L_a]. Let S = X⁻¹, S_aa = Rᴴ R and K = L_a L_n⁻¹. Then
+fill, and its block columns are [L_n; L_a]. Let S = X⁻¹, S_aa = Rᴴ R for a lower triangular
+R, and K = L_a L_n⁻¹. Then
 
     S_JJ = Wᴴ W,  W = [L_n⁻¹, 0; -R K, R],  V = W⁻¹ = [L_n, 0; L_a, R⁻¹]
 
@@ -93,14 +94,11 @@ function clique_tree(side::Int, row_idxs::Vector{Int}, col_idxs::Vector{Int})
     cliques = Vector{Int}[]
     parents = Int[]
     separators = Vector{Int}[]
-    counts = zeros(Int, side) # numbered neighbors of each vertex
-    # by_count[c + 1] has the vertices with c numbered neighbors, and some that had c before
-    by_count = [collect(side:-1:1)]
+    counts = zeros(Int, side) # numbered neighbors of each vertex, or negative if numbered
     for pos in side:-1:1
-        while isempty(by_count[end]) || !iszero(position[last(by_count[end])])
-            isempty(by_count[end]) ? pop!(by_count) : pop!(by_count[end])
-        end
-        v = pop!(by_count[end])
+        v = argmax(counts)
+        counts[v] = -side
+        counts[neighbors[v]] .+= 1
 
         sep = sort!([position[w] for w in neighbors[v] if !iszero(position[w])])
         if !isempty(cliques) && sep == cliques[end]
@@ -116,12 +114,6 @@ function clique_tree(side::Int, row_idxs::Vector{Int}, col_idxs::Vector{Int})
 
         position[v] = pos
         owner[pos] = length(cliques)
-        for w in neighbors[v]
-            iszero(position[w]) || continue
-            counts[w] += 1
-            counts[w] == length(by_count) && push!(by_count, Int[])
-            push!(by_count[counts[w] + 1], w)
-        end
     end
     return (position, owner, cliques, parents, separators)
 end
@@ -224,13 +216,6 @@ function store_blocks!(
     return vec
 end
 
-function zero_fronts!(cliques::Vector{<:PSDSparseClique})
-    for clique in cliques
-        fill!(clique.front, 0)
-    end
-    return
-end
-
 # start a pass over the children first: activate the ancestors of the active cliques, and set
 # the fronts of all these cliques to zero
 function start_upward!(cliques::Vector{<:PSDSparseClique})
@@ -296,7 +281,7 @@ function update_feas(cone::PosSemidefTriSparse{PSDSparseChordal})
     cone.is_feas = false
 
     cliques = load_blocks!(cone, cone.point)
-    zero_fronts!(cliques)
+    foreach(clique -> fill!(clique.front, 0), cliques)
     for clique in Iterators.reverse(cliques)
         (L_n, L_a, _) = split_blocks(clique, clique.V)
         (F_n, F_a, F_aa) = split_blocks(clique, clique.front)
@@ -331,6 +316,18 @@ function is_dual_feas(cone::PosSemidefTriSparse{PSDSparseChordal})
     end
 end
 
+# for Q, the columns idxs of a lower triangular matrix, rotate the rows so that the last ones
+# are lower triangular and the others are zero. A column needs a rotation for each later column
+# that is not in idxs, and these are few if a separator is most of the parent clique
+function rotate_to_lower!(Q::Matrix, idxs::Vector{Int})
+    (s, a) = size(Q)
+    for k in a:-1:1, i in idxs[k]:(s - a + k - 1)
+        (G, _) = givens(Q[s - a + k, k], Q[i, k], s - a + k, i)
+        lmul!(G, view(Q, :, 1:k))
+    end
+    return
+end
+
 function update_grad(cone::PosSemidefTriSparse{PSDSparseChordal})
     @assert is_feas(cone)
     cliques = get_cache(cone).cliques
@@ -344,9 +341,10 @@ function update_grad(cone::PosSemidefTriSparse{PSDSparseChordal})
         if !iszero(clique.parent)
             # S_aa is a submatrix of the parent's S_JJ = Wᴴ W
             copyto!(Q, view(cliques[clique.parent].W, :, clique.sep_idxs))
-            copyto!(R, UpperTriangular(view(qr!(Q).factors, axes(R)...)))
+            rotate_to_lower!(Q, clique.sep_idxs)
+            copyto!(R, LowerTriangular(@view Q[(end - size(R, 1) + 1):end, :]))
             copyto!(R_inv, I)
-            ldiv!(UpperTriangular(R), R_inv)
+            ldiv!(LowerTriangular(R), R_inv)
             mul!(K, L_a, W_n)
             mul!(W_a, R, K, -1, false)
         end
@@ -549,7 +547,7 @@ function dder3(cone::PosSemidefTriSparse{PSDSparseChordal}, dir::AbstractVector)
     _hess_root!(cliques)
 
     # the fronts are M, and C keeps M[:, n]
-    zero_fronts!(cliques)
+    foreach(clique -> fill!(clique.front, 0), cliques)
     for clique in Iterators.reverse(cliques)
         (; B, front, C, Q) = clique
         copyto!(C, view(front, :, axes(B, 2)))
@@ -559,7 +557,7 @@ function dder3(cone::PosSemidefTriSparse{PSDSparseChordal}, dir::AbstractVector)
         (_, _, M_aa) = split_blocks(clique, front)
         mul!(M_aa, N_a, N_a', true, true)
         copyto!(Q, view(parent.W, :, clique.sep_idxs))
-        rdiv!(Q, UpperTriangular(split_blocks(clique, clique.W)[3]))
+        rdiv!(Q, LowerTriangular(split_blocks(clique, clique.W)[3]))
         QM = mul!(view(buffer, axes(Q)...), Q, M_aa)
         mul!(parent.front, QM, Q', true, true)
     end
