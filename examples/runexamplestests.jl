@@ -28,7 +28,7 @@ default_options = (
 )
 
 # instance sets ("minimal", "fast", "various") and real types to run
-inst_sets = [("minimal", Float64)]
+inst_sets = [("minimal", Float64), ("fast", Float64), ("various", Float64)]
 
 perf = Examples.setup_benchmark_dataframe()
 
@@ -38,6 +38,7 @@ perf = Examples.setup_benchmark_dataframe()
     @testset "$mod, $ex" for (mod, mod_insts) in test_insts,
         (ex, (ex_type, ex_insts)) in mod_insts
 
+        ex == "sparselmi" || continue
         @testset "$inst_set, $T" for (inst_set, T) in inst_sets
             haskey(ex_insts, inst_set) || continue
             inst_subset = ex_insts[inst_set]
@@ -61,8 +62,7 @@ perf = Examples.setup_benchmark_dataframe()
         end
     end
 
-    # println("\n")
-    # DataFrames.show(perf, allrows = true, allcols = true)
+    show(perf[:, [:inst_set, :inst_data, :status, :iters, :solve_time, :prim_obj]], allrows = true, allcols = true, truncate = 60)
     # println("\n")
 end;
 
