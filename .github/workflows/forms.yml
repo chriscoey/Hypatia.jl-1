@@ -1,0 +1,45 @@
+name: Forms
+on:
+  push:
+    branches: ['scratch/**']
+jobs:
+  forms:
+    name: forms ${{ matrix.type }} ${{ matrix.setting }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {type: Float64, setting: default}
+          - {type: Float64, setting: symindef}
+          - {type: Float64, setting: noreduce}
+          - {type: Float64, setting: nopreprocess}
+          - {type: Float32, setting: default}
+          - {type: BigFloat, setting: default}
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          julia --project=env -e 'using Pkg; Pkg.develop(path = ARGS[1]); Pkg.add(["CliqueTrees", "Combinatorics", "DocStringExtensions", "DynamicPolynomials", "ForwardDiff", "GenericLinearAlgebra", "IterativeSolvers", "LinearAlgebra", "LinearMaps", "LowRankOpt", "MathOptInterface", "PrecompileTools", "Printf", "Random", "SparseArrays", "Test"])' $PWD/new
+      - run: TEST_TREE=$PWD/new timeout 6000 julia --project=env new/sweep/forms3.jl ${{ matrix.type }} ${{ matrix.setting }} out.txt || echo "exit $?"
+      - run: cat out.txt
+  checks:
+    name: checks ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: {part: [pivots, modify, moi, cones]}
+    env: {OPENBLAS_NUM_THREADS: 1, V: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          julia --project=env -e 'using Pkg; Pkg.develop(path = ARGS[1]); Pkg.add(["GenericLinearAlgebra", "LinearAlgebra", "LinearMaps", "MathOptInterface", "Printf", "Random", "SparseArrays", "Test"])' $PWD/new
+      - run: timeout 4800 julia --project=env new/sweep/checks3.jl ${{ matrix.part }}
