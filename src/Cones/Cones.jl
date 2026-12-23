@@ -177,6 +177,12 @@ pretty_name(cone::Cones.Cone) = string(typeof(cone))
 
 use_dual_barrier(cone::Cone)::Bool = cone.use_dual_barrier
 
+"""
+$(SIGNATURES)
+
+Allocate the vectors common to all cone types, such as `cone.point`, call
+[`reset_data`](@ref) and [`setup_extra_data!`](@ref), and return the cone.
+"""
 function setup_data!(cone::Cone{T}) where {T <: Real}
     reset_data(cone)
     dim = dimension(cone)
@@ -192,8 +198,21 @@ function setup_data!(cone::Cone{T}) where {T <: Real}
     return cone
 end
 
+"""
+$(SIGNATURES)
+
+Set up data that is specific to the cone type, such as workspace for its oracles. Called by
+[`setup_data!`](@ref). The default method does nothing.
+"""
 setup_extra_data!(cone::Cone) = nothing
 
+"""
+    load_point(cone::Cone, point::AbstractVector)
+    load_point(cone::Cone{T}, point::AbstractVector{T}, scal::T) where {T <: Real}
+
+Copy a primal point, multiplied by `scal` if given, into `cone.point`. The values stored
+for the previous point remain in use until [`reset_data`](@ref) is called.
+"""
 function load_point(cone::Cone{T}, point::AbstractVector{T}, scal::T) where {T <: Real}
     return (@. cone.point = scal * point)
 end
@@ -214,6 +233,12 @@ function alloc_inv_hess!(cone::Cone{T}) where {T <: Real}
     return
 end
 
+"""
+$(SIGNATURES)
+
+Mark the values stored for the current point as out of date, by setting their flags, such as
+`cone.feas_updated`, to false. A cone type with other flags needs its own method.
+"""
 function reset_data(cone::Cone)
     cone.feas_updated = cone.grad_updated = false
     cone.hess_updated = cone.inv_hess_updated = false
@@ -223,7 +248,14 @@ function reset_data(cone::Cone)
     return
 end
 
-# decide whether to use sqrt oracles
+"""
+$(SIGNATURES)
+
+Returns true if and only if `sqrt_hess_prod!` and `inv_sqrt_hess_prod!`, the products with a
+square root of the Hessian and of its inverse, are to be used for an array with `arr_dim`
+columns. The default method needs a Cholesky factorization of the Hessian, and only computes
+one if `arr_dim` is at least the dimension of the cone.
+"""
 function use_sqrt_hess_oracles(arr_dim::Int, cone::Cone)
     if !cone.hess_fact_updated
         (arr_dim < dimension(cone)) && return false # array is small
@@ -493,6 +525,14 @@ function update_hess_fact(cone::Cone{T}) where {T <: Real}
     return issuccess(cone.hess_fact)
 end
 
+"""
+$(SIGNATURES)
+
+Compute the inverse Hessian of the cone's barrier function at the currently-loaded primal
+point, store it in `cone.inv_hess`, set `cone.inv_hess_updated` to true, and return the
+inverse Hessian. [`inv_hess`](@ref) calls this function. The default method uses a
+factorization of the Hessian.
+"""
 function update_inv_hess(cone::Cone)
     isdefined(cone, :inv_hess) || alloc_inv_hess!(cone)
     update_hess_fact(cone)

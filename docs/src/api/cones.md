@@ -31,7 +31,11 @@ svec_to_smat!
 ```@docs
 dimension
 get_nu
+setup_data!
+setup_extra_data!
 set_initial_point!
+load_point
+reset_data
 is_feas
 update_feas
 is_dual_feas
@@ -40,8 +44,10 @@ update_grad
 hess
 update_hess
 inv_hess
+update_inv_hess
 hess_prod!
 inv_hess_prod!
+use_sqrt_hess_oracles
 use_dder3
 dder3
 ```
