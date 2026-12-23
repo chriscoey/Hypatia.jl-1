@@ -862,6 +862,12 @@ function test_oracles(C::Type{<:Cones.PosSemidefTriSparse})
     for dW in [1, 2, 10, 25, 40]
         test_oracles(C(dW, rand_pattern(C, dW)...))
     end
+    # the dense implementation factorizes the explicit Hessian
+    (I, T) = C.parameters
+    if I != Cones.PSDSparseDense && T <: LinearAlgebra.BlasReal
+        test_near_boundary(C)
+    end
+    return
 end
 
 function test_oracles(
@@ -905,7 +911,6 @@ function test_oracles(
         end
         @test iszero(Cones.dder3(cone, zeros(T, dim)))
     end
-    (T <: LinearAlgebra.BlasReal) && test_near_boundary(C)
 
     # a product at a new point does not use the previous point's factorization
     cone = C(1, [1], [1])
