@@ -106,3 +106,10 @@ for (name, A) in (("triangular", sparse([1, 2, 2, 3, 3], [1, 1, 2, 2, 3], [1.0, 
         println("cache ", name, ", ", what, ": ", join(r, ", "))
     end
 end
+# the sequence of the test "singular sparse matrix", then NaN in all entries
+let cache = Hypatia.UMFPACKNonSymCache{Float64}()
+    matrix(d) = sparse([1, 2, 2, 3, 3], [1, 1, 2, 2, 3], [1.0, 2, 1, 1, d], 3, 3)
+    (nonsingular, singular) = (matrix(4), matrix(0))
+    for A in (singular, nonsingular, singular, singular, nonsingular); Hypatia.update_fact(cache, A); Hypatia.inv_prod(cache, zeros(3), A, [1.0, 3, 5]); end
+    println("sequence of the test: ", [try Hypatia.update_fact(cache, X) catch e; sprint(showerror, e) end for X in (NaN * nonsingular, NaN * nonsingular, nonsingular, NaN * singular)])
+end
