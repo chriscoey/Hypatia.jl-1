@@ -133,8 +133,9 @@ does not change. The values used are printed above the iteration log.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
-  - `tol_illposed`: tolerance for detecting ill-posedness; default
-    `eps(T)^(1.5 p)`.
+  - `tol_illposed`: a solve that ends because of slow progress or a numerical failure is
+    called ill-posed if `tau` and the other homogenizing variable `kappa` are both at
+    most this value (times `near_factor` for `NearIllPosed`); default `eps(T)^(1.5 p)`.
   - `default_tol_power`: the power `p` in the default tolerances above; default
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
@@ -526,6 +527,9 @@ function solve(solver::Solver{T}) where {T <: Real}
         if stop_status in check_near_statuses
             near_status = convergence_status(solver, near = true)
         end
+        if isnothing(near_status) && stop_status in (SlowProgress, NumericalFailure)
+            near_status = illposed_status(solver)
+        end
         solver.status = something(near_status, stop_status)
 
         postprocess(solver)
@@ -713,7 +717,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
 
         if expect_improvement(stepper)
             # the initial iterate counts as slow
-            is_slow = isnothing(prev) || improvement(prev, curr) < solver.tol_slow
+            is_slow = isnothing(prev) || improvement(solver, prev, curr) < solver.tol_slow
             num_slow = (is_slow ? num_slow + 1 : 0)
             num_slow == 3 && return SlowProgress
         end
@@ -797,12 +801,22 @@ end
 
 # largest relative decrease from one iterate to the next, including in mu since the residuals
 # can be zero or proportional to tau at every iterate of an infeasible or unbounded model
-function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
-    improv = zero(T)
+function improvement(
+    solver::Solver{T},
+    prev::Measures{T},
+    curr::Measures{T},
+) where {T <: Real}
+    # once tau and kappa are both small, only a residual above tol_feas or a gap that is at
+    # least halved counts, since the residuals of an ill-posed model can go on decreasing
+    # while its gap does not
+    is_small = (max(solver.point.tau[], solver.point.kap[]) <= solver.tol_illposed)
+    min_val = (is_small ? solver.tol_feas : zero(T))
+    improv = T(is_small && curr.gap < prev.gap / 2)
     for name in (:x_feas, :y_feas, :z_feas, :tau_feas, :mu)
         (prev_val, curr_val) = (getfield(prev, name), getfield(curr, name))
         (isnan(prev_val) || isnan(curr_val)) && continue
-        improv = max(improv, (prev_val - curr_val) / (abs(prev_val) + eps(T)))
+        decrease = prev_val - max(curr_val, min_val)
+        improv = max(improv, decrease / (abs(prev_val) + eps(T)))
     end
     return improv
 end
@@ -842,11 +856,15 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
-    # check ill-posedness
-    if max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed
-        return (near ? NearIllPosed : IllPosed)
-    end
+    return nothing
+end
 
+# ill-posed status if tau and kappa are both small, or nothing if not; this is only checked
+# if the solve could not improve further, since tau is also small if the solution is large
+function illposed_status(solver::Solver)
+    tau_kap = max(solver.point.tau[], solver.point.kap[])
+    tau_kap <= solver.tol_illposed && return IllPosed
+    tau_kap <= solver.near_factor * solver.tol_illposed && return NearIllPosed
     return nothing
 end
 
