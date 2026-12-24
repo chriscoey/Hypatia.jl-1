@@ -310,6 +310,8 @@ function MOI.get(opt::Optimizer, ::MOI.TerminationStatus)
     status = opt.solver.status
     if status in _unsolved_statuses
         return MOI.OPTIMIZE_NOT_CALLED
+    elseif status == Solvers.NonfiniteData
+        return MOI.INVALID_MODEL
     elseif status == Solvers.Optimal
         return MOI.OPTIMAL
     elseif status == Solvers.NearOptimal
