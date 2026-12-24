@@ -162,6 +162,8 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Pos
     return prod
 end
 
+const COLUMN_COUNTS = [0, 0, 0] # zero, one nonzero, other
+
 # U⁻ᴴ A U⁻¹ for the matrix A of each column. If a = A[j, k] is its only nonzero element and real,
 # this is a (u vᴴ + v uᴴ), or a u uᴴ on the diagonal, for the columns u and v at j and k of U⁻ᴴ
 function sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::PosSemidefTri)
@@ -172,6 +174,7 @@ function sqrt_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Po
     @inbounds for i in 1:size(arr, 2)
         @views (prod_i, arr_i) = (prod[:, i], arr[:, i])
         element = single_element(arr_i, cone)
+        COLUMN_COUNTS[all(iszero, arr_i) ? 1 : (isnothing(element) ? 3 : 2)] += 1
         if isnothing(element)
             copytri!(svec_to_smat!(A, arr_i, cone.rt2), 'U', true)
             rdiv!(A, U)
