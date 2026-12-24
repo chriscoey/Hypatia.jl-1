@@ -1,0 +1,50 @@
+name: Standard set
+on:
+  push:
+    branches: ['scratch/ci-rescale']
+jobs:
+  solve:
+    name: shard ${{ matrix.s.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        s:
+          - {n: 1, insts: "81"}
+          - {n: 2, insts: "95 40"}
+          - {n: 3, insts: "12 14 24 25 33 34 44 56 57 61 71 84 92 102 106 130 134 140"}
+          - {n: 4, insts: "7 11 30 41 47 49 52 63 67 68 74 96 104 107 109 110 116 117 132 145"}
+          - {n: 5, insts: "6 13 20 27 35 45 55 62 70 73 75 76 83 99 114 119 120 121 133 135 138"}
+          - {n: 6, insts: "4 15 22 28 29 31 32 38 51 58 60 88 89 90 93 94 97 98 124 126 144"}
+          - {n: 7, insts: "2 10 37 43 53 77 87 100 115 125 142"}
+          - {n: 8, insts: "9 21 42 48 64 80 91 112 122 139"}
+          - {n: 9, insts: "3 17 36 50 69 82 108 113 129 136 143"}
+          - {n: 10, insts: "5 19 46 66 78 105 111 128 131 141"}
+          - {n: 11, insts: "1 16 23 39 59 72 85 101 118 127"}
+          - {n: 12, insts: "8 18 26 54 65 79 86 103 123 137"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "base=2a1fd587c8f302ac707c5641fe82d17b61036d7d matrix=44acd80c09fa1bb5e307e3414ac1fae88e988cb2"}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: environments
+        run: |
+          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
+          for spec in $SPECS; do
+            v=${spec%%=*}; git worktree add -q -f --detach /tmp/src-$v ${spec#*=}
+            [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v >> rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
+            cp -r /tmp/env /tmp/env-$v
+            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v >> rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+          done
+      - name: LP with a large cost and bound
+        if: matrix.s.n == 12
+        run: for spec in $SPECS; do v=${spec%%=*}; echo "== $v"; julia --project=/tmp/env-$v scratch/standard/lp.jl 2>&1 | tee rows/lp-$v.txt; done
+      - name: solve
+        run: |
+          set -o pipefail
+          for spec in $SPECS; do v=${spec%%=*}; julia --project=/tmp/env-$v scratch/standard/run.jl rows/$v.csv 2>&1 | tee rows/$v.log || { echo "failed $v"; exit 1; }; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "shard-${{ matrix.s.n }}", path: rows}
