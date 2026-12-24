@@ -124,9 +124,6 @@ end
 direct dense
 =#
 
-# rows and columns of a dense matrix for one cone
-const BlockView{T} = SubArray{T, 2, Matrix{T}, Tuple{UnitRange{Int}, UnitRange{Int}}, false}
-
 mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     lhs_sub::Symmetric{T, Matrix{T}}
     lhs_sub_fact::Symmetric{T, Matrix{T}}
@@ -149,7 +146,7 @@ mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     HGx::Vector{T}
     HGQ1x_k::Vector{BlockView{T}}
     GQ1x_k::Vector{BlockView{T}}
-    cols_k::Vector{Vector{Int}}
+    used_cols::Vector{Union{UnitRange{Int}, Vector{Int}}}
     GQ2_k::Vector
     HGx_k::Vector{BlockView{T}}
     Gx_k::Vector{BlockView{T}}
@@ -177,10 +174,13 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.Q2div = view(syssolver.QpbxGHbz, (p + 1):n)
     syssolver.Gx = zeros(T, q)
     syssolver.HGx = zeros(T, q)
-    syssolver.cols_k = [nonzero_cols(GQ2, idxs) for idxs in cone_idxs]
-    syssolver.GQ2_k = map(cone_idxs, syssolver.cols_k) do idxs, cols
-        (length(cols) == nmp) && return view(GQ2, idxs, 1:nmp)
-        # a view of the copy, so that the cone oracles are compiled for only one type
+    syssolver.used_cols = map(cone_idxs) do idxs
+        cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:nmp)
+        return (skip_zero_cols(length(idxs), length(cols), nmp, false) ? cols : 1:nmp)
+    end
+    syssolver.GQ2_k = map(cone_idxs, syssolver.used_cols) do idxs, cols
+        cols isa UnitRange && return view(GQ2, idxs, cols)
+        # a view of the copy, so that a dense G gives the cone oracles only one type
         return view(Matrix(view(GQ2, idxs, cols)), 1:length(idxs), 1:length(cols))
     end
     syssolver.HGx_k = [view(syssolver.HGx, idxs, 1:1) for idxs in cone_idxs]
@@ -200,13 +200,12 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     return syssolver
 end
 
-# the columns of G Q2 with nonzeros in the rows of a cone, or all columns if using only these
-# would take longer: the outer product of q rows and m columns takes q m² / 2 multiply-adds, and
-# adding an element of its triangle to the LHS takes about as long as 25 of them
-function nonzero_cols(GQ2::AbstractMatrix, idxs::UnitRange{Int})
-    (q, n) = (length(idxs), size(GQ2, 2))
-    cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:n)
-    return ((q + 25) * abs2(length(cols)) < q * abs2(n) ? cols : collect(1:n))
+# whether multiplying only the m of n columns of G Q2 with nonzeros in the q rows of a cone is
+# faster than multiplying all: the outer product takes q m² / 2 multiply-adds with a square root
+# and q m² without, and adding an element of its triangle to the LHS takes as long as about 25
+function skip_zero_cols(q::Int, m::Int, n::Int, use_sqrt::Bool)
+    num_rows = (use_sqrt ? q : 2q)
+    return (num_rows + 25) * abs2(m) < num_rows * abs2(n)
 end
 
 function update_lhs(
@@ -235,43 +234,44 @@ function update_lhs_fact(
     solver::Solver{T},
 ) where {T <: Real}
     model = solver.model
-    (; HGQ2, GQ2_k, cols_k) = syssolver
+    (; GQ2, HGQ2, GQ2_k, used_cols) = syssolver
     lhs = syssolver.lhs_sub.data
-    lhs_k = syssolver.lhs_sub_fact.data # workspace, overwritten before the factorization
+    workspace = syssolver.lhs_sub_fact.data # overwritten before the factorization
     nmp = size(lhs, 1)
     fill!(lhs, 0)
 
     # square root products with all columns are stacked in HGQ2, for one outer product
     num_rows = 0
     @inbounds for (k, cone_k) in enumerate(model.cones)
-        (arr_k, cols) = (GQ2_k[k], cols_k[k])
-        (q_k, m) = (length(model.cone_idxs[k]), length(cols))
-        iszero(m) && continue
+        (idxs, cols, arr_k) = (model.cone_idxs[k], used_cols[k], GQ2_k[k])
+        isempty(cols) && continue
+        # as before, this depends on nmp and not on the number of used columns
+        use_sqrt = Cones.use_sqrt_hess_oracles(nmp, cone_k)
+        if length(cols) < nmp && !skip_zero_cols(length(idxs), length(cols), nmp, use_sqrt)
+            (cols, arr_k) = (1:nmp, view(GQ2, idxs, 1:nmp))
+        end
+        (q_k, m) = (length(idxs), length(cols))
         prod_k = view(HGQ2, num_rows .+ (1:q_k), 1:m)
-        lhs_mm = view(lhs_k, 1:m, 1:m)
 
-        # nmp, not m, since the square root product is the more accurate one
-        if Cones.use_sqrt_hess_oracles(nmp, cone_k)
-            if Cones.use_dual_barrier(cone_k)
-                Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
-            else
-                Cones.sqrt_hess_prod!(prod_k, arr_k, cone_k)
-            end
-            if m == nmp
-                num_rows += q_k
-                continue
-            end
-            outer_prod!(prod_k, lhs_mm, true, false)
-        else
+        if !use_sqrt
             block_hess_prod!(prod_k, arr_k, cone_k)
-            mul!(lhs_mm, arr_k', prod_k)
+        elseif Cones.use_dual_barrier(cone_k)
+            Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
+        else
+            Cones.sqrt_hess_prod!(prod_k, arr_k, cone_k)
         end
 
-        for (j, col_j) in enumerate(cols), i in 1:j
-            lhs[cols[i], col_j] += lhs_mm[i, j]
+        if m < nmp
+            block = view(workspace, 1:m, 1:m)
+            use_sqrt ? outer_prod!(prod_k, block, true, false) : mul!(block, arr_k', prod_k)
+            add_block!(lhs, block, cols)
+        elseif use_sqrt
+            num_rows += q_k
+        else
+            mul!(lhs, arr_k', prod_k, true, true)
         end
     end
-    outer_prod!(view(HGQ2, 1:num_rows, :), lhs, true, true)
+    outer_prod!(view(HGQ2, 1:num_rows, 1:nmp), lhs, true, true)
 
     # TODO try equilibration, iterative refinement etc like posvx/sysvx
     solver.time_upfact += @elapsed syssolver.fact =
@@ -282,4 +282,12 @@ function update_lhs_fact(
     end
 
     return
+end
+
+# add the upper triangle of a block to the given rows and columns of the LHS
+function add_block!(lhs::Matrix, block::AbstractMatrix, cols::AbstractVector{Int})
+    @inbounds for (j, col_j) in enumerate(cols), i in 1:j
+        lhs[cols[i], col_j] += block[i, j]
+    end
+    return lhs
 end

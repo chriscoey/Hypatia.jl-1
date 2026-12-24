@@ -84,12 +84,15 @@ function update_eigen!(X::Matrix{<:RealOrComplex{<:Real}})
     return F.values
 end
 
+# contiguous rows and columns of a dense matrix
+const BlockView{T} = SubArray{T, 2, Matrix{T}, Tuple{UnitRange{Int}, UnitRange{Int}}, false}
+
 # helpers for symmetric outer product (upper triangle only)
 # B = alpha * A' * A + beta * B
 
 function outer_prod!(
-    A::StridedMatrix{T},
-    B::StridedMatrix{T},
+    A::Union{Matrix{T}, BlockView{T}},
+    B::Union{Matrix{T}, BlockView{T}},
     alpha::Real,
     beta::Real,
 ) where {T <: LinearAlgebra.BlasReal}
