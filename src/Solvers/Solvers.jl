@@ -49,11 +49,13 @@ include("point.jl")
     Optimal
     PrimalInfeasible
     DualInfeasible
-    IllPosed
+    PrimalIllPosed
+    DualIllPosed
     NearOptimal
     NearPrimalInfeasible
     NearDualInfeasible
-    NearIllPosed
+    NearPrimalIllPosed
+    NearDualIllPosed
     SlowProgress
     IterationLimit
     TimeLimit
@@ -61,11 +63,20 @@ include("point.jl")
     UnknownStatus
 end
 
-const infeas_statuses =
-    (PrimalInfeasible, DualInfeasible, NearPrimalInfeasible, NearDualInfeasible)
+const inconsistent_statuses = (PrimalInconsistent, DualInconsistent)
 
-# statuses for which near-convergence should be checked
-const check_near_statuses = (SlowProgress, IterationLimit, TimeLimit, NumericalFailure)
+# statuses for which the result is a certificate instead of a solution
+const certificate_statuses = (
+    inconsistent_statuses...,
+    PrimalInfeasible,
+    DualInfeasible,
+    PrimalIllPosed,
+    DualIllPosed,
+    NearPrimalInfeasible,
+    NearDualInfeasible,
+    NearPrimalIllPosed,
+    NearDualIllPosed,
+)
 
 convert(::Type{String}, status::Status) = string(status)
 
@@ -128,28 +139,24 @@ does not change. The values used are printed above the iteration log.
   - `tol_rel_opt`: relative optimality gap tolerance; default `eps(T)^p`.
   - `tol_abs_opt`: absolute optimality gap tolerance; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
-  - `tol_infeas`: tolerance for detecting primal or dual infeasibility; default
-    `eps(T)^(1.5 p)`.
-  - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
-    variable `tau` is at most this value (times `near_factor` when checking for
-    near convergence); default `1e-2`.
-  - `tol_illposed`: a solve that ends because of slow progress or a numerical failure is
-    called ill-posed if `tau` and the other homogenizing variable `kappa` are both at
-    most this value (times `near_factor` for `NearIllPosed`); default `eps(T)^(1.5 p)`.
+  - `tol_infeas`: tolerance for detecting primal or dual infeasibility, on the residual
+    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`.
+  - `tol_illposed`: tolerance for detecting that the primal or dual problem has no interior
+    point, on the residual and the objective value of the certificate, both relative to its
+    largest entry; default `eps(T)^(1.5 p)`. This is only checked if the solve stops
+    without another status.
   - `default_tol_power`: the power `p` in the default tolerances above; default
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
     that depend on `p`.
   - `tol_slow::Real = 1e-3`: an iteration is slow if the largest relative
     improvement in the residuals and the complementarity gap `mu` of the homogeneous
-    embedding is below this value; once `tau` and `kappa` are both at most
-    `tol_illposed`, only a residual above `tol_feas` or a gap that is more than halved
-    counts. Three consecutive slow iterations stop the solve.
-  - `near_factor::Real = 1000`: factor, at least 1, by which the tolerances are
-    relaxed to check for near convergence (statuses such as `NearOptimal`) when
-    the solve stops early because of slow progress, a limit, or a numerical
-    failure; a feasibility or gap tolerance `tol` is relaxed to at most
-    `max(tol, sqrt(tol))`.
+    embedding is below this value. Three consecutive slow iterations stop the solve.
+  - `near_factor`: factor, at least 1, by which the tolerances for optimality,
+    infeasibility and ill-posedness are multiplied to check for near convergence (statuses
+    such as `NearOptimal`) when the solve stops early because of slow progress, a limit, or
+    a numerical failure; default `eps(T)^(-p / 2)`, for which the default `tol_feas` is
+    relaxed to its square root.
   - `preprocess::Bool = true`: remove dependent primal and dual equality
     constraints and detect inconsistent ones before solving.
   - `reduce::Union{Bool, Nothing} = nothing`: eliminate the primal equality
@@ -187,7 +194,6 @@ mutable struct Solver{T <: Real}
     tol_abs_opt::T
     tol_feas::T
     tol_infeas::T
-    tol_tau_infeas::T
     tol_illposed::T
     tol_slow::T
     near_factor::T
@@ -267,12 +273,11 @@ mutable struct Solver{T <: Real}
         tol_abs_opt::RealOrNothing = nothing,
         tol_feas::RealOrNothing = nothing,
         tol_infeas::RealOrNothing = nothing,
-        tol_tau_infeas::RealOrNothing = nothing,
         tol_illposed::RealOrNothing = nothing,
         default_tol_power::RealOrNothing = nothing,
         default_tol_relax::RealOrNothing = nothing,
         tol_slow::Real = 1e-3,
-        near_factor::Real = 1000,
+        near_factor::RealOrNothing = nothing,
         preprocess::Bool = true,
         rescale::Bool = true,
         init_use_indirect::Bool = false,
@@ -305,11 +310,11 @@ mutable struct Solver{T <: Real}
         if isnothing(tol_infeas)
             tol_infeas = default_tol_tight
         end
-        if isnothing(tol_tau_infeas)
-            tol_tau_infeas = T(1e-2)
-        end
         if isnothing(tol_illposed)
             tol_illposed = default_tol_tight
+        end
+        if isnothing(near_factor)
+            near_factor = eps(T)^(-default_tol_power / 2)
         end
         solver = new{T}()
 
@@ -320,7 +325,6 @@ mutable struct Solver{T <: Real}
         solver.tol_abs_opt = tol_abs_opt
         solver.tol_feas = tol_feas
         solver.tol_infeas = tol_infeas
-        solver.tol_tau_infeas = tol_tau_infeas
         solver.tol_illposed = tol_illposed
         solver.tol_slow = tol_slow
         solver.near_factor = near_factor
@@ -382,7 +386,6 @@ function check_options(solver::Solver{T}) where {T <: Real}
         :tol_abs_opt,
         :tol_feas,
         :tol_infeas,
-        :tol_tau_infeas,
         :tol_illposed,
         :tol_slow,
         :init_tol_qr,
@@ -518,24 +521,27 @@ function solve(solver::Solver{T}) where {T <: Real}
         setup_loaded(solver)
     end
 
-    stop_status = solver.status
-    if !in(stop_status, (PrimalInconsistent, DualInconsistent))
+    if solver.status in inconsistent_statuses
+        # the point is the certificate, with tau = 0
+        calc_measures(solver, feas_scales(solver.model))
+        is_proved = !isnothing(convergence_status(solver))
+        stop_status = solver.status = (is_proved ? solver.status : NumericalFailure)
+    else
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
 
-        stop_status = run_iterations(solver)
-        near_status = nothing
-        if stop_status in check_near_statuses
-            near_status = convergence_status(solver, near = true)
+        stop_status = solver.status = run_iterations(solver)
+        if stop_status in (SlowProgress, IterationLimit, TimeLimit, NumericalFailure)
+            solver.status = @something(
+                convergence_status(solver, near = true),
+                illposed_status(solver),
+                illposed_status(solver, near = true),
+                stop_status,
+            )
         end
-        if isnothing(near_status) && stop_status in (SlowProgress, NumericalFailure)
-            near_status = illposed_status(solver)
-        end
-        solver.status = something(near_status, stop_status)
-
-        postprocess(solver)
     end
+    postprocess(solver)
 
     solver.solve_time = time() - solver.solve_time
     if solver.verbose
@@ -574,16 +580,14 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
+    solver.x_keep_idxs = 1:model.n
+    solver.y_keep_idxs = 1:model.p
     setup_point(solver, true)
     if solver.status != SolveCalled
         return
     end
 
     solver.time_loadsys = @elapsed load(solver.syssolver, solver)
-
-    solver.x_residual = zero(model.c)
-    solver.y_residual = zero(model.b)
-    solver.z_residual = zero(model.h)
 
     # setup_modified only updates these system solvers, which just need set_point_sub_rhs
     # TODO support the others
@@ -641,12 +645,21 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
         init_y = update_primal_eq(solver, init_z)
     end
 
-    point = solver.point = Point(solver.model)
+    point = new_point(solver)
     point.x .= init_x
     point.y .= init_y
     point.z .= init_z
     point.s .= init_s
     return
+end
+
+# zero point of the preprocessed model, with vectors for its residuals
+function new_point(solver::Solver)
+    model = solver.model
+    solver.x_residual = zero(model.c)
+    solver.y_residual = zero(model.b)
+    solver.z_residual = zero(model.h)
+    return solver.point = Point(model)
 end
 
 function initialize_point(solver::Solver{T}) where {T <: Real}
@@ -703,13 +716,12 @@ end
 # return the status
 function run_iterations(solver::Solver{T}) where {T <: Real}
     (; model, stepper, point) = solver
-    # the residuals are relative to the magnitudes of c, b and h
-    feas_scales = map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
+    scales = feas_scales(model)
     prev = nothing
     num_slow = 0 # consecutive slow iterations
 
     while true
-        curr = calc_measures(solver, feas_scales)
+        curr = calc_measures(solver, scales)
         solver.verbose && print_iteration(stepper, solver)
 
         status = convergence_status(solver)
@@ -719,7 +731,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
 
         if expect_improvement(stepper)
             # the initial iterate counts as slow
-            is_slow = isnothing(prev) || improvement(solver, prev, curr) < solver.tol_slow
+            is_slow = isnothing(prev) || improvement(prev, curr) < solver.tol_slow
             num_slow = (is_slow ? num_slow + 1 : 0)
             num_slow == 3 && return SlowProgress
         end
@@ -749,10 +761,14 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
     return solver.mu
 end
 
+# the residuals of a solution are relative to the magnitudes of c, b and h
+feas_scales(model::Models.Model) =
+    map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
+
 # update the residuals and measures of the current iterate
-function calc_measures(solver::Solver{T}, feas_scales::NTuple{3, T}) where {T <: Real}
+function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real}
     (; model, point, x_residual, y_residual, z_residual) = solver
-    (x_scale, y_scale, z_scale) = feas_scales
+    (x_scale, y_scale, z_scale) = scales
     tau = point.tau[]
 
     # x_residual = -A'*y - G'*z - c*tau
@@ -803,70 +819,68 @@ end
 
 # largest relative decrease from one iterate to the next, including in mu since the residuals
 # can be zero or proportional to tau at every iterate of an infeasible or unbounded model
-function improvement(
-    solver::Solver{T},
-    prev::Measures{T},
-    curr::Measures{T},
-) where {T <: Real}
-    # once tau and kappa are both small, only a residual above tol_feas or a gap that is
-    # more than halved counts, since the residuals of an ill-posed model can go on decreasing
-    # while its gap does not
-    is_small = (max(solver.point.tau[], solver.point.kap[]) <= solver.tol_illposed)
-    min_val = (is_small ? solver.tol_feas : zero(T))
-    improv = T(is_small && curr.gap < prev.gap / 2)
+function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
+    improv = zero(T)
     for name in (:x_feas, :y_feas, :z_feas, :tau_feas, :mu)
         (prev_val, curr_val) = (getfield(prev, name), getfield(curr, name))
         (isnan(prev_val) || isnan(curr_val)) && continue
-        decrease = prev_val - max(curr_val, min_val)
-        improv = max(improv, decrease / (abs(prev_val) + eps(T)))
+        improv = max(improv, (prev_val - curr_val) / (abs(prev_val) + eps(T)))
     end
     return improv
 end
 
-# status of the current iterate if it meets the convergence criteria, with relaxed tolerances
-# if near, or nothing if it does not
+# status if the current iterate is an optimal solution or a certificate of infeasibility,
+# with relaxed tolerances if near, or nothing if it is neither
 function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
     near_factor = (near ? solver.near_factor : one(T))
     m = solver.measures
     (; primal_obj_t, dual_obj_t) = m
     tau = solver.point.tau[]
 
-    # check optimality; a relaxed tolerance keeps at least half of the digits, since 1000
-    # times the default tol_feas is 0.3 in Float32
-    relax(tol::T) = min(near_factor * tol, max(tol, sqrt(tol)))
-    if max(m.x_feas, m.y_feas, m.z_feas) <= relax(solver.tol_feas)
-        is_abs_opt = (m.gap <= relax(solver.tol_abs_opt))
+    # check optimality
+    if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
+        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt)
         worst_gap = min(m.gap * tau, abs(primal_obj_t - dual_obj_t))
         max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        is_rel_opt = (worst_gap <= relax(solver.tol_rel_opt) * max_tau_obj)
+        is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
         if is_abs_opt || is_rel_opt
             return (near ? NearOptimal : Optimal)
         end
     end
 
-    # check primal or dual infeasibility
-    if tau <= near_factor * solver.tol_tau_infeas
-        tol = near_factor * solver.tol_infeas
+    # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0
+    tol = near_factor * solver.tol_infeas
+    if dual_obj_t > 0 && m.x_norm_res_t <= tol * dual_obj_t
+        return (near ? NearPrimalInfeasible : PrimalInfeasible)
+    end
 
-        if (dual_obj_t > eps(T)) && (m.x_norm_res_t <= tol * dual_obj_t)
-            return (near ? NearPrimalInfeasible : PrimalInfeasible)
-        end
-
-        yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
-        if (primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
-            return (near ? NearDualInfeasible : DualInfeasible)
-        end
+    # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
+    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= tol * -primal_obj_t
+        return (near ? NearDualInfeasible : DualInfeasible)
     end
 
     return nothing
 end
 
-# ill-posed status if tau and kappa are both small, or nothing if not; this is only checked
-# if the solve could not improve further, since tau is also small if the solution is large
-function illposed_status(solver::Solver)
-    tau_kap = max(solver.point.tau[], solver.point.kap[])
-    tau_kap <= solver.tol_illposed && return IllPosed
-    tau_kap <= solver.near_factor * solver.tol_illposed && return NearIllPosed
+# status if the current iterate is a certificate that the primal or dual problem has no
+# interior point, with a relaxed tolerance if near, or nothing if it is not; since z and s are
+# inside their cones, 0 = b'y + h'z = s'z for all feasible s if A'y + G'z = 0, and similarly
+# for x and s
+function illposed_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
+    tol = (near ? solver.near_factor : one(T)) * solver.tol_illposed
+    (; point, measures) = solver
+    m = measures
+
+    yz_norm = max(norm(point.y, Inf), norm(point.z, Inf))
+    if max(m.x_norm_res_t, abs(m.dual_obj_t)) <= tol * yz_norm
+        return (near ? NearPrimalIllPosed : PrimalIllPosed)
+    end
+
+    xs_norm = max(norm(point.x, Inf), norm(point.s, Inf))
+    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) <= tol * xs_norm
+        return (near ? NearDualIllPosed : DualIllPosed)
+    end
+
     return nothing
 end
 

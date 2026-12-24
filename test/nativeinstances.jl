@@ -73,19 +73,17 @@ function build_solve_check(
         @test G * x + s ≈ h atol = tol rtol = tol
         @test G' * z + A' * y ≈ -c atol = tol rtol = tol
         @test dot(s, z) ≈ zero(T) atol = rt_tol rtol = rt_tol
-    elseif status == Solvers.PrimalInfeasible
+    elseif status in (Solvers.PrimalInfeasible, Solvers.PrimalInconsistent)
         cert_obj = -dot(b, y) - dot(h, z)
         @test cert_obj ≈ dual_obj rtol = tol
         @test 0 < cert_obj < Inf
         @test norm(G' * z + A' * y, Inf) <= tol * cert_obj
-    elseif status == Solvers.DualInfeasible
+    elseif status in (Solvers.DualInfeasible, Solvers.DualInconsistent)
         cert_obj = dot(c, x)
         @test cert_obj ≈ primal_obj rtol = tol
         @test -Inf < cert_obj < 0
         @test norm(G * x + s, Inf) <= tol * -cert_obj
         @test norm(A * x, Inf) <= tol * -cert_obj
-    elseif status == Solvers.IllPosed
-        # TODO primal vs dual ill-posed statuses and conditions
     end
 
     solve_time = Solvers.get_solve_time(solver)
