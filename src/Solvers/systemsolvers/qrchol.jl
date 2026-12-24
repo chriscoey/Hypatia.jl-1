@@ -124,10 +124,6 @@ end
 direct dense
 =#
 
-# rows of a dense matrix for one cone
-const BlockView{T} =
-    SubArray{T, 2, Matrix{T}, Tuple{UnitRange{Int}, Base.Slice{Base.OneTo{Int}}}, false}
-
 mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     lhs_sub::Symmetric{T, Matrix{T}}
     lhs_sub_fact::Symmetric{T, Matrix{T}}
@@ -138,7 +134,6 @@ mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     sol_const::Point{T}
     rhs_const::Point{T}
 
-    use_sqrt_hess_cones::Vector{Bool}
     GQ1::AbstractMatrix{T}
     GQ2::AbstractMatrix{T}
     QpbxGHbz::Vector{T}
@@ -151,7 +146,7 @@ mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     HGx::Vector{T}
     HGQ1x_k::Vector{BlockView{T}}
     GQ1x_k::Vector{BlockView{T}}
-    HGQ2_k::Vector{BlockView{T}}
+    used_cols::Vector{Union{UnitRange{Int}, Vector{Int}}}
     GQ2_k::Vector
     HGx_k::Vector{BlockView{T}}
     Gx_k::Vector{BlockView{T}}
@@ -171,33 +166,46 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.lhs_sub = Symmetric(zeros(T, nmp, nmp), :U)
     syssolver.lhs_sub_fact = zero(syssolver.lhs_sub)
 
-    syssolver.use_sqrt_hess_cones = falses(length(cone_idxs))
-
     GQ = (iszero(p) ? model.G : mul_G_Q(model.G, solver.Ap_fact.Q))
 
-    syssolver.GQ2 = (iszero(p) ? GQ : GQ[:, (p + 1):end])
+    GQ2 = syssolver.GQ2 = (iszero(p) ? GQ : GQ[:, (p + 1):end])
     syssolver.HGQ2 = zeros(T, q, nmp)
     syssolver.QpbxGHbz = zeros(T, n)
     syssolver.Q2div = view(syssolver.QpbxGHbz, (p + 1):n)
     syssolver.Gx = zeros(T, q)
     syssolver.HGx = zeros(T, q)
-    syssolver.HGQ2_k = [view(syssolver.HGQ2, idxs, :) for idxs in cone_idxs]
-    syssolver.GQ2_k = [view(syssolver.GQ2, idxs, :) for idxs in cone_idxs]
-    syssolver.HGx_k = [view(syssolver.HGx, idxs, :) for idxs in cone_idxs]
-    syssolver.Gx_k = [view(syssolver.Gx, idxs, :) for idxs in cone_idxs]
+    syssolver.used_cols = map(cone_idxs) do idxs
+        cols = findall(j -> any(!iszero, view(GQ2, idxs, j)), 1:nmp)
+        return (skip_zero_cols(length(idxs), length(cols), nmp, false) ? cols : 1:nmp)
+    end
+    syssolver.GQ2_k = map(cone_idxs, syssolver.used_cols) do idxs, cols
+        cols isa UnitRange && return view(GQ2, idxs, cols)
+        # a view of the copy, so that a dense G gives the cone oracles only one type
+        return view(Matrix(view(GQ2, idxs, cols)), 1:length(idxs), 1:length(cols))
+    end
+    syssolver.HGx_k = [view(syssolver.HGx, idxs, 1:1) for idxs in cone_idxs]
+    syssolver.Gx_k = [view(syssolver.Gx, idxs, 1:1) for idxs in cone_idxs]
 
     if !iszero(p)
         syssolver.GQ1 = GQ[:, 1:p]
         syssolver.Q1pbxGHbz = view(syssolver.QpbxGHbz, 1:p)
         syssolver.GQ1x = zeros(T, q)
         syssolver.HGQ1x = zeros(T, q)
-        syssolver.HGQ1x_k = [view(syssolver.HGQ1x, idxs, :) for idxs in cone_idxs]
-        syssolver.GQ1x_k = [view(syssolver.GQ1x, idxs, :) for idxs in cone_idxs]
+        syssolver.HGQ1x_k = [view(syssolver.HGQ1x, idxs, 1:1) for idxs in cone_idxs]
+        syssolver.GQ1x_k = [view(syssolver.GQ1x, idxs, 1:1) for idxs in cone_idxs]
     end
 
     setup_point_sub(syssolver, model)
 
     return syssolver
+end
+
+# whether using only the m of n columns of G Q2 with nonzeros in the q rows of a cone is
+# faster than using all: the outer product takes q m² / 2 multiply-adds with a square root
+# and q m² without, and adding an element of its triangle to the LHS takes as long as 25
+function skip_zero_cols(q::Int, m::Int, n::Int, use_sqrt::Bool)
+    num_rows = (use_sqrt ? q : 2q)
+    return (num_rows + 25) * abs2(m) < num_rows * abs2(n)
 end
 
 function update_lhs(
@@ -220,52 +228,50 @@ function update_lhs(
     return syssolver
 end
 
+# lhs = Σₖ (G Q2)ₖ' Hₖ (G Q2)ₖ over the cones (upper triangle)
 function update_lhs_fact(
     syssolver::QRCholDenseSystemSolver{T},
     solver::Solver{T},
 ) where {T <: Real}
     model = solver.model
+    (; GQ2, HGQ2, GQ2_k, used_cols) = syssolver
     lhs = syssolver.lhs_sub.data
-    cones = model.cones
-    use_sqrt_hess_cones = syssolver.use_sqrt_hess_cones
-    HGQ2 = syssolver.HGQ2
-    GQ2_k = syssolver.GQ2_k
-    HGQ2_k = syssolver.HGQ2_k
-
+    workspace = syssolver.lhs_sub_fact.data # overwritten before the factorization
     nmp = size(lhs, 1)
-    @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] = Cones.use_sqrt_hess_oracles(nmp, cones[k])
-    end
+    fill!(lhs, 0)
 
-    # sqrt cones
-    if any(use_sqrt_hess_cones)
-        idx = 1
-        @inbounds for k in eachindex(cones)
-            use_sqrt_hess_cones[k] || continue
-            cone_k = cones[k]
-            arr_k = GQ2_k[k]
-            q_k = length(model.cone_idxs[k])
-            @views prod_k = HGQ2[idx:(idx + q_k - 1), :]
-            if Cones.use_dual_barrier(cone_k)
-                Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
-            else
-                Cones.sqrt_hess_prod!(prod_k, arr_k, cone_k)
-            end
-            idx += q_k
+    # square root products with all columns are stacked in HGQ2, for one outer product
+    num_rows = 0
+    @inbounds for (k, cone_k) in enumerate(model.cones)
+        (idxs, cols, arr_k) = (model.cone_idxs[k], used_cols[k], GQ2_k[k])
+        isempty(cols) && continue
+        # as before, this depends on nmp and not on the number of used columns
+        use_sqrt = Cones.use_sqrt_hess_oracles(nmp, cone_k)
+        if length(cols) < nmp && !skip_zero_cols(length(idxs), length(cols), nmp, use_sqrt)
+            (cols, arr_k) = (1:nmp, view(GQ2, idxs, 1:nmp))
         end
-        @views outer_prod!(HGQ2[1:(idx - 1), :], lhs, true, false)
-    else
-        fill!(lhs, 0)
-    end
+        (q_k, m) = (length(idxs), length(cols))
+        prod_k = view(HGQ2, num_rows .+ (1:q_k), 1:m)
 
-    # not sqrt cones
-    @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] && continue
-        arr_k = GQ2_k[k]
-        prod_k = HGQ2_k[k]
-        block_hess_prod!(prod_k, arr_k, cones[k])
-        mul!(lhs, arr_k', prod_k, true, true)
+        if !use_sqrt
+            block_hess_prod!(prod_k, arr_k, cone_k)
+        elseif Cones.use_dual_barrier(cone_k)
+            Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
+        else
+            Cones.sqrt_hess_prod!(prod_k, arr_k, cone_k)
+        end
+
+        if m < nmp
+            block = view(workspace, 1:m, 1:m)
+            use_sqrt ? outer_prod!(prod_k, block, true, false) : mul!(block, arr_k', prod_k)
+            add_block!(lhs, block, cols)
+        elseif use_sqrt
+            num_rows += q_k
+        else
+            mul!(lhs, arr_k', prod_k, true, true)
+        end
     end
+    outer_prod!(view(HGQ2, 1:num_rows, 1:nmp), lhs, true, true)
 
     # TODO try equilibration, iterative refinement etc like posvx/sysvx
     solver.time_upfact += @elapsed syssolver.fact =
@@ -276,4 +282,12 @@ function update_lhs_fact(
     end
 
     return
+end
+
+# add the upper triangle of a block to the given rows and columns of the LHS
+function add_block!(lhs::Matrix, block::AbstractMatrix, cols::AbstractVector{Int})
+    @inbounds for (j, col_j) in enumerate(cols), i in 1:j
+        lhs[cols[i], col_j] += block[i, j]
+    end
+    return lhs
 end
