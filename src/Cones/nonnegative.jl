@@ -125,10 +125,9 @@ hess_nz_idxs_col_tril(cone::Nonnegative, j::Int) = [j]
 inv_hess_nz_idxs_col(cone::Nonnegative, j::Int) = [j]
 inv_hess_nz_idxs_col_tril(cone::Nonnegative, j::Int) = [j]
 
-# nonnegative is not primitive, so sum and max proximity measures differ
-function get_proxsqr(cone::Nonnegative{T}, irtmu::T, use_max_prox::Bool) where {T <: Real}
-    aggfun = (use_max_prox ? maximum : sum)
-    return aggfun(
+# the proximity of a product of cones is the largest one, and each row is a cone
+function get_proxsqr(cone::Nonnegative{T}, irtmu::T) where {T <: Real}
+    return maximum(
         abs2(si * zi * irtmu - 1) for (si, zi) in zip(cone.point, cone.dual_point)
     )
 end

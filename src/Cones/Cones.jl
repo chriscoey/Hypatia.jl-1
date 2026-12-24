@@ -551,7 +551,6 @@ end
 function get_proxsqr(
     cone::Cone{T},
     irtmu::T,
-    ::Bool,
     negtol::T = sqrt(eps(T)),
 ) where {T <: Real}
     g = grad(cone)

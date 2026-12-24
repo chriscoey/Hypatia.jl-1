@@ -19,7 +19,6 @@ keep_set = "various"
 
 enhancements = [
     "basic",
-    "prox",
     "TOA",
     "curve",
     "comb",
@@ -34,8 +33,7 @@ enhancements = [
 ]
 
 compare_pairs = [
-    ["basic", "prox"],
-    ["prox", "toa"],
+    ["basic", "toa"],
     ["toa", "curve"],
     ["curve", "comb"],
     ["basic", "comb"],

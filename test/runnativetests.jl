@@ -999,7 +999,6 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 # searcher options
                 min_prox = 0.0,
                 prox_bound = 0.2844,
-                use_max_prox = false,
             )
             options = (; default_options..., verbose = verbose, stepper = stepper)
             test_instance_solver(inst_name, T, options, "other")
