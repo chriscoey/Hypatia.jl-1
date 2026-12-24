@@ -1,26 +1,16 @@
-name: Standard set
+name: Peak memory
 on:
   push:
-    branches: ['scratch/ci-speed']
+    branches: ['scratch/ci-mem']
 jobs:
-  solve:
-    name: shard ${{ matrix.s.n }}
+  mem:
+    name: mem ${{ matrix.inst }}
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix:
-        s:
-          - {n: 1, insts: "81"}
-          - {n: 2, insts: "95 40"}
-          - {n: 3, insts: "12 14 24 25 33 34 44 56 57 61 71 84 92 102 106 130 134 140"}
-          - {n: 4, insts: "7 11 30 41 47 49 52 63 67 68 74 96 104 107 109 110 116 117 132 145"}
-          - {n: 5, insts: "1 8 16 18 23 26 39 54 59 65 72 79 85 86 101 103 118 123 127 137"}
-          - {n: 6, insts: "6 13 20 27 35 45 55 62 70 73 75 76 83 99 114 119 120 121 133 135 138"}
-          - {n: 7, insts: "4 15 22 28 29 31 32 38 51 58 60 88 89 90 93 94 97 98 124 126 144"}
-          - {n: 8, insts: "3 5 17 19 36 46 50 66 69 78 82 105 108 111 113 128 129 131 136 141 143"}
-          - {n: 9, insts: "2 9 10 21 37 42 43 48 53 64 77 80 87 91 100 112 115 122 125 139 142"}
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "base=5f630084041627d1023794a205a24544404b251a unit=7aaf5ef5d518256c819ec5aeaaa8b83a6748d36b cols=bc9ded8d08c185e6af345414e9ff7ead28e59fae sparse=cdcb8e42e21096abdd174a4b05555edfd6e7cce9 all=6d4997c82fbd843dec72d662ab83f22c7e34632a again=5f630084041627d1023794a205a24544404b251a"}
+      matrix: {inst: [95, 4, 19, 46, 40, 105]}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, SPECS: "base=5f630084041627d1023794a205a24544404b251a unit=7aaf5ef5d518256c819ec5aeaaa8b83a6748d36b cols=bc9ded8d08c185e6af345414e9ff7ead28e59fae sparse=cdcb8e42e21096abdd174a4b05555edfd6e7cce9 all=6d4997c82fbd843dec72d662ab83f22c7e34632a again=5f630084041627d1023794a205a24544404b251a"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
@@ -35,80 +25,8 @@ jobs:
             cp -r /tmp/env /tmp/env-$v
             julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }
           done
-      - name: solve
+      - name: peak memory
         run: |
-          set -o pipefail
-          for spec in $SPECS; do v=${spec%%=*}; julia --project=/tmp/env-$v scratch/standard/run.jl rows/$v.csv 2>&1 | tee rows/$v.log || { echo "failed $v"; exit 1; }; done
+          for rep in 1 2; do for spec in $SPECS; do v=${spec%%=*}; echo "$v $(julia --project=/tmp/env-$v scratch/standard/mem.jl ${{ matrix.inst }} 2>/dev/null | grep RESULT)"; done; done | tee rows/mem.txt
       - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "shard-${{ matrix.s.n }}", path: rows}
-  threads:
-    name: threads ${{ matrix.s.n }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        s:
-          - {n: 1, insts: "50 55 69 95 105 145"}
-          - {n: 2, insts: "26 38 40 43 45 116"}
-          - {n: 3, insts: "23 62 84 86 89 123 135"}
-          - {n: 4, insts: "4 7 9 19 92 136 141"}
-          - {n: 5, insts: "10 22 30 65 73 100 108"}
-          - {n: 6, insts: "2 20 21 39 85 88 125 132"}
-          - {n: 7, insts: "6 31 57 58 61 64 75 97"}
-          - {n: 8, insts: "11 46 68 80 101 102 124 140"}
-    env: {OPENBLAS_NUM_THREADS: 4, JULIA_NUM_THREADS: 1, SPECS: "base=5f630084041627d1023794a205a24544404b251a all=6d4997c82fbd843dec72d662ab83f22c7e34632a again=5f630084041627d1023794a205a24544404b251a"}
-    steps:
-      - uses: actions/checkout@v7
-        with: {fetch-depth: 0}
-      - uses: julia-actions/setup-julia@v3
-        with: {version: '1'}
-      - name: environments
-        run: |
-          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in $SPECS; do
-            v=${spec%%=*}; git worktree add -q -f --detach /tmp/src-$v ${spec#*=}
-            [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
-            cp -r /tmp/env /tmp/env-$v
-            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }
-          done
-      - name: solve each instance in its own process
-        run: |
-          for i in ${{ matrix.s.insts }}; do mkdir -p rows/$i; for spec in $SPECS; do v=${spec%%=*}; INSTANCES=$i julia --project=/tmp/env-$v scratch/standard/run.jl rows/$i/$v.csv > rows/$i/$v.log 2>&1 || echo "failed $i $v"; tail -1 rows/$i/$v.log; done; done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "threads-${{ matrix.s.n }}", path: rows}
-  lps:
-    name: lps ${{ matrix.s.part }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        s:
-          - {part: "1000-no", arg: "1000,no"}
-          - {part: "1000-yes", arg: "1000,yes"}
-          - {part: "3000-no", arg: "3000,no"}
-          - {part: "3000-yes", arg: "3000,yes"}
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, LP_PART: "${{ matrix.s.arg }}", SPECS: "base=5f630084041627d1023794a205a24544404b251a unit=7aaf5ef5d518256c819ec5aeaaa8b83a6748d36b cols=bc9ded8d08c185e6af345414e9ff7ead28e59fae sparse=cdcb8e42e21096abdd174a4b05555edfd6e7cce9 all=6d4997c82fbd843dec72d662ab83f22c7e34632a again=5f630084041627d1023794a205a24544404b251a"}
-    steps:
-      - uses: actions/checkout@v7
-        with: {fetch-depth: 0}
-      - uses: julia-actions/setup-julia@v3
-        with: {version: '1'}
-      - name: environments
-        run: |
-          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
-          for spec in $SPECS; do
-            v=${spec%%=*}; git worktree add -q -f --detach /tmp/src-$v ${spec#*=}
-            [ -d /tmp/env ] || { cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }; cp /tmp/env/Manifest.toml rows/; }
-            cp -r /tmp/env /tmp/env-$v
-            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }
-          done
-      - name: solve
-        run: |
-          for spec in $SPECS; do v=${spec%%=*}; echo "== $v"; julia --project=/tmp/env-$v scratch/standard/time_lps.jl 2>&1 | tee rows/$v.txt; done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: "lps-${{ matrix.s.part }}", path: rows}
+        with: {name: "mem-${{ matrix.inst }}", path: rows}

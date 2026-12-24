@@ -1,7 +1,7 @@
 name: Examples
 on:
   push:
-    branches: [scratch/ci-speed]
+    branches: [master]
   pull_request:
     types: [opened, synchronize, reopened]
 jobs:
