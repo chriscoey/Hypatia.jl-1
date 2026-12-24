@@ -18,8 +18,8 @@ jobs:
         with: {version: '${{ matrix.version }}'}
       - name: environments
         run: |
-          cp -r . /tmp/new; git worktree add /tmp/old 87b4e795; mkdir -p out
-          for v in old new; do
+          cp -r . /tmp/new; mkdir -p out
+          for v in new; do
             mkdir -p /tmp/env-$v
             julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials", "DataStructures", "Combinatorics", "SpecialFunctions", "MathOptInterface", "Test", "Random", "Printf", "SparseArrays", "LinearAlgebra"]); using Hypatia' /tmp/$v > out/pkg-$v.txt 2>&1 || tail -40 out/pkg-$v.txt
           done
@@ -29,20 +29,6 @@ jobs:
         run: |
           timeout 2400 julia --project=/tmp/env-new scratch/nan.jl > out/nan.txt 2>&1; echo "exit $?"
           tail -60 out/nan.txt | cut -c1-220
-      - name: tables of the old and the new version
-        if: always()
-        shell: bash {0}
-        run: |
-          export ROWS=1
-          for v in old new; do
-            timeout 900 julia --project=/tmp/env-$v scratch/c-cases.jl > out/cases-$v.txt 2>&1; echo "exit $?"
-            timeout 1200 julia --project=/tmp/env-$v scratch/pivot.jl > out/pivot-$v.txt 2>&1; echo "exit $?"
-            OWN=1 timeout 1800 julia --project=/tmp/env-$v scratch/levels.jl ex,tiny ldl,elim master > out/levels-$v.txt 2>&1; echo "exit $?"
-          done
-          for t in cases pivot levels; do
-            echo "== $t"; grep -v "^row" out/$t-new.txt | cut -c1-200
-            echo "-- differences"; diff out/$t-old.txt out/$t-new.txt | cut -c1-240 | head -40
-          done
       - name: tests
         if: always()
         shell: bash {0}
@@ -51,6 +37,17 @@ jobs:
           tail -12 out/tests-new.txt | cut -c1-200
           timeout 1800 julia --project=/tmp/env-new scratch/conetest.jl /tmp/new/test > out/cones-new.txt 2>&1; echo "exit $?"
           tail -30 out/cones-new.txt | cut -c1-200
+      - name: tests with one part undone
+        if: always()
+        shell: bash {0}
+        run: |
+          sed -i 's/    update_hess_fact(cone) ? inv_fact!(Hi, cone.hess_fact) : fill!(Hi, NaN)/    update_hess_fact(cone); inv_fact!(Hi, cone.hess_fact)/' /tmp/new/src/Cones/Cones.jl
+          diff src/Cones/Cones.jl /tmp/new/src/Cones/Cones.jl
+          timeout 900 julia --project=/tmp/env-new scratch/testset.jl "singular Hessian" /tmp/new/test > out/undone-1.txt 2>&1; echo "exit $?"; tail -12 out/undone-1.txt | cut -c1-200
+          cp src/Cones/Cones.jl /tmp/new/src/Cones/Cones.jl
+          sed -i 's/return issuccess(cache\..*)/return true/' /tmp/new/src/linearalgebra/sparse.jl
+          diff src/linearalgebra/sparse.jl /tmp/new/src/linearalgebra/sparse.jl
+          timeout 900 julia --project=/tmp/env-new scratch/testset.jl "singular sparse" /tmp/new/test > out/undone-2.txt 2>&1; echo "exit $?"; tail -12 out/undone-2.txt | cut -c1-200
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: 'out-${{ matrix.version }}', path: out}

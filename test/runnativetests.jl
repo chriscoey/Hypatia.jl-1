@@ -672,10 +672,12 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     @testset "singular Hessian of a cone, $T" for T in all_reals
         # the barriers depend only on sums of some variables, and the entries of the Hessians at
         # the initial points are powers of 4, for which the factorizations have no rounding
-        for cone in (
-            Cones.LinMatrixIneq{T, T}(fill(Matrix{T}(I, 4, 4), 2)),
-            Cones.WSOSInterpEpiNormOne{T}(2, 4, fill(ones(T, 4, 1), 2)),
-        )
+        for use_dual in (false, true),
+            cone in (
+                Cones.LinMatrixIneq{T, T}(fill(Matrix{T}(I, 4, 4), 2); use_dual),
+                Cones.WSOSInterpEpiNormOne{T}(2, 4, fill(ones(T, 4, 1), 2); use_dual),
+            )
+
             Cones.setup_data!(cone)
             point = zeros(T, Cones.dimension(cone))
             Cones.set_initial_point!(point, cone)
@@ -684,6 +686,20 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             @test all(isnan, Cones.inv_hess_prod!(zero(point), Cones.grad(cone), cone))
             @test all(isnan, Cones.inv_hess(cone))
             @test !Cones.check_numerics(cone)
+
+            # a solve ends with a status, which depends on the rounding
+            (c, A, G) = (T[1], zeros(T, 0, 1), -point[:, :])
+            model = Hypatia.Models.Model{T}(c, A, T[], G, point, Cone{T}[cone])
+            syssolvers = Solvers.SystemSolver{T}[Solvers.SymIndefDenseSystemSolver{T}()]
+            if T == Float64 && Hypatia.USE_GPL_LIBS
+                push!(syssolvers, Solvers.SymIndefSparseSystemSolver{T}())
+            end
+            for syssolver in syssolvers
+                solver = Solvers.Solver{T}(; verbose = false, syssolver)
+                Solvers.load(solver, model)
+                Solvers.solve(solver)
+                @test Solvers.get_status(solver) != Solvers.SolveCalled
+            end
         end
     end
 
