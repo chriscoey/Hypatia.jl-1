@@ -14,7 +14,6 @@ mutable struct PredOrCentStepper{T <: Real} <: Stepper{T}
     use_curve_search::Bool
     max_cent_steps::Int
     pred_prox_bound::T
-    searcher_options::Any
 
     prev_alpha::T
     cent_count::Int
@@ -34,7 +33,6 @@ mutable struct PredOrCentStepper{T <: Real} <: Stepper{T}
         use_curve_search::Bool = use_adjustment,
         max_cent_steps::Int = 4,
         pred_prox_bound::T = T(0.0332), # from Alfonso solver
-        searcher_options...,
     ) where {T <: Real}
         stepper = new{T}()
         if use_curve_search
@@ -45,7 +43,6 @@ mutable struct PredOrCentStepper{T <: Real} <: Stepper{T}
         stepper.use_curve_search = use_curve_search
         stepper.max_cent_steps = max_cent_steps
         stepper.pred_prox_bound = pred_prox_bound
-        stepper.searcher_options = searcher_options
         return stepper
     end
 end
@@ -63,7 +60,7 @@ function load(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
     end
     stepper.refinement = Refinement{T}(length(stepper.rhs.vec), solver.max_ref_steps)
 
-    stepper.searcher = StepSearcher{T}(model; stepper.searcher_options...)
+    stepper.searcher = StepSearcher{T}(model)
     stepper.unadj_only = false
     stepper.unadj_alpha = 0
 

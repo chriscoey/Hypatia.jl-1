@@ -10,8 +10,6 @@ step distance search helpers for s,z
 =#
 
 mutable struct StepSearcher{T <: Real}
-    min_prox::T
-    prox_bound::T
     alpha_sched::Vector{T}
 
     szk::Vector{T}
@@ -21,15 +19,9 @@ mutable struct StepSearcher{T <: Real}
     prev_sched::Int
     prox::T
 
-    function StepSearcher{T}(
-        model::Models.Model{T};
-        min_prox::T = T(0.01),
-        prox_bound::T = T(0.99),
-    ) where {T <: Real}
+    function StepSearcher{T}(model::Models.Model{T}) where {T <: Real}
         cones = model.cones
         searcher = new{T}()
-        searcher.min_prox = min_prox
-        searcher.prox_bound = prox_bound
         searcher.alpha_sched = alpha_schedule(T)
         searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
@@ -83,8 +75,6 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     cand = stepper.temp
     szk = searcher.szk
     cones = model.cones
-    min_prox = searcher.min_prox
-    proxsqr_bound = abs2(searcher.prox_bound)
 
     taukap = cand.tau[] * cand.kap[]
     (min(cand.tau[], cand.kap[], taukap) > 0) || return false
@@ -97,24 +87,22 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     # used in the directions
     (0 < mu / cand.tau[] / cand.tau[] < Inf) || return false
 
-    taukap_rel = taukap / mu
-    (taukap_rel < min_prox) && return false
-    taukap_proxsqr = abs2(taukap_rel - 1)
-    (taukap_proxsqr > proxsqr_bound) && return false
+    # the primal and dual points are interior if every proximity is below 1
+    proxsqr = abs2(taukap / mu - 1)
+    (proxsqr < 1) || return false
 
+    # cheap lower bounds on the proximities
     for k in eachindex(cones)
         nu_k = searcher.nus[k]
-        sz_rel_k = szk[k] / (mu * nu_k)
-        if (sz_rel_k < min_prox) || (nu_k * abs2(sz_rel_k - 1) > proxsqr_bound)
-            return false
-        end
+        # each row of a nonnegative cone is a cone with parameter 1
+        nu_row = (cones[k] isa Cones.Nonnegative ? one(T) : nu_k)
+        (nu_row * abs2(szk[k] / (mu * nu_k) - 1) < 1) || return false
     end
 
     irtmu = inv(sqrt(mu))
-    proxsqr = taukap_proxsqr
     for k in eachindex(cones)
         proxsqr_k = check_cone_prox(cones[k], k, cand, searcher, irtmu)::T
-        (proxsqr_k < proxsqr_bound) || return false
+        (proxsqr_k < 1) || return false
         proxsqr = max(proxsqr, proxsqr_k)
     end
 
@@ -136,8 +124,7 @@ function check_cone_prox(
     Cones.reset_data(cone_k)
 
     (Cones.is_feas(cone_k) && Cones.is_dual_feas(cone_k)) || return T(Inf)
-    if searcher.screen_cones[k] &&
-       Cones.proxsqr_lower_bound(cone_k, irtmu) >= abs2(searcher.prox_bound)
+    if searcher.screen_cones[k] && Cones.proxsqr_lower_bound(cone_k, irtmu) >= 1
         return T(Inf)
     end
     Cones.check_numerics(cone_k) || return T(Inf)

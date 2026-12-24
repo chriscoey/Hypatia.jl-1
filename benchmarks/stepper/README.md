@@ -34,7 +34,8 @@ pkg> add SpecialFunctions SumOfSquares Test Printf BenchmarkProfiles
 ```
 
 Exit Julia.
-Set the desired version of Hypatia (e.g. v0.5.2-patch) with:
+Set the desired version of Hypatia (e.g. v0.5.2-patch, whose scripts also compare
+proximity measures and bounds) with:
 
 ```shell
 cd ~/.julia/dev/Hypatia
