@@ -4,11 +4,13 @@ run() { # name sha file sed
   rm -rf /tmp/m; git worktree prune; git worktree add -q -f --detach /tmp/m $2
   [ -n "$3" ] && { sed -i "$4" /tmp/m/src/Solvers/$3; git -C /tmp/m diff --quiet && echo "MUTANT $1 changed nothing"; }
   julia --project=/tmp/e scratch/search/searchtest.jl > out-$1.txt 2>&1 && r=pass || r=fail
-  echo "RESULT $1 $r"; grep -E 'Test Failed|Error During|Expression' out-$1.txt | sort | uniq -c | head -8
+  echo "RESULT $1 $r" | tee -a results.txt; grep -E 'Test Failed|Error During|Expression' out-$1.txt | sort | uniq -c | head -8
 }
 git worktree add -q -f --detach /tmp/m $C3
 julia --project=/tmp/e -e 'using Pkg; Pkg.develop(PackageSpec(path="/tmp/m")); Pkg.add("GenericLinearAlgebra")' > /dev/null 2>&1
 run full $C3
+head -n 60 out-full.txt | cut -c1-250
+grep -q "RESULT full pass" results.txt || exit 1
 run base $C0
 run commit1 $C1
 run commit2 $C2

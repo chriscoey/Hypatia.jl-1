@@ -1,9 +1,10 @@
 using Test, LinearAlgebra
 import Hypatia
-import Hypatia.Solvers, Hypatia.Cones, Hypatia.Models
-const Cone = Cones.Cone
+import Hypatia.Solvers
+import Hypatia.Cones
+import Hypatia.Cones.Cone
 println(pathof(Hypatia))
-all_reals = (Float64, Float32, BigFloat)
+all_reals = [Float32, Float64, BigFloat]
 @testset "all" begin
     @testset "step search, $T" for T in all_reals
         # solver at the initial point for minimizing 0 over nonnegative rows
@@ -55,7 +56,9 @@ all_reals = (Float64, Float32, BigFloat)
         end
         # the partition of the rows into cones does not matter
         z = T[fill(1.4, 8); fill(0.6, 8)]
-        @test all(dims -> is_accepted(dims, z, one(T)), ([16], [8, 8], [4, 12], fill(1, 16)))
+        for dims in ([16], [8, 8], [4, 12], fill(1, 16))
+            @test is_accepted(dims, z, one(T))
+        end
         # the proximity of each row and of τ and κ is below 1
         @test is_accepted([2], T[1.995, 0.005], one(T))
         @test is_accepted([2], T[0.5, 0.505], T(1.995))
