@@ -28,10 +28,10 @@ function apply_lhs(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
 
     # A'*y + G'*z + c*tau
     copyto!(res.x, model.c)
-    mul!(res.x, model.G', dir.z, true, tau_dir)
+    mul!(res.x, solver.G_prod', dir.z, true, tau_dir)
     # -G*x + h*tau - s
     @. res.z = model.h * tau_dir - dir.s
-    mul!(res.z, model.G, dir.x, -1, true)
+    mul!(res.z, solver.G_prod, dir.x, -1, true)
     # -c'*x - b'*y - h'*z - kap
     res.tau[] = -dot(model.c, dir.x) - dot(model.h, dir.z) - kap_dir
     # if p = 0, ignore A, b, y
@@ -95,7 +95,7 @@ function solve_system(
     # lift to get s and kap
     # s = -G*x + h*tau - zrhs
     @. sol.s = model.h * tau - rhs.z
-    mul!(sol.s, model.G, sol.x, -1, true)
+    mul!(sol.s, solver.G_prod, sol.x, -1, true)
 
     # kap = -mu/taubar^2*tau + kaprhs
     taubar = solver.point.tau[]

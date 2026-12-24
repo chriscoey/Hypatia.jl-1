@@ -274,7 +274,7 @@ function load(
     function symindef_mul(b::AbstractVector, a::AbstractVector)
         # x part
         @views mul!(b[x_idxs], model.A', a[y_idxs])
-        @views mul!(b[x_idxs], model.G', a[z_idxs], true, true)
+        @views mul!(b[x_idxs], solver.G_prod', a[z_idxs], true, true)
         # y part
         @views mul!(b[y_idxs], model.A, a[x_idxs])
         # z part
@@ -284,7 +284,7 @@ function load(
                 (Cones.use_dual_barrier(cone_k) ? Cones.hess_prod! : Cones.inv_hess_prod!)
             @views prod_fun(b[z_rows_k], a[z_rows_k], cone_k)
         end
-        @views mul!(b[z_idxs], model.G, a[x_idxs], true, -one(T))
+        @views mul!(b[z_idxs], solver.G_prod, a[x_idxs], true, -one(T))
         return b
     end
 
