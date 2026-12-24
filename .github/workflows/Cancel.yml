@@ -1,0 +1,20 @@
+name: Cancelled coefficients
+on:
+  push:
+    branches: ['scratch/ci-cancel']
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          for x in master=5f630084 near=ecab3bd4 margins=75b97986 cert=e9c7aef1; do
+            v=${x%=*}; git worktree add --detach $RUNNER_TEMP/$v ${x#*=} > /dev/null 2>&1
+            julia --project=$RUNNER_TEMP/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add("JuMP"); Pkg.add("MathOptInterface")' $RUNNER_TEMP/$v > pkg.log 2>&1 || (cat pkg.log; exit 1)
+            echo "=== $v"; julia --project=$RUNNER_TEMP/env-$v scratch/cancel.jl > out.txt 2>&1 || (cat out.txt; exit 1); grep RESULT out.txt
+          done
