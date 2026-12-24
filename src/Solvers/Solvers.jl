@@ -314,7 +314,7 @@ mutable struct Solver{T <: Real}
             tol_illposed = default_tol_tight
         end
         if isnothing(near_factor)
-            near_factor = eps(T)^(-default_tol_power / 2)
+            near_factor = 1000
         end
         solver = new{T}()
 
@@ -838,11 +838,12 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     tau = solver.point.tau[]
 
     # check optimality
-    if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
-        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt)
+    relax(tol::T) = min(near_factor * tol, max(tol, sqrt(tol)))
+    if max(m.x_feas, m.y_feas, m.z_feas) <= relax(solver.tol_feas)
+        is_abs_opt = (m.gap <= relax(solver.tol_abs_opt))
         worst_gap = min(m.gap * tau, abs(primal_obj_t - dual_obj_t))
         max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
+        is_rel_opt = (worst_gap <= relax(solver.tol_rel_opt) * max_tau_obj)
         if is_abs_opt || is_rel_opt
             return (near ? NearOptimal : Optimal)
         end
