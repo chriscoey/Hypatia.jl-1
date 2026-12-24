@@ -416,10 +416,7 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     (; point, result, measures) = solver
     tau = point.tau[]
 
-    if tau <= 0 || any(isnan, point.vec)
-        result.vec .= NaN
-        return
-    end
+    (tau <= 0 || any(isnan, point.vec)) && return # there is no result
 
     # a solution is normalized by tau, but a certificate is not
     is_solution = !in(solver.status, infeas_statuses)
