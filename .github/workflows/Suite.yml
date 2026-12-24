@@ -33,7 +33,7 @@ jobs:
           for v in new old; do
             [ $v = new ] && src=$PWD || src=/tmp/old
             cp -r examples /tmp/env-$v; julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials", "MathOptInterface"])' $src > pkg.log 2>&1 || (cat pkg.log; exit 1)
-            echo "=== $v"; julia --project=/tmp/env-$v scratch/runsets.jl test/runnativetests.jl "certificates of;near tolerances;inconsistent equalities with" 2>&1 | grep -A 2 "Failed at\|Error During\|Summary\|native tests\|  certificates\|  near\|  inconsistent" | head -150 || true
+            echo "=== $v"; julia --project=/tmp/env-$v scratch/runsets.jl test/runnativetests.jl "certificates;near tolerances;inconsistent equalities with" 2>&1 | grep -A 2 "Failed at\|Error During\|Summary\|native tests\|  certificates\|  near\|  inconsistent" | head -150 || true
             julia --project=/tmp/env-$v scratch/runsets.jl test/runmoitests.jl "certificates of" 2>&1 | grep -A 2 "Failed at\|Error During\|Summary\|  certificates" | head -60 || true
           done
   format:
