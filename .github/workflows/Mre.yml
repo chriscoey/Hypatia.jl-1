@@ -1,0 +1,33 @@
+name: Examples of the descriptions
+on:
+  push:
+    branches: ['scratch/ci-certificates-3']
+env:
+  VERSIONS: base=e72d7c92 cap=958b3971 ill=0525f7f7 int=1ce54900 cert=bd213d06
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: {OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: one checkout and one environment for each version
+        run: |
+          for x in $VERSIONS; do git worktree add --detach /tmp/src/${x%=*} ${x#*=}; done
+          cp -r examples /tmp/env-base
+          julia --project=/tmp/env-base -e 'using Pkg; Pkg.develop(PackageSpec(path="/tmp/src/base")); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' > pkg.log 2>&1 || (cat pkg.log; exit 1)
+          for x in $VERSIONS; do
+            v=${x%=*}
+            [ $v = base ] || (cp -r /tmp/env-base /tmp/env-$v; sed -i "s#/tmp/src/base#/tmp/src/$v#" /tmp/env-$v/*.toml)
+            julia --project=/tmp/env-$v -e 'using Hypatia; pathof(Hypatia) == "/tmp/src/$(ARGS[1])/src/Hypatia.jl" || exit(1)' $v
+          done
+      - name: examples and table
+        run: |
+          for x in $VERSIONS; do v=${x%=*}; echo "=== $v"; for f in near illposed certificates table; do julia --project=/tmp/env-$v scratch/examples/$f.jl > out.txt 2>&1 || (cat out.txt; exit 1); grep RESULT out.txt; done; done
+      - name: multiples of interior points of the cones
+        if: always()
+        run: |
+          for v in ill int; do echo "=== $v"; julia --project=/tmp/env-$v scratch/examples/cones.jl > out.txt 2>&1 || (cat out.txt; exit 1); grep "RESULT\|^throw" out.txt; done

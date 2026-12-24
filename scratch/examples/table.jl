@@ -1,0 +1,20 @@
+using JuMP, Hypatia; println("== ", pathof(Hypatia))
+function run(name, build; T = Float64, kw...)
+    model = GenericModel{T}(() -> Hypatia.Optimizer{T}(; verbose = false, kw...)); x = build(model); optimize!(model)
+    println("RESULT table | ", rpad(name, 34), raw_status(model), " ", termination_status(model), " ", barrier_iterations(model), "  ", has_values(model) ? value.(x) : nothing)
+end
+run("cost 1e12, SOC", m -> (@variable(m, x[1:2]); @constraint(m, [1, x[1] + x[2], 1 - x[2]] in SecondOrderCone()); @objective(m, Max, 1e12 * x[1]); x))
+run("weakly infeasible SDP", m -> (@variable(m, x); @constraint(m, [x 1; 1 0] in PSDCone()); x))
+run("gap SDP", m -> (@variable(m, x[1:2]); @constraint(m, [0 x[1] 0; x[1] x[2] 0; 0 0 1 + x[1]] in PSDCone()); @objective(m, Min, x[1]); x))
+for M in (1e4, 1e5, 1e6, 1e7)
+    run("x1 <= M x2, x2 <= M $M", m -> (@variable(m, x[1:2] >= 0); @constraint(m, x[1] <= M * x[2]); @constraint(m, x[2] <= M); @objective(m, Max, x[1]); x))
+end
+run("1e10 x, 1e-5 x <= 1e-5", m -> (@variable(m, x); @constraint(m, 1e-5 * x <= 1e-5); @objective(m, Max, 1e10 * x); x))
+run("1e10 x, x <= 1", m -> (@variable(m, x); @constraint(m, x <= 1); @objective(m, Max, 1e10 * x); x))
+run("1e-6 x >= 1e6, x >= 0", m -> (@variable(m, x >= 0); @constraint(m, 1e-6 * x >= 1e6); @objective(m, Min, x); x))
+run("1e-18 row", m -> (@variable(m, x[1:4]); @constraint(m, x[1] + 2x[2] + 3x[3] + 4x[4] == 4); @constraint(m, 1e-18 * x[1] >= 0); @constraint(m, x[2:4] .>= 0); @objective(m, Min, sum(x)); x))
+run("dual: 1e-6 z1 + z2 = 1", m -> (@variable(m, z[1:2] >= 0); @constraint(m, 1e-6 * z[1] + z[2] == 1); @objective(m, Max, 1e6 * z[1]); z))
+run("dual: z1 + z2 = 1", m -> (@variable(m, z[1:2] >= 0); @constraint(m, z[1] + z[2] == 1); @objective(m, Max, 1e12 * z[1]); z))
+for k in (0, 1, 1000)
+    run("Float32 x >= 10, limit $k", m -> (@variable(m, x); @constraint(m, x >= 10); @objective(m, Min, x); x); T = Float32, iter_limit = k)
+end

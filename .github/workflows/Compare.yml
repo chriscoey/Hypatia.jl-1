@@ -1,7 +1,5 @@
 name: Compare statuses
-on:
-  push:
-    branches: ['scratch/ci-certificates-3']
+on: workflow_dispatch # the run for the first commit of this branch is complete
 env:
   # cap, ill, int and cert are the states after each commit; old is the last state on the earlier main loop, which should
   # give the same results as cert
