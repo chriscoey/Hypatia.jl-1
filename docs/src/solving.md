@@ -49,6 +49,8 @@ Solvers.get_dual_obj(solver)
 Solvers.get_x(solver)
 ```
 
+After changing `A` or `G` in place, load the model again.
+
 ## MathOptInterface and JuMP
 
 ```@meta

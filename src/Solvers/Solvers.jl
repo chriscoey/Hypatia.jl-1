@@ -575,6 +575,13 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
 
     solver.time_loadsys = @elapsed load(solver.syssolver, solver)
 
+    # from here on, G is only multiplied by vectors, which is faster with a sparse matrix if
+    # at most 5% of the entries are nonzero
+    G = model.G
+    if G isa Matrix{T} && count(!iszero, G) <= length(G) / 20
+        model.G = sparse(G)
+    end
+
     solver.x_residual = zero(model.c)
     solver.y_residual = zero(model.b)
     solver.z_residual = zero(model.h)
