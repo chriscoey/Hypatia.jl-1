@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         s:
-          - {n: "first_81", insts: "81 119", v: "first=d79419c4e67ccc20dc99d33cbc18c4996fd22131 second=a9a615ea7324fb771f8a99b2dd8a05e334afad5c"}
+          - {n: "small", insts: "", v: "base=5f630084041627d1023794a205a24544404b251a first=d79419c4e67ccc20dc99d33cbc18c4996fd22131 second=a9a615ea7324fb771f8a99b2dd8a05e334afad5c"}
     env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "${{ matrix.s.v }}", ITER_LIMIT: 15}
     steps:
       - uses: actions/checkout@v7
@@ -23,7 +23,7 @@ jobs:
           mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt
           for spec in $SPECS; do
             v=${spec%%=*}; git worktree add -q -f --detach /tmp/src-$v ${spec#*=}; cp -r examples /tmp/env-$v
-            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v >> rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add("LinearMaps")' /tmp/src-$v >> rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
           done
       - name: solve
         run: |
