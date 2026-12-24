@@ -108,23 +108,25 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     end
 
     if iszero(alpha) && searcher.guar
-        if searcher.wide && !is_safe
-            isempty(searcher.safe) && return false
+        # the short step from the current iterate, then from the stored one, where it is known to
+        # be good; it says nothing about the length of the next step, so search from the top again
+        stepper.unadj_only = true
+        searcher.fallback = true
+        searcher.log_alpha = zero(T)
+        short_alpha = inv(10 * sqrt(searcher.nup1))
+        if try_alpha(short_alpha, point, model, stepper)
+            alpha = short_alpha
+        elseif searcher.wide && !is_safe && !isempty(searcher.safe)
             searcher.restores += 1
-            searcher.mu_now = zero(T) # another iterate, and its step is known to be good
             copyto!(point.vec, searcher.safe[1])
             copyto!(dir_pred.vec, searcher.safe[2])
             copyto!(dir_cent.vec, searcher.safe[3])
+            try_alpha(short_alpha, point, model, stepper) && (alpha = short_alpha)
         end
-        stepper.unadj_only = true
-        stepper.searcher.fallback = true
-        alpha = inv(10 * sqrt(stepper.searcher.nup1))
-        if !try_alpha(alpha, point, model, stepper)
-            stepper.prev_alpha = zero(T)
+        if iszero(alpha)
+            stepper.prev_alpha = alpha
             return false
         end
-        # the short step says nothing about the next one, so search again from the top
-        stepper.searcher.log_alpha = zero(T)
     elseif iszero(alpha)
         # recover
         solver.verbose && println("trying combined without adjustment")
