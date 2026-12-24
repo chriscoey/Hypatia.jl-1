@@ -28,7 +28,7 @@ jobs:
           - {n: 15, insts: "100 123 69 62 34 83 52 82 137 16 91"}
           - {n: 16, insts: "4 135 45 55 145 116 3 59 122 129 90 54"}
           - {n: 17, insts: "31 46 2 65 141 51 93 72 77 67 17 53"}
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "base=2a1fd587c8f302ac707c5641fe82d17b61036d7d E=4b183d2a98a4c555141bd5c5fcc9a63bb557405d S=19e0358dd9ab407ff5433f61ecda66d47f112ff6 again=2a1fd587c8f302ac707c5641fe82d17b61036d7d"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "base=2a1fd587c8f302ac707c5641fe82d17b61036d7d E=21737cf3559f0d2532dc2050b96e4add92fcd6da S=167a1e13dd8a62eef03e0331cc481be9faa015b2 again=2a1fd587c8f302ac707c5641fe82d17b61036d7d"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
