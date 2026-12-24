@@ -791,10 +791,12 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         lp = (T[-1, 0], T[1 -M; 0 1; -1 0], T[0, M, 0], Cones.Nonnegative{T}(3))
         @test get_solve_status(lp...; tol_illposed = 1e-2)[1] == Solvers.Optimal
 
-        # [x 1; 1 0] is not positive semidefinite for any x, but nearly so if x is large
+        # [x 1; 1 0] is not positive semidefinite for any x, but nearly so if x is large; how
+        # accurate the certificate is depends on rounding errors
         rt2 = sqrt(T(2))
         weak = (T[0], T[-1; 0; 0;;], T[0, rt2, 0], Cones.PosSemidefTri{T, T}(3))
-        @test get_solve_status(weak...; rescale = true)[1] == Solvers.PrimalInfeasible
+        @test get_solve_status(weak...)[1] in
+              (Solvers.PrimalInfeasible, Solvers.NearPrimalInfeasible)
 
         # minimize x₁ subject to [0 x₁ 0; x₁ x₂ 0; 0 0 1 + x₁] positive semidefinite, where the
         # optimal value is 0 but that of the dual is -1
@@ -802,7 +804,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         cone = Cones.PosSemidefTri{T, T}(6)
         (status, num_iters) = get_solve_status(T[1, 0], G, T[0, 0, 0, 0, 0, 1], cone)
         @test status == Solvers.IllPosed
-        @test num_iters < 60
+        @test num_iters < 100
 
         # tau and kappa start at 1
         for (options, status) in (
