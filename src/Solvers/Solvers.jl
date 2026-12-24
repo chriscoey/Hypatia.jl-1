@@ -840,6 +840,9 @@ function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
     return improv
 end
 
+# attempts, failed attempts and seconds of the second test, only for a comparison
+const CHECKS = zeros(3)
+
 # status from a test that the current iterate passes for the preprocessed model and, if it is a
 # certificate, that the result recovered from it passes for the loaded model, or nothing
 function tested_status(
@@ -852,11 +855,14 @@ function tested_status(
     isnothing(status) && return nothing
     in(status, certificate_statuses) || return status
 
+    start = time_ns()
     recover_result(solver, !in(status, certificate_statuses))
     residuals = zero.((orig_model.c, orig_model.b, orig_model.h))
     scales = feas_scales(orig_model)
     measures = calc_measures(orig_model, result, residuals, scales, solver.mu)
-    return (test(solver, result, measures; near) == status ? status : nothing)
+    status2 = test(solver, result, measures; near)
+    CHECKS .+= (1, status2 != status, (time_ns() - start) / 1e9)
+    return (status2 == status ? status : nothing)
 end
 
 # status if the point is an optimal solution or a certificate of infeasibility, with relaxed
