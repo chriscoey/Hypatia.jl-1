@@ -26,7 +26,9 @@ mutable struct StepSearcher{T <: Real}
     safe::Vector{Vector{T}}
     restores::Int
     steps::Int
-    gate::Bool # accept only if mu falls by at least half of the step length
+    # accept only if mu (:mu), or the square of the residual factor over mu (:rel), falls by at
+    # least half of the step length
+    gate::Symbol
     mu_now::T
     alpha_now::T
     gate_rejects::Int
@@ -67,7 +69,7 @@ mutable struct StepSearcher{T <: Real}
         guar::Bool = false,
         wide::Bool = false,
         inject::Int = 0,
-        gate::Bool = false,
+        gate::Symbol = :none,
         stop::Symbol = :old,
     ) where {T <: Real}
         cones = model.cones
@@ -243,7 +245,11 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
         (szk[k] > 0) || return reject(searcher, 2)
     end
     mu = (sum(szk) + taukap) / searcher.nup1
-    if searcher.gate && searcher.mu_now > 0 && mu > (1 - searcher.alpha_now / 2) * searcher.mu_now
+    alpha = searcher.alpha_now
+    if searcher.mu_now > 0 && !searcher.fallback && (
+        (searcher.gate == :mu && mu > (1 - alpha / 2) * searcher.mu_now) ||
+        (searcher.gate == :rel && mu * (1 - alpha / 2) < abs2(1 - alpha) * searcher.mu_now)
+    )
         searcher.gate_rejects += 1
         return false
     end

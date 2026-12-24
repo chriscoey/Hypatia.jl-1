@@ -37,10 +37,12 @@ const VARIANTS = [
     "phid2" => (; rule = :phi, search = :shift, damp = 2),
     "merit" => (; rule = :phi, search = :merit, prox_bound = Inf),
     "w" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true),
-    "wg" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = true),
+    "wg" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :mu),
     "wsum" => (; rule = :sum, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true),
     "wphi" => (; rule = :phi, search = :shift, guar = true, stop = :half, wide = true),
-    "winj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = true, inject = 4),
+    "wq" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :rel),
+    "wqinj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :rel, inject = 4),
+    "winj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :mu, inject = 4),
     "g50" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true),
     "g50s" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true, stop = :half),
     "g38s" => (; rule = :sum, search = :shift, prox_bound = :narrow, guar = true, stop = :half),
@@ -226,6 +228,13 @@ function progress(name, variant, status, solver)
     log = Solvers.progress_log
     s = solver.stepper.searcher
     println("SAFE,$name,$variant,$status,restores=$(s.restores),fallback=", count(l -> l.mode == "comb", s.log), ",steps=$(s.steps),gate=$(s.gate_rejects)")
+    # accepted steps on the main curve for which mu, or the residual factor squared over mu, does
+    # not fall by half of the step length, and the smallest tau kappa / mu
+    main = filter(l -> l.mode == "comb-adj", s.log)
+    viol_mu = count(l -> l.mu_cand > (1 - l.alpha / 2) * l.mu, main)
+    viol_rel = count(l -> l.mu_cand * (1 - l.alpha / 2) < abs2(1 - l.alpha) * l.mu, main)
+    taukap = isempty(s.log) ? NaN : Float64(minimum(l.tau * l.kap / l.mu for l in s.log))
+    println("GATE,$name,$variant,$status,$(length(main)),$viol_mu,$viol_rel,$taukap,$(s.gate_rejects)")
     println("PROG,$name,$variant,$status,$(length(log)),", count(p -> p[1] < p[2] / 2, log), ",",
         longest(p -> p[1] < p[2] / 2), ",", longest(p -> p[1] < 1e-3), ",", isempty(log) ? 0 : minimum(last, log))
 end
