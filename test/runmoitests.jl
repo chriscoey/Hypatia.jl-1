@@ -391,6 +391,10 @@ end
         MOI.optimize!(opt)
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
         @test MOI.get(opt, MOI.VariablePrimal(), index_map[x]) ≈ 4 rtol = 1e-6
+
+        MOI.empty!(opt)
+        @test MOI.get(opt, MOI.ResultCount()) == 0
+        @test MOI.get(opt, MOI.BarrierIterations()) == 0
     end
 
     @testset "discarded iterate then modify and solve" begin
@@ -415,6 +419,28 @@ end
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
         @test MOI.get(opt, MOI.ResultCount()) == 1
         @test MOI.get(opt, MOI.VariablePrimal(), index_map[x]) ≈ 2 rtol = 1e-6
+    end
+
+    @testset "NaN or infinite data" begin
+        (src, x, ci) = lp_src()
+        opt = Hypatia.Optimizer()
+        MOI.set(opt, MOI.Silent(), true)
+        index_map = MOI.copy_to(opt, src)
+        for constant in (NaN, -2.0, -Inf, -3.0)
+            MOI.modify(opt, index_map[ci], MOI.VectorConstantChange([constant]))
+            MOI.optimize!(opt)
+            if isfinite(constant)
+                @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+                x_val = MOI.get(opt, MOI.VariablePrimal(), index_map[x])
+                @test x_val ≈ -constant rtol = 1e-6
+            else
+                @test MOI.get(opt, MOI.TerminationStatus()) == MOI.INVALID_MODEL
+                @test MOI.get(opt, MOI.RawStatusString()) == "NonfiniteData"
+                @test MOI.get(opt, MOI.ResultCount()) == 0
+                @test MOI.get(opt, MOI.PrimalStatus()) == MOI.NO_SOLUTION
+                @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
+            end
+        end
     end
 
     @testset "optimize again without the dense model option" begin
