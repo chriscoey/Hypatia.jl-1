@@ -490,6 +490,9 @@ function is_nearly_exact(solver::Solver{T}, is_primal::Bool) where {T <: Real}
     # the entries of a linear operator are not available
     (A isa AbstractMatrix && G isa AbstractMatrix) || return true
     recover_result(solver, false)
+    # only for the comparison: the other two rules
+    rule = get(ENV, "HYPATIA_RULE", "scaled")
+    rule in ("row", "plain") && return other_rule(solver, is_primal, A, G, rule)
     # keep any wider entry type, but an abstract one may have no zero
     concrete(M) = (isconcretetype(eltype(M)) ? M : convert(AbstractMatrix{T}, M))
     return is_nearly_exact(solver, is_primal, concrete(A), concrete(G))
@@ -529,4 +532,32 @@ function is_nearly_exact(solver::Solver{T}, is_primal::Bool, A, G) where {T <: R
 
     # the same tolerance for a near certificate, since 1000 times it exceeds 1 in Float32
     return obj > 0 && res <= sqrt(sqrt(eps(T))) * multiplier < Inf
+end
+
+# rule "row": each residual relative to the largest entry of its column (primal) or row (dual infeasibility) of the
+# loaded data, where a zero row of G takes the largest entry of the rows of its cone; rule "plain": just relative to
+# the largest entry of the certificate
+function other_rule(solver::Solver{T}, is_primal::Bool, A, G, rule::String) where {T <: Real}
+    (; c, b, h, cone_idxs) = solver.orig_model
+    (; x, y, z, s) = solver.result
+    if is_primal
+        obj = -dot(b, y) - dot(h, z)
+        res = A' * y + G' * z
+        sizes = max.(absmaxima(A, 1, zero(T)), absmaxima(G, 1, zero(T)))
+        multiplier = max(norm(y, Inf), norm(z, Inf))
+    else
+        obj = -dot(c, x)
+        res = vcat(A * x, G * x + s)
+        G_rows = absmaxima(G, 2, zero(T))
+        for idxs in cone_idxs
+            rows = view(G_rows, idxs)
+            size_k = maximum(rows)
+            replace!(rows, 0 => (iszero(size_k) ? T(Inf) : size_k))
+        end
+        sizes = vcat(absmaxima(A, 2, zero(T)), G_rows)
+        multiplier = norm(x, Inf)
+    end
+    rule == "plain" && (sizes = fill!(similar(sizes), 1))
+    tol = sqrt(sqrt(eps(T))) * multiplier
+    return obj > 0 && all(abs(r) <= tol * size for (r, size) in zip(res, sizes))
 end
