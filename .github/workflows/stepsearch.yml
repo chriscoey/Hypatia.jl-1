@@ -11,20 +11,20 @@ jobs:
       fail-fast: false
       matrix:
         s:
-          - {n: "small", f: "part2", v: "max g50s d1 d2 d99 phid1 phid2"}
-          - {n: "exact-1", f: "part3", v: "max shift g50s phis merit g38s d1"}
-          - {n: "exact-2", f: "part3", v: "max shift50 phis50 maxshift g50r5 d2 d99 phid1"}
-          - {n: "rounding", f: "part4", v: "max g50s d1 d2 merit"}
-          - {n: "native-1", f: "part5", v: "max d1 d2 d99"}
-          - {n: "p119", f: "part6", v: "d1 d2 phid1", i: "119", k: "0 1 2 3 4 5 6 7 8 9 10"}
-          - {n: "p124", f: "part6", v: "d1", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
-          - {n: "std-1", f: "part6", v: "max g50s d1 d2 d99 phid1 phid2", i: "1 3 8 12 13 14 15 16 17 18 24 25 27 28", k: "0"}
-          - {n: "std-2", f: "part6", v: "max g50s d1 d2 d99 phid1 phid2", i: "29 32 33 34 35 36 37 41 42 44 47 48 49 51", k: "0"}
-          - {n: "std-3", f: "part6", v: "max g50s d1 d2 d99 phid1 phid2", i: "52 53 54 56 59 60 63 66 67 70 71 72 74 76", k: "0"}
-          - {n: "std-4", f: "part6", v: "max g50s d1 d2 d99 phid1 phid2", i: "77 78 79 82 87 90 91 93 94 96 98 99 103 104", k: "0"}
-          - {n: "std-5", f: "part6", v: "max g50s d1 d2 d99 phid1 phid2", i: "106 107 109 110 111 112 113 114 115 117 118 119 120 121", k: "0"}
-          - {n: "std-6", f: "part6", v: "max g50s d1 d2 d99 phid1 phid2", i: "122 126 127 128 129 130 131 133 134 137 138 139 142 144", k: "0"}
-          - {n: "medium", f: "part6", v: "max g50s d1 d2 d99 phid1 phid2", i: "43 50 102 125 9 132", k: "0"}
+          - {n: "small", f: "part2", v: "max w winj wsum"}
+          - {n: "exact", f: "part3", v: "max w winj wsum"}
+          - {n: "rounding", f: "part4", v: "max w"}
+          - {n: "scale", f: "part7", v: "max w wsum"}
+          - {n: "native-1", f: "part5", v: "max w winj wsum"}
+          - {n: "p119", f: "part6", v: "w wsum maxrow", i: "119", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "p124", f: "part6", v: "w", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "std-1", f: "part6", v: "max w winj wsum", i: "1 3 8 12 13 14 15 16 17 18 24 25 27 28", k: "0"}
+          - {n: "std-2", f: "part6", v: "max w winj wsum", i: "29 32 33 34 35 36 37 41 42 44 47 48 49 51", k: "0"}
+          - {n: "std-3", f: "part6", v: "max w winj wsum", i: "52 53 54 56 59 60 63 66 67 70 71 72 74 76", k: "0"}
+          - {n: "std-4", f: "part6", v: "max w winj wsum", i: "77 78 79 82 87 90 91 93 94 96 98 99 103 104", k: "0"}
+          - {n: "std-5", f: "part6", v: "max w winj wsum", i: "106 107 109 110 111 112 113 114 115 117 118 119 120 121", k: "0"}
+          - {n: "std-6", f: "part6", v: "max w winj wsum", i: "122 126 127 128 129 130 131 133 134 137 138 139 142 144", k: "0"}
+          - {n: "medium", f: "part6", v: "max w winj wsum", i: "43 50 102 125 9 132", k: "0"}
     env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, VARIANTS: "${{ matrix.s.v }}", INSTANCES: "${{ matrix.s.i }}", KS: "${{ matrix.s.k }}", REPO: "${{ github.workspace }}"}
     steps:
       - uses: actions/checkout@v7

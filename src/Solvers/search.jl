@@ -21,6 +21,11 @@ mutable struct StepSearcher{T <: Real}
     guar::Bool # one fallback, the short step with a guarantee, instead of three
     stop::Symbol # old, or half: slow if the improvement is below half of the step length
     fallback::Bool
+    wide::Bool # fall back to the short step from the last iterate with a sum below 1/4
+    inject::Int # reject the main search in every such iteration, to test the fallback
+    safe::Vector{Vector{T}}
+    restores::Int
+    steps::Int
     damp::T # centring part (1 - alpha) / (1 + damp * D) for the current distance D
 
     szk::Vector{T}
@@ -56,6 +61,8 @@ mutable struct StepSearcher{T <: Real}
         alpha_top::T = T(0.9999),
         damp::Real = 0,
         guar::Bool = false,
+        wide::Bool = false,
+        inject::Int = 0,
         stop::Symbol = :old,
     ) where {T <: Real}
         cones = model.cones
@@ -72,6 +79,10 @@ mutable struct StepSearcher{T <: Real}
         searcher.guar = guar
         searcher.stop = stop
         searcher.fallback = false
+        searcher.wide = wide
+        searcher.inject = inject
+        searcher.safe = Vector{T}[]
+        searcher.restores = searcher.steps = 0
         searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
         searcher.nup1 = T(model.nu + 1)

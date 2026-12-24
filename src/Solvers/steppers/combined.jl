@@ -93,9 +93,27 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     # search with combined directions and adjustments
     stepper.unadj_only = stepper.cent_only = false
     stepper.searcher.fallback = false
+    searcher = stepper.searcher
+    searcher.steps += 1
+    is_safe = (searcher.d_now <= T(1) / 2)
+    # the initial iterate is on the central path unless the study changes it
+    (searcher.steps == 1 && !isnothing(start_hook[])) && (is_safe = false)
+    if searcher.wide && is_safe
+        searcher.safe = [copy(point.vec), copy(dir_pred.vec), copy(dir_cent.vec)]
+    end
     solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
+    if searcher.inject > 0 && searcher.steps % searcher.inject == 0
+        alpha = zero(T)
+    end
 
-    if iszero(alpha) && stepper.searcher.guar
+    if iszero(alpha) && searcher.guar
+        if searcher.wide && !is_safe
+            isempty(searcher.safe) && return false
+            searcher.restores += 1
+            copyto!(point.vec, searcher.safe[1])
+            copyto!(dir_pred.vec, searcher.safe[2])
+            copyto!(dir_cent.vec, searcher.safe[3])
+        end
         stepper.unadj_only = true
         stepper.searcher.fallback = true
         alpha = inv(10 * sqrt(stepper.searcher.nup1))

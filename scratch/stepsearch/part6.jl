@@ -20,7 +20,7 @@ for i in parse.(Int, split(ENV["INSTANCES"])), k in parse.(Int, split(ENV["KS"])
         @printf("ROW,%d-%s%s,%s,%s,%d,%d,%d,%d,%.3f,%.3f,%.1e,%s,%s\n", i, example, k == 0 ? "" : "-k$k", v, r.status, r.iters,
             s.trials, s.cone_checks, s.exact_checks, maximum(l.d_sum for l in log), maximum(l.d_max for l in log), r.rel_obj_diff,
             isempty(modes) ? "-" : modes, join(s.reasons, " "))
-        progress("$i-$example-$k", v, r.status)
+        progress("$i-$example-$k", v, r.status, (; stepper))
         l = last(log)
         println("LAST,$i,$k,$v,$(r.status),alpha=$(l.alpha),floor=$(l.floor),mu=$(l.mu_cand),tau=$(l.tau),kap=$(l.kap),dsum=$(l.d_sum)")
     catch err

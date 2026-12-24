@@ -36,6 +36,10 @@ const VARIANTS = [
     "phid1" => (; rule = :phi, search = :shift, damp = 1),
     "phid2" => (; rule = :phi, search = :shift, damp = 2),
     "merit" => (; rule = :phi, search = :merit, prox_bound = Inf),
+    "w" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true),
+    "wsum" => (; rule = :sum, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true),
+    "wphi" => (; rule = :phi, search = :shift, guar = true, stop = :half, wide = true),
+    "winj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, inject = 4),
     "g50" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true),
     "g50s" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true, stop = :half),
     "g38s" => (; rule = :sum, search = :shift, prox_bound = :narrow, guar = true, stop = :half),
@@ -209,7 +213,7 @@ obj_err(m, solver) =
 
 # iterations that improve by less than half of the step length, the longest run of them, and
 # the longest run of iterations that improve by less than 1e-3
-function progress(name, variant, status)
+function progress(name, variant, status, solver)
     longest(test) = begin
         (best, now) = (0, 0)
         for p in Solvers.progress_log
@@ -219,6 +223,8 @@ function progress(name, variant, status)
         best
     end
     log = Solvers.progress_log
+    s = solver.stepper.searcher
+    println("SAFE,$name,$variant,$status,restores=$(s.restores),fallback=", count(l -> l.mode == "comb", s.log), ",steps=$(s.steps)")
     println("PROG,$name,$variant,$status,$(length(log)),", count(p -> p[1] < p[2] / 2, log), ",",
         longest(p -> p[1] < p[2] / 2), ",", longest(p -> p[1] < 1e-3), ",", isempty(log) ? 0 : minimum(last, log))
 end
@@ -235,7 +241,7 @@ function row(name, variant, solver, err)
         n == 0 ? 0 : Float64(maximum(l.d_sum for l in log)),
         n == 0 ? 0 : Float64(maximum(l.d_max for l in log)), err,
         isempty(modes) ? "-" : modes, join(s.reasons, " "))
-    progress(name, variant, solver.status)
+    progress(name, variant, solver.status, solver)
     flush(stdout)
     return
 end
