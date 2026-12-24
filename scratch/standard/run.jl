@@ -22,7 +22,7 @@ results_path = isempty(ARGS) ? joinpath(@__DIR__, "raw", "bench.csv") : abspath(
 mkpath(dirname(results_path))
 
 # every instance has the same options, so no tolerance is relaxed
-default_options = (verbose = false, iter_limit = 1000, time_limit = 1800, (get(ENV, "DUAL_FORM", "") == "true" ? (; use_dual_form = true) : (;))...)
+default_options = (verbose = false, iter_limit = parse(Int, get(ENV, "ITER_LIMIT", "1000")), time_limit = 1800, (get(ENV, "DUAL_FORM", "") == "true" ? (; use_dual_form = true) : (;))...)
 
 test_insts = Examples.get_test_instances()
 insts = Examples.include(joinpath(@__DIR__, "../../benchmarks/standard/instances.jl"))

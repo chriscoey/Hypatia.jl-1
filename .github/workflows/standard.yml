@@ -11,12 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         s:
-          - {n: "small", insts: ""}
-          - {n: "a", insts: "58 73 65 67 119 120 88"}
-          - {n: "b", insts: "75 69 11 64 139 109 9 145"}
-          - {n: "c", insts: "6 23 22 136 141 140 57 83"}
-          - {n: "d", insts: "68 31 92 61 102 55 89 47"}
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "base=5f630084041627d1023794a205a24544404b251a first=d79419c4e67ccc20dc99d33cbc18c4996fd22131 second=b3c51b7cfabcc784a7b8411fd1112fb5587225ca"}
+          - {n: "first_81", insts: "81 119", v: "first=d79419c4e67ccc20dc99d33cbc18c4996fd22131 second=a9a615ea7324fb771f8a99b2dd8a05e334afad5c"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "${{ matrix.s.v }}", ITER_LIMIT: 15}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
