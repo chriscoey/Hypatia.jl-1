@@ -1,0 +1,33 @@
+name: Column rule
+on:
+  push:
+    branches: ['scratch/ci-columns-rule']
+jobs:
+  rule:
+    name: ${{ matrix.threads }} threads, ${{ matrix.rep }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix: {threads: [1, 4], rep: [1, 2, 3]}
+    env: {OPENBLAS_NUM_THREADS: "${{ matrix.threads }}", JULIA_NUM_THREADS: 1, SPECS: "master=5f630084041627d1023794a205a24544404b251a cols=ddd5e3ce1a10a81b00aaa00884df24bb32525572"}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: environments
+        run: |
+          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; julia --version | tee -a rows/machine.txt
+          for spec in $SPECS; do
+            v=${spec%%=*}; git worktree add -q -f --detach /tmp/src-$v ${spec#*=}
+            julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.precompile()' /tmp/src-$v > pkg.log 2>&1 || { cat pkg.log; exit 1; }
+          done
+      - name: time
+        run: |
+          set -o pipefail
+          for run in 1 2; do for v in master cols; do julia --project=/tmp/env-$v scratch/speed/time_rule.jl rows/rows.csv 2>&1 | tee -a rows/log.txt; done; done
+          julia scratch/speed/rule_table.jl rows/rows.csv | tee rows/table.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "rule-${{ matrix.threads }}-${{ matrix.rep }}", path: rows}
