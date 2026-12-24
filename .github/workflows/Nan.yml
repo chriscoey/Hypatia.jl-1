@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: {version: ['1.13.4', '1.13.5'], os: [macos-latest]}
+      matrix: {version: ['1.13.4'], os: [ubuntu-latest, ubuntu-24.04-arm, macos-14, macos-15, macos-latest]}
     env: {OPENBLAS_NUM_THREADS: 1}
     steps:
       - uses: actions/checkout@v7
