@@ -3,6 +3,8 @@
 #   startx: another starting x; cols: columns and equalities rescaled;
 #   dual: the dualized model, with the barrier kept on the same vector;
 #   plain: the dualized model, with the barrier on its slack (only if all cones are self-dual)
+#   inside: the default stepper with the smaller elimination in the system solver; then every
+#   other stepper with and without that elimination
 # Part 2 (Float64): status and number of iterations of the model and of the dualized model
 using LinearAlgebra, Random, Printf
 const FILE = joinpath(@__DIR__, "..", "..", "test", "nativeinstances.jl")
@@ -46,6 +48,7 @@ function dualized(c::Vector{T}, A, b, G, h) where {T}
 end
 
 const S = Solvers
+include("dualchol.jl") # the smaller elimination inside the system solver
 inconsistent = (S.PrimalInconsistent, S.DualInconsistent)
 function path(data, cones::Vector{Cone{T}}, iters::Int; shift::Bool = false, options...) where {T}
     solver = S.Solver{T}(; verbose = false, rescale = false, options...)
@@ -83,8 +86,8 @@ function compare(ref, other; swap = false)
     return @sprintf("%.0e/%d", d, k - 1)
 end
 
-function outcome(data, cones::Vector{Cone{T}}) where {T}
-    solver = S.Solver{T}(verbose = false, rescale = false)
+function outcome(data, cones::Vector{Cone{T}}; options...) where {T}
+    solver = S.Solver{T}(; verbose = false, rescale = false, options...)
     S.load(solver, Hypatia.Models.Model{T}(data..., cones))
     S.solve(solver)
     return string(S.get_status(solver)), S.get_num_iters(solver)
@@ -96,9 +99,6 @@ others(::Type{T}) where {T} = [
     "pred-noadj" => () -> (; stepper = S.PredOrCentStepper{T}(use_adjustment = false, use_curve_search = false)),
     "comb-shift" => () -> (; stepper = S.CombinedStepper{T}(shift_sched = 1)),
     "comb-sum" => () -> (; stepper = S.CombinedStepper{T}(use_max_prox = false)),
-    "naive" => () -> (; syssolver = S.NaiveDenseSystemSolver{T}(), reduce = false),
-    "naiveelim" => () -> (; syssolver = S.NaiveElimDenseSystemSolver{T}(), reduce = false),
-    "symindef" => () -> (; syssolver = S.SymIndefDenseSystemSolver{T}(), reduce = false),
 ]
 const SWAP = Dict("PrimalInfeasible" => "DualInfeasible", "DualInfeasible" => "PrimalInfeasible",
     "NearPrimalInfeasible" => "NearDualInfeasible", "NearDualInfeasible" => "NearPrimalInfeasible")
@@ -144,17 +144,20 @@ for (i, name) in enumerate(all_names)
         plain = any(has_flag, cones) ? "-" : compare(ref, path(dd, fresh(), 10), swap = true)
         rest = map(others(BigFloat)) do (label, options)
             a = try path((c, A, b, G, h), fresh(), 6; options()...) catch e; nothing end
-            z = try path(dd, flip(fresh()), 6; options()...) catch e; nothing end
-            isnothing(a) || isnothing(z) ? "$label none" : string(label, " ", compare(a, z, swap = true))
+            z = try path((c, A, b, G, h), fresh(), 6; options()..., syssolver = DualChol{BigFloat}(:qr)) catch e; nothing end
+            isnothing(a) || isnothing(z) ? "$label none" : string(label, " ", compare(a, z))
         end
+        inside = compare(ref, path((c, A, b, G, h), fresh(), 10; syssolver = DualChol{BigFloat}(:qr)))
+        rest = ["inside $inside"; rest]
         println("    ", name, ": ", join(rest, ", "))
         (f, fcones) = get_model(name, Float64)
         ffresh() = Cone{Float64}[deepcopy(k) for k in fcones]
         (st, it) = outcome(f, ffresh())
         (dst, dit) = outcome(dualized(f...), flip(ffresh()))
+        inner = outcome(f, ffresh(); syssolver = DualChol{Float64}(:qr))
         dst = get(SWAP, dst, dst)
         println(name, " | ", kinds, " | ", m, " ", d, " | ", join((startx, cols, dual, plain), " "), " | ",
-            st, " ", it, ", ", dst, " ", dit, st == dst ? "" : "  <-- status", " | ", round(time() - t, digits = 1))
+            st, " ", it, ", ", dst, " ", dit, ", inside ", inner..., st == dst == inner[1] ? "" : "  <-- status", " | ", round(time() - t, digits = 1))
     catch e
         println(name, " | ERROR ", first(sprint(showerror, e, catch_backtrace()), 1500))
     end
