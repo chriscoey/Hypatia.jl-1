@@ -863,21 +863,22 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
 end
 
 # status if the current iterate is a certificate that the primal or dual problem has no
-# interior point, with a relaxed tolerance if near, or nothing if it is not; since z and s are
-# inside their cones, 0 = b'y + h'z = s'z for all feasible s if A'y + G'z = 0, and similarly
-# for x and s
+# interior point, with a relaxed tolerance if near, or nothing if it is not. If A'y + G'z = 0
+# and b'y + h'z = 0, then s'z = 0 for all feasible s, and z is in the interior of the dual cone;
+# if z = 0, the primal equalities are dependent. The same holds for x and s and the dual. The
+# comparisons are strict to exclude zero vectors
 function illposed_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
     tol = (near ? solver.near_factor : one(T)) * solver.tol_illposed
     (; point, measures) = solver
     m = measures
 
     yz_norm = max(norm(point.y, Inf), norm(point.z, Inf))
-    if max(m.x_norm_res_t, abs(m.dual_obj_t)) <= tol * yz_norm
+    if max(m.x_norm_res_t, abs(m.dual_obj_t)) < tol * yz_norm
         return (near ? NearPrimalIllPosed : PrimalIllPosed)
     end
 
     xs_norm = max(norm(point.x, Inf), norm(point.s, Inf))
-    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) <= tol * xs_norm
+    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) < tol * xs_norm
         return (near ? NearDualIllPosed : DualIllPosed)
     end
 
