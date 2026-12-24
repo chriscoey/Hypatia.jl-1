@@ -42,6 +42,8 @@ const VARIANTS = [
     "wphi" => (; rule = :phi, search = :shift, guar = true, stop = :half, wide = true),
     "wq" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :rel),
     "wqinj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :rel, inject = 4),
+    "w2" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :rel, once = true),
+    "w2inj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :rel, once = true, inject = 4),
     "winj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = :mu, inject = 4),
     "g50" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true),
     "g50s" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true, stop = :half),

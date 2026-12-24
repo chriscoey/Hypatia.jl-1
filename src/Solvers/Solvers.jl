@@ -666,6 +666,7 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
         Cones.load_point.(model.cones, point.primal_views, irtmu)
         Cones.load_dual_point.(model.cones, point.dual_views)
         Cones.is_feas.(model.cones)
+        Cones.grad.(model.cones)
         return
     end
     Cones.load_point.(model.cones, point.primal_views)

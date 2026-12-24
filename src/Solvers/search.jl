@@ -22,6 +22,7 @@ mutable struct StepSearcher{T <: Real}
     stop::Symbol # old, or half: slow if the improvement is below half of the step length
     fallback::Bool
     wide::Bool # fall back to the short step from the last iterate with a sum below 1/4
+    once::Bool # after going back, keep the sum below 1/4 for the rest of the solve
     inject::Int # reject the main search in every such iteration, to test the fallback
     safe::Vector{Vector{T}}
     restores::Int
@@ -69,6 +70,7 @@ mutable struct StepSearcher{T <: Real}
         guar::Bool = false,
         wide::Bool = false,
         inject::Int = 0,
+        once::Bool = false,
         gate::Symbol = :none,
         stop::Symbol = :old,
     ) where {T <: Real}
@@ -88,6 +90,7 @@ mutable struct StepSearcher{T <: Real}
         searcher.fallback = false
         searcher.wide = wide
         searcher.inject = inject
+        searcher.once = once
         searcher.safe = Vector{T}[]
         searcher.restores = searcher.steps = 0
         searcher.gate = gate

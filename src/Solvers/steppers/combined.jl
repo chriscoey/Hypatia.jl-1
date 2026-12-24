@@ -118,6 +118,11 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
             alpha = short_alpha
         elseif searcher.wide && !is_safe && !isempty(searcher.safe)
             searcher.restores += 1
+            if searcher.once
+                searcher.rule = :sum
+                searcher.use_max_prox = false
+                searcher.prox_bound = T(1) / 2
+            end
             copyto!(point.vec, searcher.safe[1])
             copyto!(dir_pred.vec, searcher.safe[2])
             copyto!(dir_cent.vec, searcher.safe[3])
