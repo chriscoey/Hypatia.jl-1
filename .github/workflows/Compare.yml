@@ -1,11 +1,11 @@
 name: Compare statuses
 on:
   push:
-    branches: ['scratch/ci-status-1']
+    branches: ['scratch/ci-status-2']
 env:
-  # E: each status is proved, ill-posed only at the end; from E: L has the default tol_illposed eps^p, K the earlier rule for near
-  # tolerances, S checks for ill-posed models at each iteration
-  VERSIONS: master=2a1fd587 cert=e9c7aef1 E=21737cf3 L=cc52d532 K=6a7f4d04 S=167a1e13
+  # E: each status is proved, ill-posed only at the end; from E: S checks for ill-posed models at each iteration, loaded has the
+  # residuals of certificates of infeasibility in the units of the loaded model
+  ALL: master=2a1fd587 cert=e9c7aef1 E=47c78fc3 S=89f13039 loaded=61f38611
 jobs:
   compare:
     name: ${{ matrix.j.name }}
@@ -15,14 +15,16 @@ jobs:
       fail-fast: false
       matrix:
         j: # the parts <group>-1, <group>-2 are put together at the end
-          - {name: known64-1, run: "known.jl Float64 1:5"}
-          - {name: known64-2, run: "known.jl Float64 6:10"}
-          - {name: known32-1, run: "known.jl Float32 1:5"}
-          - {name: known32-2, run: "known.jl Float32 6:10"}
+          - {name: known64-1, run: "known.jl Float64 1:5", versions: "cert E S loaded"}
+          - {name: known64-2, run: "known.jl Float64 6:10", versions: "cert E S loaded"}
+          - {name: known32-1, run: "known.jl Float32 1:5", versions: "cert E S loaded"}
+          - {name: known32-2, run: "known.jl Float32 6:10", versions: "cert E S loaded"}
           - {name: knownbig-1, run: "known.jl BigFloat 1:1"}
           - {name: knownbig-2, run: "known.jl BigFloat 2:2"}
           - {name: unit64-1, run: "unit.jl Float64"}
           - {name: unit32-1, run: "unit.jl Float32"}
+          - {name: large64-1, run: "large.jl Float64", versions: "master cert E S loaded"}
+          - {name: large32-1, run: "large.jl Float32", versions: "master cert E S loaded"}
           - {name: special64-1, run: "special.jl Float64"}
           - {name: special32-1, run: "special.jl Float32"}
           - {name: struct64-1, run: "structured.jl Float64"}
@@ -39,12 +41,14 @@ jobs:
           - {name: nativebig-2, run: "native.jl . BigFloat 2/2"}
           - {name: examples-1, run: "examples.jl . 1/2"}
           - {name: examples-2, run: "examples.jl . 2/2"}
-    env: {OPENBLAS_NUM_THREADS: 1}
+    env: {OPENBLAS_NUM_THREADS: 1, NAMES: "${{ matrix.j.versions || 'E S loaded' }}"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
       - uses: julia-actions/setup-julia@v3
         with: {version: '1'}
+      - run: |
+          for x in $ALL; do case " master $NAMES " in *" ${x%=*} "*) echo -n "$x ";; esac; done > /tmp/v; echo "VERSIONS=$(cat /tmp/v)" >> $GITHUB_ENV; cat /tmp/v
       - name: one checkout and one environment for each version
         run: |
           for x in $VERSIONS; do git worktree add --detach /tmp/src/${x%=*} ${x#*=}; done
@@ -58,7 +62,7 @@ jobs:
           done
       - name: solve with each version
         run: |
-          for x in $VERSIONS; do echo ${x%=*}; done | xargs -P 5 -I{} sh -c 'julia --project=/tmp/env-{} scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
+          for x in $NAMES; do echo $x; done | xargs -P 5 -I{} sh -c 'julia --project=/tmp/env-{} scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
           head -qn 1 log-*.txt; tail -n 4 log-*.txt; wc -l rows/*/*.txt
       - uses: actions/upload-artifact@v4
         if: always()
