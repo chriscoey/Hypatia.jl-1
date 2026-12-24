@@ -114,21 +114,21 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     G_rows = maxabsmin(G, 2, model.q)
 
     @inbounds solver.c_scale =
-        c_scale = T[sqrt(max(abs(c[j]), A_cols[j], G_cols[j])) for j in eachindex(c)]
+        c_scale = T[sqrt(max(A_cols[j], G_cols[j])) for j in eachindex(c)]
     @inbounds solver.b_scale =
-        b_scale = T[sqrt(max(abs(b[i]), A_rows[i])) for i in eachindex(b)]
+        b_scale = T[sqrt(A_rows[i]) for i in eachindex(b)]
 
     h_scale = solver.h_scale = ones(T, model.q)
     for (k, cone) in enumerate(model.cones)
         idxs = model.cone_idxs[k]
         if cone isa Cones.Nonnegative
             for i in idxs
-                @inbounds h_scale[i] = sqrt(max(abs(h[i]), G_rows[i]))
+                @inbounds h_scale[i] = sqrt(G_rows[i])
             end
         else
             # TODO store single scale value only?
             @inbounds @views h_scale[idxs] .=
-                sqrt(max(maxabsmin(h[idxs]), maxabsmin(G_rows[idxs])))
+                sqrt(maxabsmin(G_rows[idxs]))
         end
     end
 
