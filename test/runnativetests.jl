@@ -972,6 +972,38 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "step search, $T" for T in all_reals
+        # every step length is acceptable at the initial point if the directions are zero
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        data = (zeros(T, 1), zeros(T, 0, 1), T[], ones(T, 2, 1), ones(T, 2))
+        solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0)
+        Solvers.load(solver, Hypatia.Models.Model{T}(data..., cones))
+        Solvers.solve(solver)
+        (point, model, stepper) = (solver.point, solver.model, solver.stepper)
+        (; dir_cent, dir_centadj, dir_pred, dir_predadj, searcher) = stepper
+        for dir in (dir_cent, dir_centadj, dir_pred, dir_predadj)
+            dir.vec .= 0
+        end
+        alphas = searcher.alpha_sched
+        logs = log1p.(-alphas)
+        @test alphas[1] ≈ T(0.9999)
+        @test 0.0005 <= alphas[end] < 0.0005 / 0.75
+        @test all(logs[2:end] ./ logs[1:(end - 1)] .≈ T(0.75))
+        @test Solvers.search_alpha(point, model, stepper) == alphas[1]
+        # the search starts two values above the last step
+        searcher.prev_sched = 10
+        @test Solvers.search_alpha(point, model, stepper) == alphas[8]
+        @test searcher.prev_sched == 8
+        # a failed search does not change where the next one starts
+        point.tau[] *= -1
+        @test iszero(Solvers.search_alpha(point, model, stepper))
+        @test searcher.prev_sched == 8
+        point.tau[] *= -1
+        # a search for a centering step starts from the longest step
+        stepper.cent_only = true
+        @test Solvers.search_alpha(point, model, stepper) == alphas[1]
+    end
+
     @testset "PredOrCentStepper tests" begin
         verbose = true
         println("\nstarting PredOrCentStepper tests (with printing)")
@@ -991,14 +1023,10 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         for inst_name in inst_minimal
             T = Float64
             stepper = Solvers.PredOrCentStepper{T}(;
-                # stepper options
                 use_adjustment = false,
                 use_curve_search = false,
                 max_cent_steps = 8,
                 pred_prox_bound = 0.0332,
-                # searcher options
-                min_prox = 0.0,
-                prox_bound = 0.2844,
             )
             options = (; default_options..., verbose = verbose, stepper = stepper)
             test_instance_solver(inst_name, T, options, "other")

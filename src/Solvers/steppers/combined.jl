@@ -10,8 +10,6 @@ combined predict and center stepper
 =#
 
 mutable struct CombinedStepper{T <: Real} <: Stepper{T}
-    searcher_options::Any
-
     prev_alpha::T
     rhs::Point{T}
     dir::Point{T}
@@ -26,11 +24,7 @@ mutable struct CombinedStepper{T <: Real} <: Stepper{T}
     cent_only::Bool
     unadj_only::Bool
 
-    function CombinedStepper{T}(; searcher_options...) where {T <: Real}
-        stepper = new{T}()
-        stepper.searcher_options = searcher_options
-        return stepper
-    end
+    CombinedStepper{T}() where {T <: Real} = new{T}()
 end
 
 function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
@@ -46,7 +40,7 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     stepper.dir_predadj = Point(model, ztsk_only = true)
     stepper.refinement = Refinement{T}(length(stepper.rhs.vec), solver.max_ref_steps)
 
-    stepper.searcher = StepSearcher{T}(model; stepper.searcher_options...)
+    stepper.searcher = StepSearcher{T}(model)
     stepper.unadj_only = stepper.cent_only = false
 
     return stepper

@@ -9,9 +9,12 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 step distance search helpers for s,z
 =#
 
+# bound on the proximity of every cone: the primal and dual points are interior if it is below 1,
+# but for a proximity d near 1, a centering step is known to help only up to a length of about
+# 1 - d, which must not be shorter than the shortest step to try
+const PROX_BOUND = 0.99
+
 mutable struct StepSearcher{T <: Real}
-    min_prox::T
-    prox_bound::T
     alpha_sched::Vector{T}
 
     szk::Vector{T}
@@ -21,15 +24,9 @@ mutable struct StepSearcher{T <: Real}
     prev_sched::Int
     prox::T
 
-    function StepSearcher{T}(
-        model::Models.Model{T};
-        min_prox::T = T(0.01),
-        prox_bound::T = T(0.99),
-    ) where {T <: Real}
+    function StepSearcher{T}(model::Models.Model{T}) where {T <: Real}
         cones = model.cones
         searcher = new{T}()
-        searcher.min_prox = min_prox
-        searcher.prox_bound = prox_bound
         searcher.alpha_sched = alpha_schedule(T)
         searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
@@ -83,8 +80,6 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     cand = stepper.temp
     szk = searcher.szk
     cones = model.cones
-    min_prox = searcher.min_prox
-    proxsqr_bound = abs2(searcher.prox_bound)
 
     taukap = cand.tau[] * cand.kap[]
     (min(cand.tau[], cand.kap[], taukap) > 0) || return false
@@ -97,21 +92,18 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     # used in the directions
     (0 < mu / cand.tau[] / cand.tau[] < Inf) || return false
 
-    taukap_rel = taukap / mu
-    (taukap_rel < min_prox) && return false
-    taukap_proxsqr = abs2(taukap_rel - 1)
-    (taukap_proxsqr > proxsqr_bound) && return false
+    proxsqr_bound = abs2(T(PROX_BOUND))
+    proxsqr = abs2(taukap / mu - 1)
+    (proxsqr < proxsqr_bound) || return false
 
+    # cheap lower bounds on the proximities; for a nonnegative cone, this is a lower bound on the
+    # sum over the rows, so it is stricter than the check of the largest one below
     for k in eachindex(cones)
         nu_k = searcher.nus[k]
-        sz_rel_k = szk[k] / (mu * nu_k)
-        if (sz_rel_k < min_prox) || (nu_k * abs2(sz_rel_k - 1) > proxsqr_bound)
-            return false
-        end
+        (nu_k * abs2(szk[k] / (mu * nu_k) - 1) < proxsqr_bound) || return false
     end
 
     irtmu = inv(sqrt(mu))
-    proxsqr = taukap_proxsqr
     for k in eachindex(cones)
         proxsqr_k = check_cone_prox(cones[k], k, cand, searcher, irtmu)::T
         (proxsqr_k < proxsqr_bound) || return false
@@ -137,7 +129,7 @@ function check_cone_prox(
 
     (Cones.is_feas(cone_k) && Cones.is_dual_feas(cone_k)) || return T(Inf)
     if searcher.screen_cones[k] &&
-       Cones.proxsqr_lower_bound(cone_k, irtmu) >= abs2(searcher.prox_bound)
+       Cones.proxsqr_lower_bound(cone_k, irtmu) >= abs2(T(PROX_BOUND))
         return T(Inf)
     end
     Cones.check_numerics(cone_k) || return T(Inf)
