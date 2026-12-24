@@ -140,7 +140,9 @@ does not change. The values used are printed above the iteration log.
   - `tol_abs_opt`: absolute optimality gap tolerance; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
   - `tol_infeas`: tolerance for detecting primal or dual infeasibility, on the residual
-    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`.
+    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`. The
+    residual relative to the largest entry of the certificate must also be at most
+    `tol_feas`.
   - `tol_illposed`: tolerance for detecting that the primal or dual problem has no interior
     point, on the residual and the objective value of the certificate, both relative to its
     largest entry; default `eps(T)^(1.5 p)`. This is only checked if the solve stops
@@ -835,10 +837,11 @@ end
 # with relaxed tolerances if near, or nothing if it is neither
 function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
     near_factor = (near ? solver.near_factor : one(T))
-    m = solver.measures
+    (; point, measures) = solver
+    m = measures
     (; primal_obj_t, dual_obj_t) = m
     isfinite(primal_obj_t - dual_obj_t) || return nothing
-    tau = solver.point.tau[]
+    tau = point.tau[]
 
     # check optimality
     if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
@@ -851,14 +854,18 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
-    # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0
+    # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0, where the residual is also
+    # small relative to y and z, since the objective can be large only because b or h is
     tol = near_factor * solver.tol_infeas
-    if dual_obj_t > 0 && m.x_norm_res_t <= tol * dual_obj_t
+    tol_res = near_factor * solver.tol_feas
+    max_res = min(tol * dual_obj_t, tol_res * max(norm(point.y, Inf), norm(point.z, Inf)))
+    if dual_obj_t > 0 && m.x_norm_res_t <= max_res
         return (near ? NearPrimalInfeasible : PrimalInfeasible)
     end
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
-    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= tol * -primal_obj_t
+    max_res = min(tol * -primal_obj_t, tol_res * max(norm(point.x, Inf), norm(point.s, Inf)))
+    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
         return (near ? NearDualInfeasible : DualInfeasible)
     end
 

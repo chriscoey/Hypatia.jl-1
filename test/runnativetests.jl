@@ -748,9 +748,9 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test norm(G * x + s, Inf) <= 1e-6 * norm(x, Inf)
     end
 
-    @testset "certificates with BigFloat and with overflow" begin
-        function get_status(T, c, A, b, G, h)
-            solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+    @testset "certificates with BigFloat and with large data" begin
+        function get_status(T, c, A, b, G, h; rescale = false)
+            solver = Solvers.Solver{T}(; verbose = false, rescale)
             cones = Cone{T}[Cones.Nonnegative{T}(length(h))]
             Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
             Solvers.solve(solver)
@@ -764,6 +764,12 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         T = Float64
         status = get_status(T, T[-32], zeros(T, 0, 1), T[], T[1;;], T[2.0 ^ 1020])
         @test !in(status, (Solvers.DualInfeasible, Solvers.NearDualInfeasible))
+
+        # minimize x subject to x ≥ 2^40, rescaled to 2^-20 x ≥ 2^20, where z = 1 has the residual
+        # 2^-20, which is small relative to the objective 2^20 but not relative to z
+        (G, h) = (T[-1;;], T[-2.0 ^ 40])
+        status = get_status(T, T[1], zeros(T, 0, 1), T[], G, h; rescale = true)
+        @test status == Solvers.Optimal
     end
 
     @testset "certificates of inconsistent equalities, rescale = $rescale" for rescale in
