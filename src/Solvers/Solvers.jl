@@ -840,8 +840,8 @@ function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
     return improv
 end
 
-# status from a test that the current iterate passes for the preprocessed model and that the
-# result recovered from it passes for the loaded model, or nothing
+# status from a test that the current iterate passes for the preprocessed model and, if it is a
+# certificate, that the result recovered from it passes for the loaded model, or nothing
 function tested_status(
     test::Function,
     solver::Solver{T};
@@ -850,6 +850,7 @@ function tested_status(
     (; orig_model, point, result) = solver
     status = test(solver, point, solver.measures; near)
     isnothing(status) && return nothing
+    in(status, certificate_statuses) || return status
 
     recover_result(solver, !in(status, certificate_statuses))
     residuals = zero.((orig_model.c, orig_model.b, orig_model.h))
