@@ -472,6 +472,42 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "sparse products with G, $T" for T in diff_reals
+        # minimize Σⱼ j xⱼ over x ≥ 1, with x₂ = 2 x₁ if p = 1; eliminating this equality merges
+        # two columns of G, so that 1 / (n - p) of its entries are nonzero
+        QRChol = Solvers.QRCholDenseSystemSolver{T}
+        SymIndef = Solvers.SymIndefIndirectSystemSolver{T}
+        for (n, p, syssolver, is_sparse) in (
+            (19, 0, QRChol, false),
+            (20, 0, QRChol, true),
+            (20, 1, QRChol, false),
+            (21, 1, QRChol, true),
+            (20, 0, SymIndef, true),
+        )
+            (c, b, h) = (T.(1:n), zeros(T, p), -ones(T, n))
+            (A, G) = (hcat(T[-2 1], zeros(T, 1, n - 2))[1:p, :], -Matrix{T}(I, n, n))
+            cones = Cone{T}[Cones.Nonnegative{T}(n)]
+            model = Hypatia.Models.Model{T}(c, A, b, G, h, cones)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver = syssolver())
+            rtol = 10 * solver.tol_rel_opt
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ sum(c) + 2p rtol = rtol
+            G_prod = solver.G_prod
+            @test solver.model.G isa Matrix{T}
+            @test issparse(G_prod) == is_sparse
+            @test G_prod == solver.model.G
+
+            @test solver.reuse_setup
+            Solvers.modify_h(solver, 2 * h)
+            Solvers.solve(solver)
+            @test solver.G_prod === G_prod
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ 2 * (sum(c) + 2p) rtol = rtol
+        end
+    end
+
     @testset "inconsistent equalities with large data" begin
         # after rescaling, the inconsistent entries are small relative to the largest in b or c
         T = Float32
