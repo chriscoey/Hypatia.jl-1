@@ -525,7 +525,8 @@ function solve(solver::Solver{T}) where {T <: Real}
         # the equalities seem inconsistent, and the point is the certificate, with tau = 0
         calc_mu(solver)
         calc_measures(solver, feas_scales(solver.model))
-        isnothing(convergence_status(solver)) && (solver.status = NumericalFailure)
+        is_certificate = !isnothing(tested_status(convergence_status, solver))
+        is_certificate || (solver.status = NumericalFailure)
     else
         initialize_point(solver)
         setup_stepping(solver)
@@ -536,9 +537,9 @@ function solve(solver::Solver{T}) where {T <: Real}
     stop_status = solver.status
     if stop_status in (SlowProgress, IterationLimit, TimeLimit, NumericalFailure)
         solver.status = @something(
-            convergence_status(solver, near = true),
-            illposed_status(solver),
-            illposed_status(solver, near = true),
+            tested_status(convergence_status, solver, near = true),
+            tested_status(illposed_status, solver),
+            tested_status(illposed_status, solver, near = true),
             stop_status,
         )
     end
@@ -725,7 +726,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         curr = calc_measures(solver, scales)
         solver.verbose && print_iteration(stepper, solver)
 
-        status = convergence_status(solver)
+        status = tested_status(convergence_status, solver)
         isnothing(status) || return status
         solver.num_iters == solver.iter_limit && return IterationLimit
         time() - solver.solve_time >= solver.time_limit && return TimeLimit
@@ -768,8 +769,21 @@ feas_scales(model::Models.Model) =
 
 # update the residuals and measures of the current iterate
 function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real}
-    (; model, point, x_residual, y_residual, z_residual) = solver
-    (x_scale, y_scale, z_scale) = scales
+    (; model, point, x_residual, y_residual, z_residual, mu) = solver
+    residuals = (x_residual, y_residual, z_residual)
+    m = solver.measures = calc_measures(model, point, residuals, scales, mu)
+    solver.tau_residual = m.primal_obj_t - m.dual_obj_t + point.kap[]
+    return m
+end
+
+# measures of a point of the model, also updating the residuals
+function calc_measures(
+    model::Models.Model{T},
+    point::Point{T},
+    (x_residual, y_residual, z_residual)::NTuple{3, Vector{T}},
+    (x_scale, y_scale, z_scale)::NTuple{3, T},
+    mu::T,
+) where {T <: Real}
     tau = point.tau[]
 
     # x_residual = -A'*y - G'*z - c*tau
@@ -793,19 +807,17 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
     @. z_residual -= model.h * tau
     z_norm_res = norm(z_residual, Inf) / tau
 
-    # tau_residual = c'*x + b'*y + h'*z + kap
     primal_obj_t = dot(model.c, point.x)
     dual_obj_t = -dot(model.b, point.y) - dot(model.h, point.z)
-    solver.tau_residual = primal_obj_t - dual_obj_t + point.kap[]
 
-    measures = Measures{T}(;
-        solver.mu,
+    return Measures{T}(;
+        mu,
         primal_obj_t,
         dual_obj_t,
         x_norm_res_t,
         y_norm_res_t,
         z_norm_res_t,
-        tau_feas = abs(solver.tau_residual),
+        tau_feas = abs(primal_obj_t - dual_obj_t + point.kap[]),
         primal_obj = primal_obj_t / tau + model.obj_offset,
         dual_obj = dual_obj_t / tau + model.obj_offset,
         gap = dot(point.z, point.s) / tau / tau,
@@ -814,8 +826,6 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
         y_feas = y_norm_res * y_scale,
         z_feas = z_norm_res * z_scale,
     )
-    solver.measures = measures
-    return measures
 end
 
 # largest relative decrease from one iterate to the next, including in mu since the residuals
@@ -830,14 +840,36 @@ function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
     return improv
 end
 
-# status if the current iterate is an optimal solution or a certificate of infeasibility,
-# with relaxed tolerances if near, or nothing if it is neither
-function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
+# status from a test that the current iterate passes for the preprocessed model and that the
+# result recovered from it passes for the loaded model, or nothing
+function tested_status(
+    test::Function,
+    solver::Solver{T};
+    near::Bool = false,
+) where {T <: Real}
+    (; orig_model, point, result) = solver
+    status = test(solver, point, solver.measures; near)
+    isnothing(status) && return nothing
+
+    recover_result(solver, !in(status, certificate_statuses))
+    residuals = zero.((orig_model.c, orig_model.b, orig_model.h))
+    scales = feas_scales(orig_model)
+    measures = calc_measures(orig_model, result, residuals, scales, solver.mu)
+    return (test(solver, result, measures; near) == status ? status : nothing)
+end
+
+# status if the point is an optimal solution or a certificate of infeasibility, with relaxed
+# tolerances if near, or nothing if it is neither
+function convergence_status(
+    solver::Solver{T},
+    point::Point{T},
+    m::Measures{T};
+    near::Bool = false,
+) where {T <: Real}
     near_factor = (near ? solver.near_factor : one(T))
-    m = solver.measures
     (; primal_obj_t, dual_obj_t) = m
     isfinite(primal_obj_t - dual_obj_t) || return nothing
-    tau = solver.point.tau[]
+    tau = point.tau[]
 
     # check optimality
     if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
@@ -864,16 +896,19 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     return nothing
 end
 
-# status if the current iterate is a certificate that the primal or dual problem is ill-posed,
+# status if the point is a certificate that the primal or dual problem is ill-posed,
 # with a relaxed tolerance if near, or nothing if it is not. If A'y + G'z = 0, b'y + h'z = 0 and
 # z is nonzero, then s'z = 0 for all feasible s, so none is in the interior of the cone; if z = 0,
 # the primal equalities are dependent. In both cases, a tiny change of b and h can make the model
 # infeasible. The same holds for x and s and the dual. The comparisons are strict to exclude zero
 # vectors
-function illposed_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
+function illposed_status(
+    solver::Solver{T},
+    point::Point{T},
+    m::Measures{T};
+    near::Bool = false,
+) where {T <: Real}
     tol = (near ? solver.near_factor : one(T)) * solver.tol_illposed
-    (; point, measures) = solver
-    m = measures
 
     yz_norm = max(norm(point.y, Inf), norm(point.z, Inf))
     if max(m.x_norm_res_t, abs(m.dual_obj_t)) < tol * yz_norm

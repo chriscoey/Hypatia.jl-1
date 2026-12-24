@@ -429,23 +429,30 @@ end
 
 # postprocess the interior point and save in result point
 function postprocess(solver::Solver{T}) where {T <: Real}
-    (; point, result, measures) = solver
-    tau = point.tau[]
+    (; point, measures) = solver
 
     is_solution = !in(solver.status, certificate_statuses)
-    if any(isnan, point.vec) || (is_solution && tau <= 0)
-        result.vec .= NaN
+    if any(isnan, point.vec) || (is_solution && point.tau[] <= 0)
+        solver.result.vec .= NaN
         return
     end
 
-    # a solution is normalized by tau, but a certificate is not
     solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t)
     solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t)
-    scale = (is_solution ? tau : one(T))
+    recover_result(solver, is_solution)
+    solver.has_result = true
+    return
+end
+
+# undo the preprocessing of the interior point and save it in the result point, normalized by
+# tau if it is a solution, but not if it is a certificate
+function recover_result(solver::Solver{T}, is_solution::Bool) where {T <: Real}
+    (; point, result) = solver
+    scale = (is_solution ? point.tau[] : one(T))
+    result.tau[] = is_solution
     @. result.s = point.s / scale
     @. result.z = point.z / scale
 
-    # undo the preprocessing of x and y
     result.x .= 0
     result.y .= 0
     if isnothing(solver.reduction)
@@ -462,8 +469,6 @@ function postprocess(solver::Solver{T}) where {T <: Real}
         result.y ./= solver.b_scale
         result.x ./= solver.c_scale
     end
-    solver.has_result = true
-
     return
 end
 
