@@ -79,7 +79,8 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
     cones = model.cones
 
     # update linear system solver factorization
-    solver.time_upsys += @elapsed update_lhs(solver.syssolver, solver)
+    solver.time_upsys += @elapsed is_factorized = factorize_lhs(solver)
+    is_factorized || return false
 
     # decide whether to predict or center
     is_pred =
@@ -111,7 +112,7 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
 
             if iszero(alpha)
                 # try not using adjustment
-                @warn("very small alpha in curve search; trying without adjustment")
+                solver.verbose && println("trying without adjustment")
             else
                 # step
                 update_stepper_points(alpha, point, stepper, false)
@@ -154,7 +155,7 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
     end
 
     if iszero(alpha)
-        @warn("very small alpha in line search; terminating")
+        solver.verbose && println("cannot step in unadjusted direction")
         stepper.prev_alpha = alpha
         return false
     end

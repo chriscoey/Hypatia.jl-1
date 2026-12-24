@@ -68,7 +68,8 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     dir_predadj = stepper.dir_predadj
 
     # update linear system solver factorization
-    solver.time_upsys += @elapsed update_lhs(solver.syssolver, solver)
+    solver.time_upsys += @elapsed is_factorized = factorize_lhs(solver)
+    is_factorized || return false
 
     # calculate centering direction and adjustment
     solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs)
@@ -112,7 +113,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
                 solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
 
                 if iszero(alpha)
-                    @warn("cannot step in centering direction")
+                    solver.verbose && println("cannot step in centering direction")
                     stepper.prev_alpha = alpha
                     return false
                 end
