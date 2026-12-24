@@ -664,6 +664,21 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "interior points close to zero" begin
+        # maximize x₁ subject to 0 ≤ x₁ ≤ M x₂ and x₂ ≤ M, where the point becomes small since it
+        # is scaled by tau, which is about 1 / M²
+        T = Float64
+        M = T(2)^20
+        (c, G, h) = (T[-1, 0], T[1 -M; 0 1; -1 0], T[0, M, 0])
+        cones = Cone{T}[Cones.Nonnegative{T}(3)]
+        model = Hypatia.Models.Model{T}(c, zeros(T, 0, 2), T[], G, h, cones)
+        solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_primal_obj(solver) ≈ -M^2
+    end
+
     @testset "ill-posedness is no reason to stop" begin
         T = Float64
         function get_solve_status(c, G, h, cone; options...)

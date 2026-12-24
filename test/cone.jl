@@ -111,12 +111,17 @@ function test_oracles(
     perturb_scale!(point, noise, scale)
     perturb_scale!(dual_point, noise, inv(scale))
 
+    # a multiple of an interior point is interior, however small it is
+    tiny = eps(T)^T(1.5)
+    Cones.reset_data(cone)
+    Cones.load_point(cone, tiny * point)
+    @test Cones.is_feas(cone)
+    Cones.load_dual_point(cone, tiny * dual_point)
+    @test Cones.is_dual_feas(cone)
+
     Cones.reset_data(cone)
     Cones.load_point(cone, point)
     @test Cones.is_feas(cone)
-    # near an infeasibility certificate, the dual point is interior but close to zero
-    Cones.load_dual_point(cone, eps(T)^T(0.75) * dual_point)
-    @test Cones.is_dual_feas(cone)
     Cones.load_dual_point(cone, dual_point)
     @test Cones.is_dual_feas(cone)
 

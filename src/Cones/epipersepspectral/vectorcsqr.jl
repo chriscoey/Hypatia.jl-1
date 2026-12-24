@@ -79,11 +79,11 @@ function update_feas(cone::EpiPerSepSpectral{VectorCSqr{T}}) where {T}
     cache = get_cache(cone)
     v = cone.point[2]
 
-    if (v > eps(T)) && all(>(eps(T)), cone.w_view)
+    if (v > 0) && all(>(0), cone.w_view)
         @. cache.viw = cone.w_view / v
         cache.ϕ = h_val(cache.viw, cone.h)
         cache.ζ = cone.point[1] - v * cache.ϕ
-        cone.is_feas = (cache.ζ > eps(T))
+        cone.is_feas = (cache.ζ > 0)
     else
         cone.is_feas = false
     end
@@ -94,13 +94,13 @@ end
 
 function is_dual_feas(cone::EpiPerSepSpectral{VectorCSqr{T}}) where {T}
     u = cone.dual_point[1]
-    (u < eps(T)) && return false
+    (u <= 0) && return false
     @views w = cone.dual_point[3:end]
 
-    h_conj_dom_pos(cone.h) && any(<(eps(T)), w) && return false
+    h_conj_dom_pos(cone.h) && any(<=(0), w) && return false
     uiw = get_cache(cone).w1
     @. uiw = w / u
-    return (cone.dual_point[2] - u * h_conj(uiw, cone.h) > eps(T))
+    return (cone.dual_point[2] - u * h_conj(uiw, cone.h) > 0)
 end
 
 function update_grad(cone::EpiPerSepSpectral{<:VectorCSqr})
