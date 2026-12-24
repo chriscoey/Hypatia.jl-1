@@ -57,12 +57,17 @@ function build_solve_check(
     Solvers.solve(solver)
 
     status = Solvers.get_status(solver)
-    primal_obj = Solvers.get_primal_obj(solver)
-    dual_obj = Solvers.get_dual_obj(solver)
-    x = Solvers.get_x(solver)
-    y = Solvers.get_y(solver)
-    z = Solvers.get_z(solver)
-    s = Solvers.get_s(solver)
+    if solver.has_result
+        primal_obj = Solvers.get_primal_obj(solver)
+        dual_obj = Solvers.get_dual_obj(solver)
+        x = Solvers.get_x(solver)
+        y = Solvers.get_y(solver)
+        z = Solvers.get_z(solver)
+        s = Solvers.get_s(solver)
+    else
+        primal_obj = dual_obj = T(NaN)
+        x = y = z = s = T[]
+    end
 
     rt_tol = sqrt(tol)
     if status == Solvers.Optimal

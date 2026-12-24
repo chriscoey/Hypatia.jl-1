@@ -49,6 +49,10 @@ Solvers.get_dual_obj(solver)
 Solvers.get_x(solver)
 ```
 
+The functions `modify_c`, `modify_b`, `modify_h` and `modify_obj_offset` change the loaded data for the next solve.
+The status `NonfiniteData`, which is `INVALID_MODEL` in MathOptInterface, means that some of the data are `NaN` or infinite.
+Querying a solution or certificate throws an error if there is none, for example before a solve or if the equality constraints are inconsistent.
+
 ## MathOptInterface and JuMP
 
 ```@meta

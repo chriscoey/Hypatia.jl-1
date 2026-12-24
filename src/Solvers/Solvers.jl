@@ -44,6 +44,7 @@ include("point.jl")
     Loaded
     Modified
     SolveCalled
+    NonfiniteData
     PrimalInconsistent
     DualInconsistent
     Optimal
@@ -326,8 +327,7 @@ mutable struct Solver{T <: Real}
         solver.stepper = stepper
         solver.syssolver = syssolver
         solver.use_dense_model = use_dense_model
-        solver.status = NotLoaded
-        solver.has_result = false
+        reset_status(solver, NotLoaded)
         check_options(solver)
 
         return solver
@@ -380,9 +380,10 @@ function check_options(solver::Solver{T}) where {T <: Real}
         :tol_slow,
         :init_tol_qr,
         :tol_inconsistent,
+        :iter_limit,
     )
-        tol = getfield(solver, name)
-        tol >= 0 || throw(ArgumentError("`$name` is $tol but must be nonnegative"))
+        value = getfield(solver, name)
+        value >= 0 || throw(ArgumentError("`$name` is $value but must be nonnegative"))
     end
     return
 end
@@ -416,6 +417,13 @@ end
 # names of the options of `Solver`, which are its fields before `status`
 const option_names = fieldnames(Solver)[1:(findfirst(==(:status), fieldnames(Solver)) - 1)]
 
+# set a status for which there is no result, so that an old one is not taken for a new one
+function reset_status(solver::Solver, status::Status)
+    solver.status = status
+    solver.has_result = false
+    return
+end
+
 function load(solver::Solver{T}, model::Models.Model{T}) where {T <: Real}
     # copy the data that can be modified, so that modifying it only changes the solver
     solver.orig_model = Models.Model{T}(
@@ -428,67 +436,40 @@ function load(solver::Solver{T}, model::Models.Model{T}) where {T <: Real}
         obj_offset = model.obj_offset,
     )
     solver.reuse_setup = false
-    solver.status = Loaded
+    reset_status(solver, Loaded)
     return
 end
 
-function modify_obj_offset(solver::Solver{T}, offset_new::T) where {T <: Real}
+function modify_obj_offset(solver::Solver, offset_new::Real)
     solver.orig_model.obj_offset = offset_new
-    solver.status = Modified
+    reset_status(solver, Modified)
     return
 end
 
-function modify_c(solver::Solver{T}, c_new::AbstractVector{T}) where {T <: Real}
-    @assert length(c_new) == solver.orig_model.n
-    copyto!(solver.orig_model.c, c_new)
-    solver.status = Modified
-    return
-end
+# modify all entries of c, b or h, or those in idxs
+modify_c(solver::Solver, c_new) = modify_c(solver, 1:(solver.orig_model.n), c_new)
+modify_b(solver::Solver, b_new) = modify_b(solver, 1:(solver.orig_model.p), b_new)
+modify_h(solver::Solver, h_new) = modify_h(solver, 1:(solver.orig_model.q), h_new)
 
-function modify_c(
-    solver::Solver{T},
+modify_c(solver::Solver, idxs, c_new) = modify_vector(solver, :c, idxs, c_new)
+modify_b(solver::Solver, idxs, b_new) = modify_vector(solver, :b, idxs, b_new)
+modify_h(solver::Solver, idxs, h_new) = modify_vector(solver, :h, idxs, h_new)
+
+function modify_vector(
+    solver::Solver,
+    name::Symbol,
     idxs::AbstractVector{Int},
-    c_new::Vector{T},
-) where {T <: Real}
-    @assert length(c_new) == length(idxs) <= solver.orig_model.n
-    solver.orig_model.c[idxs] .= c_new
-    solver.status = Modified
-    return
-end
-
-function modify_b(solver::Solver{T}, b_new::AbstractVector{T}) where {T <: Real}
-    @assert length(b_new) == solver.orig_model.p
-    copyto!(solver.orig_model.b, b_new)
-    solver.status = Modified
-    return
-end
-
-function modify_b(
-    solver::Solver{T},
-    idxs::AbstractVector{Int},
-    b_new::Vector{T},
-) where {T <: Real}
-    @assert length(b_new) == length(idxs) <= solver.orig_model.p
-    solver.orig_model.b[idxs] .= b_new
-    solver.status = Modified
-    return
-end
-
-function modify_h(solver::Solver{T}, h_new::AbstractVector{T}) where {T <: Real}
-    @assert length(h_new) == solver.orig_model.q
-    copyto!(solver.orig_model.h, h_new)
-    solver.status = Modified
-    return
-end
-
-function modify_h(
-    solver::Solver{T},
-    idxs::AbstractVector{Int},
-    h_new::Vector{T},
-) where {T <: Real}
-    @assert length(h_new) == length(idxs) <= solver.orig_model.q
-    solver.orig_model.h[idxs] .= h_new
-    solver.status = Modified
+    vals::AbstractVector{<:Real},
+)
+    if length(vals) != length(idxs)
+        throw(
+            DimensionMismatch(
+                "$(length(vals)) values given to modify $(length(idxs)) entries of `$name`",
+            ),
+        )
+    end
+    getfield(solver.orig_model, name)[idxs] = vals
+    reset_status(solver, Modified)
     return
 end
 
@@ -505,13 +486,17 @@ function solve(solver::Solver{T}) where {T <: Real}
     end
 
     setup_solver(solver)
-    if reuse_setup
+    nonfinite_data = Models.nonfinite_data(solver.orig_model)
+    if !isempty(nonfinite_data)
+        solver.verbose && println("NaN or infinite entries in ", join(nonfinite_data, ", "))
+        solver.status = NonfiniteData
+    elseif reuse_setup
         setup_modified(solver)
     else
         setup_loaded(solver)
     end
 
-    if !in(solver.status, (PrimalInconsistent, DualInconsistent))
+    if solver.status == SolveCalled
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
@@ -660,8 +645,7 @@ function setup_stepping(solver::Solver{T}) where {T <: Real}
 end
 
 function setup_solver(solver::Solver{T}) where {T <: Real}
-    solver.status = SolveCalled
-    solver.has_result = false
+    reset_status(solver, SolveCalled)
     solver.num_iters = 0
     solver.solve_time = time()
 
@@ -867,17 +851,25 @@ get_status(solver::Solver) = solver.status
 get_solve_time(solver::Solver) = solver.solve_time
 get_num_iters(solver::Solver) = solver.num_iters
 
-get_primal_obj(solver::Solver) = solver.primal_obj
-get_dual_obj(solver::Solver) = solver.dual_obj
+# the solver, if it has a result to query
+function with_result(solver::Solver)
+    if !solver.has_result
+        throw(ArgumentError("there is no result for solver status $(solver.status)"))
+    end
+    return solver
+end
 
-get_s(solver::Solver) = copy(solver.result.s)
-get_z(solver::Solver) = copy(solver.result.z)
-get_x(solver::Solver) = copy(solver.result.x)
-get_y(solver::Solver) = copy(solver.result.y)
+get_primal_obj(solver::Solver) = with_result(solver).primal_obj
+get_dual_obj(solver::Solver) = with_result(solver).dual_obj
 
-get_tau(solver::Solver) = solver.point.tau[]
-get_kappa(solver::Solver) = solver.point.kap[]
-get_mu(solver::Solver) = solver.mu
+get_s(solver::Solver) = copy(with_result(solver).result.s)
+get_z(solver::Solver) = copy(with_result(solver).result.z)
+get_x(solver::Solver) = copy(with_result(solver).result.x)
+get_y(solver::Solver) = copy(with_result(solver).result.y)
+
+get_tau(solver::Solver) = with_result(solver).point.tau[]
+get_kappa(solver::Solver) = with_result(solver).point.kap[]
+get_mu(solver::Solver) = with_result(solver).mu
 
 include("process.jl")
 

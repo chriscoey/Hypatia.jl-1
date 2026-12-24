@@ -37,7 +37,7 @@ Optimizer(; options...) = Optimizer{Float64}(; options...) # default to Float64
 
 MOI.is_empty(opt::Optimizer) = (opt.solver.status == Solvers.NotLoaded)
 
-MOI.empty!(opt::Optimizer) = (opt.solver.status = Solvers.NotLoaded)
+MOI.empty!(opt::Optimizer) = Solvers.reset_status(opt.solver, Solvers.NotLoaded)
 
 MOI.get(::Optimizer, ::MOI.SolverName) = "Hypatia"
 
@@ -76,7 +76,7 @@ function MOI.get(opt::Optimizer, ::MOI.TimeLimitSec)
 end
 
 function MOI.get(opt::Optimizer, ::MOI.SolveTimeSec)
-    if opt.solver.status == Solvers.NotLoaded
+    if opt.solver.status in _unsolved_statuses
         error("solve has not been called")
     end
     return opt.solver.solve_time
@@ -310,6 +310,8 @@ function MOI.get(opt::Optimizer, ::MOI.TerminationStatus)
     status = opt.solver.status
     if status in _unsolved_statuses
         return MOI.OPTIMIZE_NOT_CALLED
+    elseif status == Solvers.NonfiniteData
+        return MOI.INVALID_MODEL
     elseif status == Solvers.Optimal
         return MOI.OPTIMAL
     elseif status == Solvers.NearOptimal
@@ -400,10 +402,7 @@ function MOI.get(opt::Optimizer, attr::MOI.DualObjectiveValue)
     return _sense_val(opt.obj_sense) * opt.solver.dual_obj
 end
 
-function MOI.get(opt::Optimizer, ::MOI.ResultCount)
-    solver = opt.solver
-    return (solver.status in _unsolved_statuses || !solver.has_result) ? 0 : 1
-end
+MOI.get(opt::Optimizer, ::MOI.ResultCount) = (opt.solver.has_result ? 1 : 0)
 
 function MOI.get(opt::Optimizer, attr::MOI.VariablePrimal, vi::VI)
     MOI.check_result_index_bounds(opt, attr)

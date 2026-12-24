@@ -308,6 +308,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         solver = Solvers.Solver{T}(verbose = false, syssolver = FailingSystemSolver{T}())
         Solvers.load(solver, model)
         @test_throws "load failed" Solvers.solve(solver)
+        @test_throws "status SolveCalled" Solvers.get_x(solver)
         # the setup is repeated, not reused
         Solvers.modify_h(solver, T[-1])
         @test_throws "load failed" Solvers.solve(solver)
@@ -366,8 +367,144 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             ((; near_factor = 0.5), "`near_factor` is 0.5"),
             ((; tol_feas = -1), "`tol_feas` is -1.0"),
             ((; init_tol_qr = NaN), "`init_tol_qr` is NaN"),
+            ((; iter_limit = -1), "`iter_limit` is -1"),
         )
             @test_throws message Solvers.Solver{T}(; options...)
+        end
+    end
+
+    @testset "sizes of the data" begin
+        T = Float64
+        cones = Cone{T}[Cones.Nonnegative{T}(1), Cones.EpiNormEucl{T}(2)]
+        (c, A, b, G, h) = (ones(T, 2), ones(T, 1, 2), T[1], ones(T, 3, 2), ones(T, 3))
+        load_model(c, A, b, G, h) = Hypatia.Models.Model{T}(c, A, b, G, h, cones)
+        for (data, message) in (
+            ((c, A', b, G, h), "`A` has size (2, 1) but `b` has length 1 and `c` has"),
+            ((c, I, b, G, h), "`A` is square but `b` has length 1 and `c` has length 2"),
+            ((c, A, b, sparse(G'), h), "`G` has size (2, 3) but `h` has length 3"),
+            ((c, A, b, -I, h), "`G` is square but `h` has length 3 and `c` has length 2"),
+            ((c, A, b, ones(T, 4, 2), ones(T, 4)), "cones sum to 3 but `h` has length 4"),
+        )
+            err = @test_throws DimensionMismatch load_model(data...)
+            @test occursin(message, err.value.msg)
+        end
+
+        solver = Solvers.Solver{T}(verbose = false)
+        Solvers.load(solver, load_model(c, A, b, G, h))
+        for (modify, args, message) in (
+            (Solvers.modify_c, (T[1],), "1 values given to modify 2 entries of `c`"),
+            (Solvers.modify_b, (T[],), "0 values given to modify 1 entries of `b`"),
+            (Solvers.modify_h, ([1, 3], T[1]), "1 values given to modify 2 entries of `h`"),
+        )
+            err = @test_throws DimensionMismatch modify(solver, args...)
+            @test occursin(message, err.value.msg)
+        end
+        @test_throws BoundsError Solvers.modify_h(solver, [4], T[1])
+    end
+
+    @testset "vectors of any real type" begin
+        # minimize x₁ + 2x₂ + 3 subject to x₁ + x₂ = 1 and x ≥ 0
+        T = Float64
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        model =
+            Hypatia.Models.Model{T}(1:2, [1 1], [1], -I, spzeros(2), cones, obj_offset = 3)
+        solver = Solvers.Solver{T}(verbose = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_primal_obj(solver) ≈ 4
+        Solvers.modify_c(solver, 2:3)
+        Solvers.modify_b(solver, [1], [2])
+        Solvers.modify_h(solver, [0, 0])
+        Solvers.modify_obj_offset(solver, 1)
+        Solvers.solve(solver)
+        @test Solvers.get_primal_obj(solver) ≈ 5
+    end
+
+    @testset "NaN or infinite data, $T" for T in all_reals
+        # minimize x₁ + 2x₂ subject to x₁ + x₂ = 1 and x ≥ 0
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        data = (; c = T[1, 2], A = T[1 1], b = T[1], G = T[-1 0; 0 -1], h = T[0, 0])
+        function load_solve(; obj_offset = zero(T), new_data...)
+            (; c, A, b, G, h) = merge(data, new_data)
+            model = Hypatia.Models.Model{T}(c, A, b, G, h, cones; obj_offset)
+            solver = Solvers.Solver{T}(verbose = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            return solver
+        end
+        for x in T[NaN, Inf, -Inf],
+            new_data in (
+                (; c = T[1, x]),
+                (; b = T[x]),
+                (; h = T[x, 0]),
+                (; obj_offset = x),
+                (; A = T[1 x]),
+                (; A = sparse(T[1 x])),
+                (; A = T[1, x]'),
+                (; G = T[-1 0; x -1]),
+                (; G = sparse(T[-1 0; x -1])),
+                (; G = sparse(T[-1 0; x -1])'),
+                (; G = Diagonal(T[-1, x])),
+                (; G = x * I),
+            )
+
+            solver = load_solve(; new_data...)
+            @test Solvers.get_status(solver) == Solvers.NonfiniteData
+            @test Hypatia.Models.nonfinite_data(solver.orig_model) == keys(new_data)
+            @test_throws "status NonfiniteData" Solvers.get_primal_obj(solver)
+        end
+
+        # an old result is not returned after the data are modified
+        solver = load_solve()
+        for (modify, bad, good) in (
+            (Solvers.modify_c, T[1, NaN], T[1, 2]),
+            (Solvers.modify_b, T[Inf], T[1]),
+            (Solvers.modify_h, T[NaN, 0], T[0, 0]),
+            (Solvers.modify_obj_offset, T(NaN), T(0)),
+        )
+            @test Solvers.get_primal_obj(solver) ≈ 1 atol = test_tol(T)
+            modify(solver, bad)
+            @test_throws "status Modified" Solvers.get_x(solver)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.NonfiniteData
+            @test_throws "status NonfiniteData" Solvers.get_x(solver)
+            modify(solver, good)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+        end
+
+        # the check does not allocate
+        is_finite(M) = Hypatia.Models.is_finite(M)
+        for M in (data.G, sparse(data.G))
+            is_finite(M)
+            @test iszero(@allocated is_finite(M))
+        end
+    end
+
+    @testset "queries without a result" begin
+        T = Float64
+        queries = (
+            Solvers.get_primal_obj,
+            Solvers.get_dual_obj,
+            Solvers.get_x,
+            Solvers.get_y,
+            Solvers.get_z,
+            Solvers.get_s,
+            Solvers.get_tau,
+            Solvers.get_kappa,
+            Solvers.get_mu,
+        )
+        solver = Solvers.Solver{T}(verbose = false)
+        for query in queries
+            @test_throws "there is no result for solver status NotLoaded" query(solver)
+        end
+        # x = 1 and x = 2
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}(T[1], T[1; 1;;], T[1, 2], T[-1;;], T[0], cones)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        for query in queries
+            @test_throws "status PrimalInconsistent" query(solver)
         end
     end
 

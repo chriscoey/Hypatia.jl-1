@@ -420,10 +420,7 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     is_solution = !in(solver.status, infeas_statuses)
     solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t)
     solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t)
-    if tau <= 0 || any(isnan, point.vec)
-        result.vec .= NaN
-        return
-    end
+    (tau <= 0 || any(isnan, point.vec)) && return # there is no result
 
     scale = (is_solution ? tau : one(T))
     @. result.s = point.s / scale
