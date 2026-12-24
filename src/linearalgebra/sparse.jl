@@ -29,7 +29,7 @@ diag_min(::SparseSymCache{Float64}) = sqrt(eps())
 
 # sparse cache interface, also implemented by the HSL and Pardiso extensions
 function int_type end
-function update_fact end
+function update_fact end # returns whether the factorization succeeded
 function inv_prod end
 function free_memory end
 
@@ -59,14 +59,12 @@ function free_memory end
         end
 
         if !issuccess(cache.umfpack)
-            # shift the diagonal, which can add entries, so the next A is analyzed again
+            # shift the diagonal, which can add entries, so the next A is analyzed again; the
+            # shift is absolute, since the diagonal entries for x and y are zero
             cache.umfpack = lu(A + sqrt(eps()) * I, check = false)
             cache.analyzed = false
-            if !issuccess(cache.umfpack)
-                @warn("numerical failure: could not fix sparse factorization failure")
-            end
         end
-        return
+        return issuccess(cache.umfpack)
     end
 
     function inv_prod(
@@ -112,13 +110,12 @@ symmetric
         end
 
         if !issuccess(cache.cholmod)
-            @warn("numerical failure: sparse factorization failed")
-            ldlt!(cache.cholmod, A_symm, shift = 1e-4, check = false)
-            if !issuccess(cache.cholmod)
-                @warn("numerical failure: could not fix sparse factorization failure")
-            end
+            # perturb the diagonal entries relative to their magnitudes, which can differ a lot
+            A_pert = increase_diag!(copy(A), 1e-14)
+            cache.cholmod = SparseArrays.CHOLMOD.ldlt(Symmetric(A_pert, :L), check = false)
+            cache.analyzed = false # A_pert can have more entries than A
         end
-        return
+        return issuccess(cache.cholmod)
     end
 
     function inv_prod(

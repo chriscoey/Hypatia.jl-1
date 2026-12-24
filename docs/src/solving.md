@@ -49,6 +49,11 @@ Solvers.get_dual_obj(solver)
 Solvers.get_x(solver)
 ```
 
+The status `NonfiniteData`, which is `INVALID_MODEL` in MathOptInterface, means that the data have entries that are `NaN`, infinite, or too large for the number type of the solver.
+
+The field `solver.has_result` is `true` if the last solve ended with a solution or certificate, which may be inaccurate, depending on the status.
+Otherwise, for example after inconsistent equality constraints or if the model was modified since, the objective values are `NaN`, and `get_x`, `get_y`, `get_z` and `get_s` throw an error.
+
 ## MathOptInterface and JuMP
 
 ```@meta

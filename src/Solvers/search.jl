@@ -111,6 +111,8 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
 
     taukap = cand.tau[] * cand.kap[]
     (min(cand.tau[], cand.kap[], taukap) > 0) || return false
+    # mu as in calc_mu can round differently from the sum over the cones below
+    (dot(cand.z, cand.s) + taukap > 0) || return false
 
     for k in eachindex(cones)
         szk[k] = dot(cand.primal_views[k], cand.dual_views[k])

@@ -44,6 +44,7 @@ include("point.jl")
     Loaded
     Modified
     SolveCalled
+    NonfiniteData
     PrimalInconsistent
     DualInconsistent
     Optimal
@@ -79,6 +80,29 @@ struct Reduction{T <: Real}
     GQ1::Matrix{T} # first columns of G Q
     cQ1::Vector{T} # first entries of Q' c
     Rpib0::Vector{T} # R' \ b
+end
+
+# scalars of an iterate, for the convergence tests and the log
+@kwdef struct Measures{T <: Real}
+    # of the point of the homogeneous embedding
+    tau::T
+    kap::T
+    mu::T
+    primal_obj_t::T # objectives without the offset
+    dual_obj_t::T
+    x_norm_res_t::T # residuals as a certificate, without c, b and h
+    y_norm_res_t::T
+    z_norm_res_t::T
+    tau_feas::T
+
+    # of the solution, which is the point divided by tau
+    primal_obj::T
+    dual_obj::T
+    gap::T
+    worst_norm_res::T # largest residual
+    x_feas::T # residuals relative to the magnitudes of c, b and h
+    y_feas::T
+    z_feas::T
 end
 
 """
@@ -209,47 +233,24 @@ mutable struct Solver{T <: Real}
     # current iterate
     point::Point{T}
     mu::T
+    measures::Union{Nothing, Measures{T}} # nothing if the solve stopped in the setup
 
     # result (solution) point of the model before rescaling and preprocessing
     result::Point{T}
     has_result::Bool # last solve finished with a solution or certificate in result
+    primal_obj::T
+    dual_obj::T
 
-    # residuals
+    # residuals of the linear equations of the homogeneous embedding
     x_residual::Vector{T}
     y_residual::Vector{T}
     z_residual::Vector{T}
     tau_residual::T
-    x_norm_res_t::T
-    y_norm_res_t::T
-    z_norm_res_t::T
-    x_norm_res::T
-    y_norm_res::T
-    z_norm_res::T
 
     # direction solving helpers
     res_norm_cutoff::T # desired worst-case residual norm (inf) on direction
     max_ref_steps::Int # maximum number of steps in each cycle of iterative refinement
-
-    # convergence parameters
-    primal_obj_t::T
-    dual_obj_t::T
-    primal_obj::T
-    dual_obj::T
-    gap::T
-    x_feas::T
-    y_feas::T
-    z_feas::T
-    tau_feas::T
-    prev_mu::T
-
-    # termination condition helpers
-    x_conv_tol::T
-    y_conv_tol::T
-    z_conv_tol::T
-    # TODO count how many slow with counter field and use option for max slow count
-    prev_is_slow::Bool
-    prev2_is_slow::Bool
-    worst_dir_res::T
+    worst_dir_res::T # largest residual norm (inf) on the directions of the last step
 
     # data scaling
     used_rescaling::Bool
@@ -331,8 +332,9 @@ mutable struct Solver{T <: Real}
         solver.stepper = stepper
         solver.syssolver = syssolver
         solver.use_dense_model = use_dense_model
-        solver.status = NotLoaded
-        solver.has_result = false
+        reset_status(solver, NotLoaded)
+        solver.num_iters = 0
+        solver.solve_time = 0
         check_options(solver)
 
         return solver
@@ -421,6 +423,15 @@ end
 # names of the options of `Solver`, which are its fields before `status`
 const option_names = fieldnames(Solver)[1:(findfirst(==(:status), fieldnames(Solver)) - 1)]
 
+# set a status for which there is no result
+function reset_status(solver::Solver, status::Status)
+    solver.status = status
+    solver.has_result = false
+    solver.primal_obj = NaN
+    solver.dual_obj = NaN
+    return
+end
+
 function load(solver::Solver{T}, model::Models.Model{T}) where {T <: Real}
     # copy the data that can be modified, so that modifying it only changes the solver
     solver.orig_model = Models.Model{T}(
@@ -433,67 +444,38 @@ function load(solver::Solver{T}, model::Models.Model{T}) where {T <: Real}
         obj_offset = model.obj_offset,
     )
     solver.reuse_setup = false
-    solver.status = Loaded
+    reset_status(solver, Loaded)
     return
 end
 
-function modify_obj_offset(solver::Solver{T}, offset_new::T) where {T <: Real}
+function modify_obj_offset(solver::Solver, offset_new::Real)
+    reset_status(solver, Modified)
     solver.orig_model.obj_offset = offset_new
-    solver.status = Modified
     return
 end
 
-function modify_c(solver::Solver{T}, c_new::AbstractVector{T}) where {T <: Real}
-    @assert length(c_new) == solver.orig_model.n
-    copyto!(solver.orig_model.c, c_new)
-    solver.status = Modified
-    return
+# modify all entries of c, b or h given the new entries, or some given their indices first
+modify_c(solver::Solver, args...) = modify_vector(solver, solver.orig_model.c, args...)
+modify_b(solver::Solver, args...) = modify_vector(solver, solver.orig_model.b, args...)
+modify_h(solver::Solver, args...) = modify_vector(solver, solver.orig_model.h, args...)
+
+function modify_vector(solver::Solver, vec::Vector, vec_new::AbstractVector{<:Real})
+    return modify_vector(solver, vec, eachindex(vec), vec_new)
 end
 
-function modify_c(
+function modify_vector(
     solver::Solver{T},
+    vec::Vector{T},
     idxs::AbstractVector{Int},
-    c_new::Vector{T},
+    vec_new::AbstractVector{<:Real},
 ) where {T <: Real}
-    @assert length(c_new) == length(idxs) <= solver.orig_model.n
-    solver.orig_model.c[idxs] .= c_new
-    solver.status = Modified
-    return
-end
-
-function modify_b(solver::Solver{T}, b_new::AbstractVector{T}) where {T <: Real}
-    @assert length(b_new) == solver.orig_model.p
-    copyto!(solver.orig_model.b, b_new)
-    solver.status = Modified
-    return
-end
-
-function modify_b(
-    solver::Solver{T},
-    idxs::AbstractVector{Int},
-    b_new::Vector{T},
-) where {T <: Real}
-    @assert length(b_new) == length(idxs) <= solver.orig_model.p
-    solver.orig_model.b[idxs] .= b_new
-    solver.status = Modified
-    return
-end
-
-function modify_h(solver::Solver{T}, h_new::AbstractVector{T}) where {T <: Real}
-    @assert length(h_new) == solver.orig_model.q
-    copyto!(solver.orig_model.h, h_new)
-    solver.status = Modified
-    return
-end
-
-function modify_h(
-    solver::Solver{T},
-    idxs::AbstractVector{Int},
-    h_new::Vector{T},
-) where {T <: Real}
-    @assert length(h_new) == length(idxs) <= solver.orig_model.q
-    solver.orig_model.h[idxs] .= h_new
-    solver.status = Modified
+    (num_idxs, num_new) = (length(idxs), length(vec_new))
+    if num_idxs != num_new
+        throw(DimensionMismatch("$num_new new values for $num_idxs entries"))
+    end
+    # convert first, so that nothing is modified if that fails
+    vec[idxs] = convert(Vector{T}, vec_new)
+    reset_status(solver, Modified)
     return
 end
 
@@ -516,27 +498,28 @@ function solve(solver::Solver{T}) where {T <: Real}
         setup_loaded(solver)
     end
 
-    if !in(solver.status, (PrimalInconsistent, DualInconsistent))
+    stop_status = solver.status
+    if stop_status == SolveCalled
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
 
-        while true
-            step_and_check(solver) && break
+        stop_status = run_iterations(solver)
+        near_status = nothing
+        if stop_status in check_near_statuses
+            near_status = convergence_status(solver, near = true)
         end
-
-        if solver.status in check_near_statuses
-            check_converged(solver, true)
-        end
+        solver.status = something(near_status, stop_status)
 
         postprocess(solver)
     end
 
     solver.solve_time = time() - solver.solve_time
     if solver.verbose
+        reason = (stop_status == solver.status ? "" : " (stopped by $stop_status)")
         println(
-            "\nstatus is $(solver.status) after $(solver.num_iters) " *
-            "iterations and $(trunc(solver.solve_time, digits=3)) seconds\n",
+            "\nstatus is $(solver.status) after $(solver.num_iters) iterations and " *
+            "$(trunc(solver.solve_time, digits=3)) seconds$reason\n",
         )
     end
 
@@ -565,6 +548,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_matrices!(model, use_dense_model)
+    check_finite(solver) || return
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
@@ -578,7 +562,6 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.x_residual = zero(model.c)
     solver.y_residual = zero(model.b)
     solver.z_residual = zero(model.h)
-    solver.tau_residual = 0
 
     # setup_modified only updates these system solvers, which just need set_point_sub_rhs
     # TODO support the others
@@ -605,11 +588,21 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
         model.b ./= solver.b_scale
         model.h ./= solver.h_scale
     end
+    check_finite(solver) || return
 
     setup_point(solver, false)
 
     set_point_sub_rhs(solver.syssolver, solver.model)
     return
+end
+
+# set the status and return false if any data are NaN or infinite
+function check_finite(solver::Solver)
+    names = Models.nonfinite_data(solver.model)
+    isempty(names) && return true
+    solver.verbose && println("NaN or infinite entries in ", join(names, ", "))
+    solver.status = NonfiniteData
+    return false
 end
 
 # find the initial point, first preprocessing the equalities if the setup is not reused
@@ -664,12 +657,6 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
 end
 
 function setup_stepping(solver::Solver{T}) where {T <: Real}
-    model = solver.model
-    solver.x_conv_tol = inv(1 + norm(model.c, Inf))
-    solver.y_conv_tol = inv(1 + norm(model.b, Inf))
-    solver.z_conv_tol = inv(1 + norm(model.h, Inf))
-    solver.prev_is_slow = false
-    solver.prev2_is_slow = false
     solver.worst_dir_res = 0
     solver.max_ref_steps = 5
     load(solver.stepper, solver)
@@ -677,8 +664,7 @@ function setup_stepping(solver::Solver{T}) where {T <: Real}
 end
 
 function setup_solver(solver::Solver{T}) where {T <: Real}
-    solver.status = SolveCalled
-    solver.has_result = false
+    reset_status(solver, SolveCalled)
     solver.num_iters = 0
     solver.solve_time = time()
 
@@ -694,84 +680,47 @@ function setup_solver(solver::Solver{T}) where {T <: Real}
 
     solver.res_norm_cutoff = 0
 
-    solver.x_norm_res_t = NaN
-    solver.y_norm_res_t = NaN
-    solver.z_norm_res_t = NaN
-    solver.x_norm_res = NaN
-    solver.y_norm_res = NaN
-    solver.z_norm_res = NaN
-
-    solver.primal_obj_t = NaN
-    solver.dual_obj_t = NaN
+    solver.measures = nothing
     solver.primal_obj = NaN
     solver.dual_obj = NaN
-    solver.gap = NaN
-    solver.x_feas = NaN
-    solver.y_feas = NaN
-    solver.z_feas = NaN
-    solver.tau_feas = NaN
-    solver.prev_mu = NaN
     return
 end
 
-function step_and_check(solver::Solver{T}) where {T <: Real}
+# step until the iterate converges, a limit is reached, progress is slow or a step fails, and
+# return the status
+function run_iterations(solver::Solver{T}) where {T <: Real}
     stepper = solver.stepper
-    improv = calc_convergence_params(solver)
+    prev = nothing
+    num_slow = 0 # consecutive slow iterations
 
-    if solver.verbose
-        print_iteration(stepper, solver)
-    end
+    while true
+        curr = calc_measures(solver)
+        solver.verbose && print_iteration(stepper, solver)
 
-    check_converged(solver) && return true
+        status = convergence_status(solver)
+        isnothing(status) || return status
+        solver.num_iters == solver.iter_limit && return IterationLimit
+        time() - solver.solve_time >= solver.time_limit && return TimeLimit
 
-    if solver.num_iters == solver.iter_limit
-        solver.verbose && println("iteration limit reached; terminating")
-        solver.status = IterationLimit
-        return true
-    end
-
-    if time() - solver.solve_time >= solver.time_limit
-        solver.verbose && println("time limit reached; terminating")
-        solver.status = TimeLimit
-        return true
-    end
-
-    if expect_improvement(stepper)
-        if improv < solver.tol_slow
-            if solver.prev_is_slow && solver.prev2_is_slow
-                if solver.verbose
-                    println("slow progress in consecutive " * "iterations; terminating")
-                end
-                solver.status = SlowProgress
-                return true
-            else
-                solver.prev2_is_slow = solver.prev_is_slow
-                solver.prev_is_slow = true
-            end
-        else
-            solver.prev2_is_slow = solver.prev_is_slow
-            solver.prev_is_slow = false
+        if expect_improvement(stepper)
+            # the initial iterate counts as slow
+            is_slow = isnothing(prev) || improvement(prev, curr) < solver.tol_slow
+            num_slow = (is_slow ? num_slow + 1 : 0)
+            num_slow == 3 && return SlowProgress
         end
+        prev = curr
+
+        # the direction is added to the point, so undo the division of the residuals by tau
+        solver.res_norm_cutoff =
+            T(1e-4) * max(curr.tau * curr.worst_norm_res, curr.tau_feas)
+        solver.worst_dir_res = 0
+
+        step(stepper, solver) || return NumericalFailure
+        calc_mu(solver)
+
+        flush(stdout)
+        solver.num_iters += 1
     end
-
-    # the direction is added to the point, so undo the division of the residuals by tau
-    worst_norm_res = max(solver.x_norm_res, solver.y_norm_res, solver.z_norm_res)
-    solver.res_norm_cutoff =
-        T(1e-4) * max(solver.point.tau[] * worst_norm_res, solver.tau_feas)
-    solver.worst_dir_res = 0
-
-    step(stepper, solver) || return true
-    calc_mu(solver)
-
-    if min(solver.point.tau[], solver.point.kap[], solver.mu) <= 0
-        @warn("tau, kappa, or mu is nonpositive; terminating")
-        solver.status = NumericalFailure
-        return true
-    end
-
-    flush(stdout)
-    solver.num_iters += 1
-    return false
 end
 
 function calc_mu(solver::Solver{T}) where {T <: Real}
@@ -780,93 +729,86 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
     return solver.mu
 end
 
-function calc_convergence_params(solver::Solver{T}) where {T <: Real}
-    model = solver.model
-    point = solver.point
-    tau = point.tau[]
+# update the residuals and measures of the current iterate
+function calc_measures(solver::Solver{T}) where {T <: Real}
+    (; model, point, x_residual, y_residual, z_residual) = solver
+    (tau, kap) = (point.tau[], point.kap[])
 
     # x_residual = -A'*y - G'*z - c*tau
-    x_residual = solver.x_residual
     mul!(x_residual, model.G', point.z)
     mul!(x_residual, model.A', point.y, true, true)
-    solver.x_norm_res_t = norm(x_residual, Inf)
+    x_norm_res_t = norm(x_residual, Inf)
     @. x_residual += model.c * tau
-    solver.x_norm_res = norm(x_residual, Inf) / tau
+    x_norm_res = norm(x_residual, Inf) / tau
     @. x_residual *= -1
-    x_feas = solver.x_norm_res * solver.x_conv_tol
 
     # y_residual = A*x - b*tau
-    y_residual = solver.y_residual
     mul!(y_residual, model.A, point.x)
-    solver.y_norm_res_t = norm(y_residual, Inf)
+    y_norm_res_t = norm(y_residual, Inf)
     @. y_residual -= model.b * tau
-    solver.y_norm_res = norm(y_residual, Inf) / tau
-    y_feas = solver.y_norm_res * solver.y_conv_tol
+    y_norm_res = norm(y_residual, Inf) / tau
 
     # z_residual = s + G*x - h*tau
-    z_residual = solver.z_residual
     mul!(z_residual, model.G, point.x)
     @. z_residual += point.s
-    solver.z_norm_res_t = norm(z_residual, Inf)
+    z_norm_res_t = norm(z_residual, Inf)
     @. z_residual -= model.h * tau
-    solver.z_norm_res = norm(z_residual, Inf) / tau
-    z_feas = solver.z_norm_res * solver.z_conv_tol
+    z_norm_res = norm(z_residual, Inf) / tau
 
     # tau_residual = c'*x + b'*y + h'*z + kap
-    solver.primal_obj_t = dot(model.c, point.x)
-    solver.dual_obj_t = -dot(model.b, point.y) - dot(model.h, point.z)
-    solver.tau_residual = solver.primal_obj_t - solver.dual_obj_t + point.kap[]
-    tau_feas = abs(solver.tau_residual)
+    primal_obj_t = dot(model.c, point.x)
+    dual_obj_t = -dot(model.b, point.y) - dot(model.h, point.z)
+    solver.tau_residual = primal_obj_t - dual_obj_t + kap
 
-    # check improvement, including in mu since the residuals can be zero or proportional
-    # to tau at every iterate of an infeasible or unbounded model
-    improv = zero(T)
-    for (curr, prev) in (
-        (x_feas, solver.x_feas),
-        (y_feas, solver.y_feas),
-        (z_feas, solver.z_feas),
-        (tau_feas, solver.tau_feas),
-        (solver.mu, solver.prev_mu),
+    measures = Measures{T}(;
+        tau,
+        kap,
+        solver.mu,
+        primal_obj_t,
+        dual_obj_t,
+        x_norm_res_t,
+        y_norm_res_t,
+        z_norm_res_t,
+        tau_feas = abs(solver.tau_residual),
+        primal_obj = primal_obj_t / tau + model.obj_offset,
+        dual_obj = dual_obj_t / tau + model.obj_offset,
+        gap = dot(point.z, point.s) / tau / tau,
+        worst_norm_res = max(x_norm_res, y_norm_res, z_norm_res),
+        x_feas = x_norm_res * inv(1 + norm(model.c, Inf)),
+        y_feas = y_norm_res * inv(1 + norm(model.b, Inf)),
+        z_feas = z_norm_res * inv(1 + norm(model.h, Inf)),
     )
-        if isnan(prev) || isnan(curr)
-            continue
-        end
-        improv = max(improv, (prev - curr) / (abs(prev) + eps(T)))
+    solver.measures = measures
+    return measures
+end
+
+# largest relative decrease from one iterate to the next, including in mu since the residuals
+# can be zero or proportional to tau at every iterate of an infeasible or unbounded model
+function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
+    improv = zero(T)
+    for name in (:x_feas, :y_feas, :z_feas, :tau_feas, :mu)
+        (prev_val, curr_val) = (getfield(prev, name), getfield(curr, name))
+        (isnan(prev_val) || isnan(curr_val)) && continue
+        improv = max(improv, (prev_val - curr_val) / (abs(prev_val) + eps(T)))
     end
-    solver.x_feas = x_feas
-    solver.y_feas = y_feas
-    solver.z_feas = z_feas
-    solver.tau_feas = tau_feas
-    solver.prev_mu = solver.mu
-
-    # gap
-    solver.primal_obj = solver.primal_obj_t / tau + model.obj_offset
-    solver.dual_obj = solver.dual_obj_t / tau + model.obj_offset
-    solver.gap = dot(point.z, point.s) / tau / tau
-
     return improv
 end
 
-# check convergence criteria, with relaxed tolerances if check_near
-function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <: Real}
-    near_factor = (check_near ? solver.near_factor : one(T))
-    near = (check_near ? "near " : "")
-    tau = solver.point.tau[]
-    primal_obj_t = solver.primal_obj_t
-    dual_obj_t = solver.dual_obj_t
+# status of the current iterate if it meets the convergence criteria, with relaxed tolerances
+# if near, or nothing if it does not
+function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
+    near_factor = (near ? solver.near_factor : one(T))
+    m = solver.measures
+    (; tau, primal_obj_t, dual_obj_t) = m
 
     # check optimality
-    worst_feas = max(solver.x_feas, solver.y_feas, solver.z_feas)
-    is_feas = (worst_feas <= near_factor * solver.tol_feas)
-    if is_feas
-        is_abs_opt = (solver.gap <= near_factor * solver.tol_abs_opt)
-        worst_gap = min(solver.gap * tau, abs(primal_obj_t - dual_obj_t))
+    if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
+        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt)
+        worst_gap = min(m.gap * tau, abs(primal_obj_t - dual_obj_t))
         max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
         is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
         if is_abs_opt || is_rel_opt
-            solver.verbose && println(near, "optimal solution found; terminating")
-            solver.status = (check_near ? NearOptimal : Optimal)
-            return true
+            return (near ? NearOptimal : Optimal)
         end
     end
 
@@ -874,32 +816,22 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
 
-        if (dual_obj_t > eps(T)) && (solver.x_norm_res_t <= tol * dual_obj_t)
-            solver.verbose && println(near, "primal infeasibility detected; terminating")
-            solver.status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
-            solver.primal_obj = primal_obj_t
-            solver.dual_obj = dual_obj_t
-            return true
+        if (dual_obj_t > eps(T)) && (m.x_norm_res_t <= tol * dual_obj_t)
+            return (near ? NearPrimalInfeasible : PrimalInfeasible)
         end
 
-        yz_res = max(solver.y_norm_res_t, solver.z_norm_res_t)
+        yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
         if (primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
-            solver.verbose && println(near, "dual infeasibility detected; terminating")
-            solver.status = (check_near ? NearDualInfeasible : DualInfeasible)
-            solver.primal_obj = primal_obj_t
-            solver.dual_obj = dual_obj_t
-            return true
+            return (near ? NearDualInfeasible : DualInfeasible)
         end
     end
 
     # check ill-posedness
-    if max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed
-        solver.verbose && println(near, "ill-posedness detected; terminating")
-        solver.status = (check_near ? NearIllPosed : IllPosed)
-        return true
+    if max(tau, m.kap) <= near_factor * solver.tol_illposed
+        return (near ? NearIllPosed : IllPosed)
     end
 
-    return false
+    return nothing
 end
 
 function initialize_cone_point(model::Models.Model{T}) where {T <: Real}
@@ -936,10 +868,17 @@ get_num_iters(solver::Solver) = solver.num_iters
 get_primal_obj(solver::Solver) = solver.primal_obj
 get_dual_obj(solver::Solver) = solver.dual_obj
 
-get_s(solver::Solver) = copy(solver.result.s)
-get_z(solver::Solver) = copy(solver.result.z)
-get_x(solver::Solver) = copy(solver.result.x)
-get_y(solver::Solver) = copy(solver.result.y)
+get_s(solver::Solver) = copy(get_result(solver).s)
+get_z(solver::Solver) = copy(get_result(solver).z)
+get_x(solver::Solver) = copy(get_result(solver).x)
+get_y(solver::Solver) = copy(get_result(solver).y)
+
+function get_result(solver::Solver)
+    if !solver.has_result
+        throw(ArgumentError("there is no result for solver status $(solver.status)"))
+    end
+    return solver.result
+end
 
 get_tau(solver::Solver) = solver.point.tau[]
 get_kappa(solver::Solver) = solver.point.kap[]
@@ -1006,19 +945,14 @@ end
 print_header_more(stepper::Stepper, solver::Solver) = nothing
 
 function print_iteration(stepper::Stepper, solver::Solver)
-    @printf(
-        "%5d %12.4e %12.4e |%9.2e ",
-        solver.num_iters,
-        solver.primal_obj,
-        solver.dual_obj,
-        solver.gap
-    )
+    m = solver.measures
+    @printf("%5d %12.4e %12.4e |%9.2e ", solver.num_iters, m.primal_obj, m.dual_obj, m.gap)
     if iszero(solver.model.p)
-        @printf("%9.2e %9.2e ", solver.x_feas, solver.z_feas)
+        @printf("%9.2e %9.2e ", m.x_feas, m.z_feas)
     else
-        @printf("%9.2e %9.2e %9.2e ", solver.x_feas, solver.y_feas, solver.z_feas)
+        @printf("%9.2e %9.2e %9.2e ", m.x_feas, m.y_feas, m.z_feas)
     end
-    @printf("|%9.2e %9.2e %9.2e |", solver.point.tau[], solver.point.kap[], solver.mu)
+    @printf("|%9.2e %9.2e %9.2e |", m.tau, m.kap, m.mu)
 
     if !iszero(solver.num_iters)
         @printf("%8.1e %8.1e ", solver.worst_dir_res, stepper.searcher.prox)

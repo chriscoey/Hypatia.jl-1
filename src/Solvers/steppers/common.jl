@@ -10,6 +10,20 @@ interior point stepping routines for algorithms based on the
 homogeneous self dual embedding
 =#
 
+# update the system solver for the current iterate, returning whether that succeeded
+function factorize_lhs(solver::Solver)
+    success = try
+        update_lhs(solver.syssolver, solver)
+    catch err
+        # a cone has no inverse Hessian if its Hessian is singular in floating point, which the
+        # search excludes for all iterates but the initial one
+        err isa SingularException || rethrow()
+        false
+    end
+    !success && solver.verbose && println("linear system factorization failed")
+    return success
+end
+
 # update the RHS for prediction direction
 function update_rhs_pred(solver::Solver{T}, rhs::Point{T}) where {T <: Real}
     rhs.x .= solver.x_residual

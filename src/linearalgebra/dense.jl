@@ -115,8 +115,8 @@ function outer_prod!(
 end
 
 # ensure diagonal terms in square matrix are not too small in magnitude
-function increase_diag!(A::Matrix{T}) where {T <: Real}
-    diag_pert = 1 + T(1e-5)
+function increase_diag!(A::AbstractMatrix{T}, rel_pert::T = T(1e-5)) where {T <: Real}
+    diag_pert = 1 + rel_pert
     diag_min = 1000 * eps(T)
     @inbounds for j in 1:size(A, 1)
         A[j, j] = copysign(diag_pert * max(abs(A[j, j]), diag_min), A[j, j])
