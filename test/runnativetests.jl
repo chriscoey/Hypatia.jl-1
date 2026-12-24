@@ -473,16 +473,17 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     end
 
     @testset "reason for stopping with a near status" begin
-        # minimize the norm of x subject to sum(x) = 6
+        # minimize x subject to x ≥ 10, stopped at the initial point, where the relative residual
+        # is 0.3 and the gap is 1
         T = Float64
-        cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
-        (c, A, G) = (T[1, 0, 0, 0], T[0 1 1 1], -one(T) * I)
-        model = Hypatia.Models.Model{T}(c, A, T[6], G, zeros(T, 4), cones)
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1;;], T[-10], cones)
         for (near_factor, status) in (
-            (1, r"IterationLimit after 1 iterations and [0-9.]+ seconds"),
-            (1e12, r"NearOptimal after 1 .* seconds \(stopped by IterationLimit\)"),
+            (1, r"IterationLimit after 0 iterations and [0-9.]+ seconds"),
+            (1000, r"NearOptimal after 0 .* seconds \(stopped by IterationLimit\)"),
         )
-            solver = Solvers.Solver{T}(; iter_limit = 1, near_factor)
+            tols = (; tol_feas = 0.2, tol_abs_opt = 2)
+            solver = Solvers.Solver{T}(; iter_limit = 0, near_factor, tols...)
             Solvers.load(solver, model)
             output = mktemp() do path, io
                 redirect_stdout(() -> Solvers.solve(solver), io)
@@ -634,6 +635,29 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             cones = Cone{T}[Cones.Nonnegative{T}(q)]
             model = Hypatia.Models.Model{T}(c, T[1 0], b, G, zeros(T, q), cones)
             solver = Solvers.Solver{T}(verbose = false, reduce = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == status
+        end
+    end
+
+    @testset "near tolerances" begin
+        # minimize x subject to x ≥ 10, stopped at the initial point, where the objective values
+        # are 13 and 3 and the relative residual is 0.3; a tolerance that is large always holds
+        T = Float32
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1;;], T[-10], cones)
+        for (options, status) in (
+            ((;), Solvers.IterationLimit),
+            ((; tol_abs_opt = 100), Solvers.IterationLimit), # because of tol_feas
+            ((; tol_feas = 1), Solvers.IterationLimit), # tol_rel_opt
+            (
+                (; tol_feas = 1, tol_rel_opt = 1e-6, tol_abs_opt = 1e-2),
+                Solvers.IterationLimit,
+            ),
+            ((; tol_feas = 1, tol_abs_opt = 100), Solvers.Optimal),
+        )
+            solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0, options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status

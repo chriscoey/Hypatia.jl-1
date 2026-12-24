@@ -145,7 +145,8 @@ does not change. The values used are printed above the iteration log.
   - `near_factor::Real = 1000`: factor, at least 1, by which the tolerances are
     relaxed to check for near convergence (statuses such as `NearOptimal`) when
     the solve stops early because of slow progress, a limit, or a numerical
-    failure.
+    failure; a feasibility or gap tolerance `tol` is relaxed to at most
+    `max(tol, sqrt(tol))`.
   - `preprocess::Bool = true`: remove dependent primal and dual equality
     constraints and detect inconsistent ones before solving.
   - `reduce::Union{Bool, Nothing} = nothing`: eliminate the primal equality
@@ -814,12 +815,14 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     (; primal_obj_t, dual_obj_t) = m
     tau = solver.point.tau[]
 
-    # check optimality
-    if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
-        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt)
+    # check optimality; a relaxed tolerance keeps at least half of the digits, since 1000
+    # times the default tol_feas is 0.3 in Float32
+    relax(tol::T) = min(near_factor * tol, max(tol, sqrt(tol)))
+    if max(m.x_feas, m.y_feas, m.z_feas) <= relax(solver.tol_feas)
+        is_abs_opt = (m.gap <= relax(solver.tol_abs_opt))
         worst_gap = min(m.gap * tau, abs(primal_obj_t - dual_obj_t))
         max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
+        is_rel_opt = (worst_gap <= relax(solver.tol_rel_opt) * max_tau_obj)
         if is_abs_opt || is_rel_opt
             return (near ? NearOptimal : Optimal)
         end
