@@ -11,7 +11,7 @@ insts = Examples.include(joinpath(@__DIR__, "../../benchmarks/standard/instances
 for i in parse.(Int, split(ENV["INSTANCES"]))
     (model_type, example, inst) = insts[i]
     ex_type = first(test_insts[model_type][example]){Float64}
-    for k in -5:5
+    for k in parse.(Int, split(ENV["KS"]))
         stepper = Solvers.CombinedStepper{Float64}(;
             alpha_sched = Solvers.default_alpha_sched(Float64) .* (1 - k * 1e-13),
             use_max_prox = (version != "sumprox"),
