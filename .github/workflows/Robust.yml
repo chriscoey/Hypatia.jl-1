@@ -1,9 +1,9 @@
-name: Robustness of examples and tests
+name: Examples of the descriptions and own tests
 on:
   push:
     branches: ['scratch/ci-certificates-4']
 env:
-  VERSIONS: cap=958b3971 ill=99c5f0e5 margins=f228ec71 fix=c5c2f945
+  VERSIONS: base=e72d7c92 near=ecab3bd4 ill=9923e3e9 margins=5f80fb6f fix=4fa54a37
 jobs:
   run:
     strategy:
@@ -20,6 +20,7 @@ jobs:
       - run: |
           for x in $VERSIONS; do
             v=${x%=*}; git worktree add --detach $RUNNER_TEMP/$v ${x#*=} > /dev/null 2>&1
-            julia --project=$RUNNER_TEMP/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' $RUNNER_TEMP/$v > pkg.log 2>&1 || (cat pkg.log; exit 1)
-            echo "=== $v"; julia --project=$RUNNER_TEMP/env-$v scratch/examples/robust.jl > out.txt 2>&1 || (cat out.txt; exit 1); grep RESULT out.txt
+            julia --project=$RUNNER_TEMP/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["JuMP", "GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' $RUNNER_TEMP/$v > pkg.log 2>&1 || (cat pkg.log; exit 1)
+            echo "=== $v"; for f in near illposed certificates; do julia --project=$RUNNER_TEMP/env-$v scratch/examples/$f.jl > out.txt 2>&1 || (cat out.txt; exit 1); grep RESULT out.txt; done
           done
+          for v in ill margins fix; do echo "=== own tests of $v"; julia --project=$RUNNER_TEMP/env-$v scratch/compare/runsets.jl ok.txt > out.txt 2>&1 || (cat out.txt; exit 1); tail -n 3 out.txt; done

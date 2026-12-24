@@ -1,0 +1,9 @@
+# the example of the description, as it is there
+using JuMP, Hypatia
+model = Model(Hypatia.Optimizer)
+@variable(model, x)
+@constraint(model, 1e-5 * x <= 1e-5)
+@objective(model, Max, 1e10 * x)
+optimize!(model)
+raw_status(model)  # "DualInfeasible" before, "Optimal" after
+println("RESULT certificates | ", raw_status(model), " | iterations ", barrier_iterations(model), " | ", objective_value(model), " ", dual_objective_value(model))
