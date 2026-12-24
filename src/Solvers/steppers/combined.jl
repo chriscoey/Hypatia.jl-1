@@ -98,7 +98,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     searcher.mu_now = solver.mu
     is_safe = (searcher.d_now <= T(1) / 2)
     # the initial iterate is on the central path unless the study changes it
-    (searcher.steps == 1 && !isnothing(start_hook[])) && (is_safe = false)
+    (searcher.steps == 1 && bad_start[]) && (is_safe = false)
     if searcher.wide && is_safe
         searcher.safe = [copy(point.vec), copy(dir_pred.vec), copy(dir_cent.vec)]
     end
@@ -123,7 +123,8 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
             stepper.prev_alpha = zero(T)
             return false
         end
-        stepper.searcher.log_alpha = -log1p(-alpha)
+        # the short step says nothing about the next one, so search again from the top
+        stepper.searcher.log_alpha = zero(T)
     elseif iszero(alpha)
         # recover
         solver.verbose && println("trying combined without adjustment")
@@ -188,6 +189,7 @@ end
 # hooks of the study: change the starting point, and look at each new point
 const start_hook = Ref{Any}(nothing)
 const step_hook = Ref{Any}(nothing)
+const bad_start = Ref(false)
 
 expect_improvement(stepper::CombinedStepper) = true
 

@@ -48,8 +48,10 @@ for (v_name, opts) in VARIANTS
         r = Float64.(scale * r)
         m = build(r, ones(length(v)))
         Solvers.start_hook[] = start_with(T.(r))
+        Solvers.bad_start[] = true
         solver = run_model(m, opts; preprocess = true, rescale = false)
         Solvers.start_hook[] = nothing
+        Solvers.bad_start[] = false
         row("start-example-k$k", v_name, solver, Float64(norm(r)))
     end
     for q in (40, 160), seed in 1:3
@@ -60,8 +62,43 @@ for (v_name, opts) in VARIANTS
         r = Float64.(scale * r)
         m = lpdual(T, 8, q, 30 + seed, 1)
         Solvers.start_hook[] = start_with(T.(r))
+        Solvers.bad_start[] = true
         solver = run_model(m, opts; rescale = false)
         Solvers.start_hook[] = nothing
+        Solvers.bad_start[] = false
         row("start-lp-$q-s$seed", v_name, solver, obj_err(m, solver))
+    end
+end
+
+# the same badly centred points, but met after one normal step from a central start
+for (v_name, opts) in VARIANTS
+    v_name in wanted || continue
+    (_, beta) = bound_of(opts)
+    for k in (3, 6, 10)
+        (v, build) = example(k)
+        r = -sign.(v)
+        scale = 0.95 * (is_max(opts) ? T(beta) : T(beta) / norm(r))
+        r = Float64.(scale * r)
+        m = build(r, ones(length(v)))
+        done = Ref(false)
+        function hook(solver, stepper)
+            done[] && return
+            done[] = true
+            p = solver.point
+            p.x .= 0
+            p.y .= 0
+            p.s .= 1
+            p.z .= 1 .+ T.(r)
+            p.tau[] = p.kap[] = 1
+            Solvers.calc_mu(solver)
+            cones = solver.model.cones
+            Solvers.Cones.reset_data.(cones)
+            Solvers.Cones.load_point.(cones, p.primal_views, inv(sqrt(solver.mu)))
+            Solvers.Cones.load_dual_point.(cones, p.dual_views)
+            Solvers.Cones.is_feas.(cones)
+            stepper.searcher.d_now = norm(r)
+        end
+        solver = run_model(m, opts; hook, preprocess = true, rescale = false)
+        row("mid-example-k$k", v_name, solver, Float64(norm(r)))
     end
 end

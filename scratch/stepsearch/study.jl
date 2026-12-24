@@ -40,7 +40,7 @@ const VARIANTS = [
     "wg" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = true),
     "wsum" => (; rule = :sum, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true),
     "wphi" => (; rule = :phi, search = :shift, guar = true, stop = :half, wide = true),
-    "winj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, inject = 4),
+    "winj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = true, inject = 4),
     "g50" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true),
     "g50s" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true, stop = :half),
     "g38s" => (; rule = :sum, search = :shift, prox_bound = :narrow, guar = true, stop = :half),
