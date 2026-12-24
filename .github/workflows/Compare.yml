@@ -1,11 +1,11 @@
 name: Compare statuses
 on:
   push:
-    branches: ['scratch/ci-status-2']
+    branches: ['scratch/ci-status-3']
 env:
-  # E: each status is proved, ill-posed only at the end; from E: S checks for ill-posed models at each iteration, loaded has the
-  # residuals of certificates of infeasibility in the units of the loaded model
-  ALL: master=2a1fd587 cert=e9c7aef1 E=47c78fc3 S=89f13039 loaded=61f38611
+  # E: each status is proved in the solver's model, ill-posed only at the end; from E: S checks for ill-posed models at each iteration, L1 and L2 test the
+  # recovered result on the loaded model if the iterate passes, L1 only certificates; D is L1 without a test of the iterate for certificates
+  ALL: master=2a1fd587 cert=e9c7aef1 E=47c78fc3 S=89f13039 L1=dc26d7ab L2=82206f2c D=b12a5033
 jobs:
   compare:
     name: ${{ matrix.j.name }}
@@ -15,16 +15,16 @@ jobs:
       fail-fast: false
       matrix:
         j: # the parts <group>-1, <group>-2 are put together at the end
-          - {name: known64-1, run: "known.jl Float64 1:5", versions: "cert E S loaded"}
-          - {name: known64-2, run: "known.jl Float64 6:10", versions: "cert E S loaded"}
-          - {name: known32-1, run: "known.jl Float32 1:5", versions: "cert E S loaded"}
-          - {name: known32-2, run: "known.jl Float32 6:10", versions: "cert E S loaded"}
+          - {name: known64-1, run: "known.jl Float64 1:5", versions: "cert E L1 L2 D"}
+          - {name: known64-2, run: "known.jl Float64 6:10", versions: "cert E L1 L2 D"}
+          - {name: known32-1, run: "known.jl Float32 1:5", versions: "cert E L1 L2 D"}
+          - {name: known32-2, run: "known.jl Float32 6:10", versions: "cert E L1 L2 D"}
           - {name: knownbig-1, run: "known.jl BigFloat 1:1"}
           - {name: knownbig-2, run: "known.jl BigFloat 2:2"}
           - {name: unit64-1, run: "unit.jl Float64"}
           - {name: unit32-1, run: "unit.jl Float32"}
-          - {name: large64-1, run: "large.jl Float64", versions: "master cert E S loaded"}
-          - {name: large32-1, run: "large.jl Float32", versions: "master cert E S loaded"}
+          - {name: large64-1, run: "large.jl Float64", versions: "master cert E S L1 L2 D"}
+          - {name: large32-1, run: "large.jl Float32", versions: "master cert E S L1 L2 D"}
           - {name: special64-1, run: "special.jl Float64"}
           - {name: special32-1, run: "special.jl Float32"}
           - {name: struct64-1, run: "structured.jl Float64"}
@@ -41,7 +41,7 @@ jobs:
           - {name: nativebig-2, run: "native.jl . BigFloat 2/2"}
           - {name: examples-1, run: "examples.jl . 1/2"}
           - {name: examples-2, run: "examples.jl . 2/2"}
-    env: {OPENBLAS_NUM_THREADS: 1, NAMES: "${{ matrix.j.versions || 'E S loaded' }}"}
+    env: {OPENBLAS_NUM_THREADS: 1, NAMES: "${{ matrix.j.versions || 'E L1 L2 D' }}"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}

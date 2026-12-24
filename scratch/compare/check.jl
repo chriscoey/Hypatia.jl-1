@@ -34,5 +34,8 @@ function check(io, key, s, out, model)
     catch err
         "check failed $(typeof(err))"
     end
+    if isdefined(S, :CHECKS) # attempts, failed attempts and seconds of the test of the recovered result
+        line *= " | " * join(S.CHECKS, ' '); S.CHECKS .= 0
+    end
     println(io, "$key | $out | $line")
 end
