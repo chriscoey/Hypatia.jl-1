@@ -107,8 +107,12 @@ does not change. The values used are printed above the iteration log.
   - `tol_rel_opt`: relative optimality gap tolerance; default `eps(T)^p`.
   - `tol_abs_opt`: absolute optimality gap tolerance; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
-  - `tol_infeas`: tolerance for detecting primal or dual infeasibility; default
-    `eps(T)^(1.5 p)`.
+  - `tol_infeas`: tolerance for detecting primal or dual infeasibility, on the residual
+    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`. The
+    certificate must also become exact if one entry in each column (primal) or row (dual
+    infeasibility) of the loaded `A` and `G` changes by at most `eps(T)^(1/4)` times the
+    largest entry there, which is not checked for a linear operator unless it is converted
+    to a dense matrix.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
@@ -250,6 +254,10 @@ mutable struct Solver{T <: Real}
     prev_is_slow::Bool
     prev2_is_slow::Bool
     worst_dir_res::T
+
+    # largest absolute entries of the columns and rows of the loaded [A; G]
+    col_sizes::Vector{T}
+    row_sizes::Vector{T}
 
     # data scaling
     used_rescaling::Bool
@@ -563,6 +571,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.result = Point(model)
     use_dense_model = solver.config.use_dense_model
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
+    find_entry_sizes(solver)
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_matrices!(model, use_dense_model)
 
@@ -874,7 +883,9 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
 
-        if (dual_obj_t > eps(T)) && (solver.x_norm_res_t <= tol * dual_obj_t)
+        if (dual_obj_t > eps(T)) &&
+           (solver.x_norm_res_t <= tol * dual_obj_t) &&
+           is_nearly_exact(solver, true)
             solver.verbose && println(near, "primal infeasibility detected; terminating")
             solver.status = (check_near ? NearPrimalInfeasible : PrimalInfeasible)
             solver.primal_obj = primal_obj_t
@@ -883,7 +894,9 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
         end
 
         yz_res = max(solver.y_norm_res_t, solver.z_norm_res_t)
-        if (primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
+        if (primal_obj_t < -eps(T)) &&
+           (yz_res <= tol * -primal_obj_t) &&
+           is_nearly_exact(solver, false)
             solver.verbose && println(near, "dual infeasibility detected; terminating")
             solver.status = (check_near ? NearDualInfeasible : DualInfeasible)
             solver.primal_obj = primal_obj_t

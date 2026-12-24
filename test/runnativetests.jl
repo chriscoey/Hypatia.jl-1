@@ -619,6 +619,65 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "certificate accuracy, rescale = $rescale" for rescale in (true, false)
+        function solve_model(c::Vector{T}, G, h, cone; options...) where {T <: Real}
+            (A, b) = (zeros(T, 0, length(c)), T[])
+            model = Hypatia.Models.Model{T}(c, A, b, G, h, Cone{T}[cone])
+            solver = Solvers.Solver{T}(; verbose = false, rescale = rescale, options...)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            return solver
+        end
+        T = Float64
+        nonneg = Cones.Nonnegative{T}
+
+        # maximize 1e10 x subject to x ≤ 1, scaled by 1e-5
+        Gs = (T[1e-5;;], sparse(T[1e-5;;]), T[1e-5]', 1e-5I, LinearMaps.LinearMap(1e-5I, 1))
+        for G in Gs
+            solver = solve_model(T[-1e10], G, T[1e-5], nonneg(1))
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ T[1] rtol = 1e-6
+        end
+        # the same with |x| ≤ 1, where a row of G is zero
+        solver = solve_model(T[-1e10], T[0; 1e-5;;], T[1e-5, 0], Cones.EpiNormEucl{T}(2))
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_x(solver) ≈ T[1] rtol = 1e-6
+        # minimize x subject to x ≥ 1e12, scaled by 1e-6
+        solver = solve_model(T[1], T[-1e-6;;], T[-1e6], nonneg(1))
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_x(solver) ≈ T[1e12] rtol = 1e-6
+
+        # minimize and then maximize 1e10 x subject to -1 ≤ x ≤ 1, reusing the setup
+        solver = solve_model(T[1e10], T[1e-5; -1;;], T[1e-5, 1], nonneg(2))
+        @test Solvers.get_x(solver) ≈ T[-1] rtol = 1e-6
+        @test solver.reuse_setup
+        Solvers.modify_c(solver, T[-1e10])
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_x(solver) ≈ T[1] rtol = 1e-6
+
+        # the test is not relaxed for a near status
+        nonneg32 = Cones.Nonnegative{Float32}(1)
+        (c, G, h) = (Float32[-1e5], Float32[0.01;;], Float32[0.01])
+        solver = solve_model(c, G, h, nonneg32; iter_limit = 2)
+        @test Solvers.get_status(solver) == Solvers.IterationLimit
+
+        # maximize x subject to x ≥ -1, with a wider number type than that of the solver
+        solver = solve_model(Float32[-1], T[-1;;], Float32[1], nonneg32)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
+
+        # the same with a linear operator, whose entries are not known
+        syssolver = Solvers.SymIndefIndirectSystemSolver{T}()
+        solver = solve_model(T[-1], LinearMaps.LinearMap(-I, 1), T[1], nonneg(1); syssolver)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
+
+        # maximize x subject to a constant in a cone
+        syssolver = Solvers.SymIndefDenseSystemSolver{T}()
+        (G, h, cone) = (zeros(T, 2, 1), T[2, 1], Cones.EpiNormEucl{T}(2))
+        solver = solve_model(T[-1], G, h, cone; syssolver, preprocess = false)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
+    end
+
     @testset "dependent dual equalities, G a multiple of I" begin
         # minimize x₁ subject to x₁ = 1, where x₂ is free with zero cost
         T = Float64

@@ -80,6 +80,39 @@ function max_rel_residual(
     return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
 end
 
+# largest absolute entries of the columns (dims = 1) or rows (dims = 2), at least minval;
+# O(nnz + rows + columns) time for a SparseMatrixCSC
+function absmaxima(M::AbstractMatrix, dims::Int, minval::T) where {T <: Real}
+    # keep any wider entry type
+    R = promote_type(T, eltype(M))
+    r = fill!(Matrix{R}(undef, dims == 1 ? (1, size(M, 2)) : (size(M, 1), 1)), minval)
+    # float first since abs(typemin(Int)) is negative
+    return vec(maximum!(abs ∘ float, r, M; init = false))
+end
+
+absmaxima(M::Diagonal, ::Int, minval::Real) = max.(abs.(float.(M.diag)), minval)
+
+# the entries of a linear operator are not available, so allow any
+absmaxima(M, dims::Int, ::T) where {T <: Real} = fill(T(Inf), size(M, 3 - dims))
+
+# find the largest entries of the rows and columns of A and G before they are rescaled
+function find_entry_sizes(solver::Solver{T}) where {T <: Real}
+    (; A, G, cone_idxs) = solver.model
+    solver.col_sizes = max.(absmaxima(A, 1, zero(T)), absmaxima(G, 1, zero(T)))
+
+    # the residual of a certificate is exactly zero in columns and rows of A that are zero, but
+    # in such a row of G it is s, so use the largest entry in the rows of the cone; if all of
+    # these are zero, the certificate is exact with s = 0 in this cone
+    G_rows = absmaxima(G, 2, zero(T))
+    for idxs in cone_idxs
+        rows = view(G_rows, idxs)
+        size_k = maximum(rows)
+        replace!(rows, 0 => (iszero(size_k) ? T(Inf) : size_k))
+    end
+    solver.row_sizes = vcat(absmaxima(A, 2, zero(T)), G_rows)
+    return
+end
+
 # rescale the rows and columns of the conic data to get an equivalent conic problem
 function rescale_data(solver::Solver{T}) where {T <: Real}
     solver.rescale || return false
@@ -96,22 +129,12 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     (c, b, h) = (model.c, model.b, model.h)
 
     minval = sqrt(eps(T))
-    maxabsmin(v::AbstractVecOrMat) = mapreduce(abs, max, v; init = minval)
-    # absolute maxima of the columns (dims = 1) or rows (dims = 2), at least minval;
-    # O(nnz + rows + columns) time for a SparseMatrixCSC
-    # float first since abs(typemin(Int)) is negative
-    absfloat(x) = abs(float(x))
-    maxabsmin(v::Diagonal, ::Int, ::Int) = max.(absfloat.(v.diag), minval)
-    function maxabsmin(v::AbstractMatrix, dims::Int, len::Int)
-        # keep any wider entry type until the square root
-        R = promote_type(T, eltype(v))
-        r = fill!(Matrix{R}(undef, dims == 1 ? (1, len) : (len, 1)), minval)
-        return vec(maximum!(absfloat, r, v; init = false))
-    end
-    A_cols = maxabsmin(A, 1, model.n)
-    A_rows = maxabsmin(A, 2, model.p)
-    G_cols = maxabsmin(G, 1, model.n)
-    G_rows = maxabsmin(G, 2, model.q)
+    maxabsmin(v::AbstractVector) = mapreduce(abs, max, v; init = minval)
+    # any wider entry type is kept until the square root
+    A_cols = absmaxima(A, 1, minval)
+    A_rows = absmaxima(A, 2, minval)
+    G_cols = absmaxima(G, 1, minval)
+    G_rows = absmaxima(G, 2, minval)
 
     @inbounds solver.c_scale =
         c_scale = T[sqrt(max(abs(c[j]), A_cols[j], G_cols[j])) for j in eachindex(c)]
@@ -421,9 +444,17 @@ function postprocess(solver::Solver{T}) where {T <: Real}
         return
     end
 
+    recover_result(solver, !in(solver.status, infeas_statuses))
+    solver.has_result = true
+    return
+end
+
+# save in result the solution or certificate of the loaded model given by the interior point
+function recover_result(solver::Solver{T}, is_solution::Bool) where {T <: Real}
+    (; point, result) = solver
+
     # a solution is normalized by tau, but a certificate is not
-    is_solution = !in(solver.status, infeas_statuses)
-    scale = (is_solution ? tau : one(T))
+    scale = (is_solution ? point.tau[] : one(T))
     @. result.s = point.s / scale
     @. result.z = point.z / scale
 
@@ -444,8 +475,6 @@ function postprocess(solver::Solver{T}) where {T <: Real}
         result.y ./= solver.b_scale
         result.x ./= solver.c_scale
     end
-    solver.has_result = true
-
     return
 end
 
@@ -465,4 +494,31 @@ function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool
     ldiv!(solver.Ap_fact.R, y)
     @views @. result.y[solver.y_keep_idxs] = -y
     return
+end
+
+# check that the point is an infeasibility certificate for the loaded model that is nearly
+# exact: changing one entry in each column (primal) or row (dual infeasibility) of A and G, by
+# at most eps(T)^(1/4) times the largest entry there, is enough to make it exact
+function is_nearly_exact(solver::Solver{T}, is_primal::Bool) where {T <: Real}
+    recover_result(solver, false)
+    (; c, A, b, G, h) = solver.orig_model
+    (; x, y, z, s) = solver.result
+
+    if is_primal
+        obj = -dot(b, y) - dot(h, z)
+        res = mul!(similar(x), G', z)
+        mul!(res, A', y, true, true)
+        sizes = solver.col_sizes
+        multiplier = max(norm(y, Inf), norm(z, Inf))
+    else
+        obj = -dot(c, x)
+        res = vcat(mul!(similar(y), A, x), mul!(similar(s), G, x) + s)
+        sizes = solver.row_sizes
+        multiplier = norm(x, Inf)
+    end
+
+    # the entry to change is the one that is multiplied by the largest entry of the certificate;
+    # the same bound for a near certificate, since 1000 times it exceeds 1 in Float32
+    tol = sqrt(sqrt(eps(T))) * multiplier
+    return obj > 0 && all(abs(r) <= tol * size for (r, size) in zip(res, sizes))
 end
