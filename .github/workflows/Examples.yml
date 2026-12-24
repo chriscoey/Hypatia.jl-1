@@ -1,7 +1,7 @@
 name: Examples
 on:
   push:
-    branches: [master]
+    branches: [scratch/ci-certificates-3]
   pull_request:
     types: [opened, synchronize, reopened]
 jobs:
