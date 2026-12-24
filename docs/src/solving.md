@@ -49,6 +49,8 @@ Solvers.get_dual_obj(solver)
 Solvers.get_x(solver)
 ```
 
+The solver does not copy the matrices `A` and `G`, so load the model again after changing them.
+
 ## MathOptInterface and JuMP
 
 ```@meta

@@ -206,6 +206,7 @@ mutable struct Solver{T <: Real}
     Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
     AG_fact::Union{Nothing, Factorization{T}} # QR of [A; G], if needed
     reduction::Union{Nothing, Reduction{T}} # only if equalities were eliminated
+    G_prod::Any # equal to model.G, but maybe sparse, for products with vectors
 
     # current iterate
     point::Point{T}
@@ -568,11 +569,17 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     Models.convert_matrices!(model, use_dense_model)
 
     # do not keep data from an earlier setup
-    solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
+    solver.Ap_fact = solver.AG_fact = solver.reduction = solver.G_prod = nothing
     setup_point(solver, true)
     if solver.status != SolveCalled
         return
     end
+
+    # keep a dense G for the system solver, and use a sparse copy for the repeated products with
+    # vectors if at most 5% of its entries are nonzero
+    G = model.G
+    use_sparse = (G isa Matrix{T} && 20 * count(!iszero, G) <= length(G))
+    solver.G_prod = (use_sparse ? sparse(G) : G)
 
     solver.time_loadsys = @elapsed load(solver.syssolver, solver)
 
@@ -788,7 +795,7 @@ function calc_convergence_params(solver::Solver{T}) where {T <: Real}
 
     # x_residual = -A'*y - G'*z - c*tau
     x_residual = solver.x_residual
-    mul!(x_residual, model.G', point.z)
+    mul!(x_residual, solver.G_prod', point.z)
     mul!(x_residual, model.A', point.y, true, true)
     solver.x_norm_res_t = norm(x_residual, Inf)
     @. x_residual += model.c * tau
@@ -806,7 +813,7 @@ function calc_convergence_params(solver::Solver{T}) where {T <: Real}
 
     # z_residual = s + G*x - h*tau
     z_residual = solver.z_residual
-    mul!(z_residual, model.G, point.x)
+    mul!(z_residual, solver.G_prod, point.x)
     @. z_residual += point.s
     solver.z_norm_res_t = norm(z_residual, Inf)
     @. z_residual -= model.h * tau
