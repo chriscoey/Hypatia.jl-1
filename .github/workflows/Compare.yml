@@ -3,8 +3,9 @@ on:
   push:
     branches: ['scratch/ci-certificates-4']
 env:
+  # near, ill, margins and fix are the heads of the four branches; the other sets ran on the first commit of this branch
   # int and cert are the last two states of the comparison before; fix also accepts certificates that only need zero rows or columns
-  VERSIONS: master=5f630084 int=1ce54900 cert=bd213d06 fix=57e34763
+  VERSIONS: master=5f630084 int=1ce54900 cert=bd213d06 near=ecab3bd4 ill=99c5f0e5 margins=f228ec71 fix=c5c2f945
 jobs:
   compare:
     name: ${{ matrix.j.name }}
@@ -14,22 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         j: # the parts <group>-1, <group>-2 are put together at the end
-          - {name: known64-1, run: "known.jl Float64 1:5"}
-          - {name: known64-2, run: "known.jl Float64 6:10"}
-          - {name: known32-1, run: "known.jl Float32 1:5"}
-          - {name: known32-2, run: "known.jl Float32 6:10"}
-          - {name: knownbig-1, run: "known.jl BigFloat 1:2"}
-          - {name: unit64-1, run: "unit.jl Float64"}
-          - {name: unit32-1, run: "unit.jl Float32"}
-          - {name: illd64-1, run: "illposed.jl Float64 1000"}
-          - {name: illd32-1, run: "illposed.jl Float32 1000"}
-          - {name: illdbig-1, run: "illposed.jl BigFloat 1000"}
-          - {name: native64-1, run: "native.jl . Float64 1/2"}
-          - {name: native64-2, run: "native.jl . Float64 2/2"}
-          - {name: native32-1, run: "native.jl . Float32 1/2"}
-          - {name: native32-2, run: "native.jl . Float32 2/2"}
-          - {name: nativebig-1, run: "native.jl . BigFloat 1/2"}
-          - {name: nativebig-2, run: "native.jl . BigFloat 2/2"}
           - {name: sets-1, run: "runsets.jl"}
           - {name: struct64-1, run: "structured.jl Float64"}
           - {name: struct32-1, run: "structured.jl Float32"}
@@ -53,7 +38,7 @@ jobs:
           done
       - name: solve with each version
         run: |
-          for x in $VERSIONS; do echo ${x%=*}; done | xargs -P 5 -I{} sh -c 'julia --project=/tmp/env-{} scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
+          for x in $VERSIONS; do echo ${x%=*}; done | xargs -P 4 -I{} sh -c 'julia --project=/tmp/env-{} scratch/compare/${{ matrix.j.run }} rows/{}/${{ matrix.j.name }}.txt > log-{}.txt 2>&1 || (cat log-{}.txt; exit 1)'
           head -qn 1 log-*.txt; tail -n 4 log-*.txt; wc -l rows/*/*.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -71,12 +56,18 @@ jobs:
           for p in parts/*; do g=$(basename $p); mkdir -p all/${g%-*} flat; cp -r $p/. all/${g%-*}/; cp -r $p/. flat/; done
       - uses: actions/upload-artifact@v4
         with: {name: all, path: all}
-      - run: python3 scratch/compare/structscore.py all master int,cert,fix
+      - run: python3 scratch/compare/structscore.py all master int,cert,near,ill,margins,fix
         if: always()
-      - run: python3 scratch/compare/score2.py all master int,cert,fix
-        if: always()
-      - name: all differences between cert and fix in the other sets
-        run: rm -f flat/*/struct* flat/*/sets*; python3 scratch/compare/compare.py flat/cert flat/fix || python3 scratch/compare/nativescore.py parts cert,fix
-        if: always()
-      - run: python3 scratch/compare/nativescore.py parts master,int,cert,fix
-        if: always()
+  max: # the test of a tolerance above 1 must fail if it is reduced to its square root
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          git worktree add --detach /tmp/near ecab3bd4
+          julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path="/tmp/near")); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials"])' > pkg.log 2>&1 || (cat pkg.log; exit 1)
+          julia --project=/tmp/env scratch/compare/runsets.jl /tmp/ok
+          sed -i 's/max(tol, sqrt(tol))/sqrt(tol)/' /tmp/near/src/Solvers/Solvers.jl; git -C /tmp/near diff
+          if julia --project=/tmp/env scratch/compare/runsets.jl /tmp/ok2 > out.txt 2>&1; then cat out.txt; echo "the test did not fail"; exit 1; else grep -B2 -A8 "Test Failed\|Test Summary" out.txt; fi

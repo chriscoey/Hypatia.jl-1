@@ -30,6 +30,10 @@ add("two rows 0 >= 1", P, [1], col(0, 0, -1), [-1, -1, 0], nn(3))
 add("0 >= 1 and 0 <= 1", P, [1], col(0, 0, -1), [-1, 1, 0], nn(3))
 add("0 >= 1 and x >= 2, x <= 1", P, [1], col(0, -1, 1), [-1, -2, 1], nn(3)) # two certificates
 
+add("0 >= 1 and x <= 1, c = 0", P, [0], col(0, 1), [-1, 1], nn(2))
+add("zero SOC of dimension 2 outside, x <= 1, c = 0", P, [0], col(0, 0, 1), [1, 2, 1], soc(2), nn(1))
+add("zero column with cost -1, first, 0 <= x2 <= 1", D, [-1, 0], [0 -1; 0 1], [0, 1], nn(2))
+
 # a cone whose rows are all zero
 for (cn, k, K, hin, hout) in (("SOC", 3, soc, [2, 1, 0], [1, 2, 0]), ("rotated SOC", 3, rsoc, [1, 1, 1], [1, 1, 2]), ("PSD", 3, d -> psd(3), [2, r2, 2], [1, 2r2, 1]), ("log", 3, d -> logc(), [0, 1, 2], [1, 1, 2]))
     Z = zeros(k, 2)
@@ -114,6 +118,20 @@ for eq in (false, true)
     transport("transport, demand 3 of 0 without arc", O, [10, 12], [4, 5, 0], filter(a -> a[2] != 3, full); eq)
     transport("transport, supply 2 without arc", O, [16, 12], [4, 5, 6], filter(a -> a[1] != 2, full); eq)
     transport("transport, supply 2 without arc, 1 too small", P, [14, 12], [4, 5, 6], filter(a -> a[1] != 2, full); eq)
+end
+
+# a direction (1, 1, 1, 1) of the feasible set whose cost -0.1 - 1 + 1 + 0.1 is 0, but not if it is summed up with rounding, and
+# the same for the right-hand sides of rows whose sum is 0 (these models are feasible, but have no interior point)
+for q in (1, 1e-3, 1e5 / 3)
+    c4 = q * [-0.1, -1, 1, 0.1]; diffs = [1.0 -1 0 0; 0 1 -1 0; 0 0 1 -1]
+    add("rounded cost times $q, free line", O, c4, [diffs; -diffs], ones(6), nn(6))
+    add("rounded cost times $q, ray", O, c4, [diffs; -diffs; -Matrix(1.0I, 4, 4)], [ones(6); zeros(4)], nn(10))
+    add("rounded cost times $q, ray, equalities", O, c4, [-Matrix(1.0I, 4, 4); 1 -1 0 0; -1 1 0 0], [zeros(4); 1; 1], nn(6); A = [0 1 -1 0; 0 0 1 -1], b = [1, -1])
+    add("rounded cost times $q, unbounded in x1", D, c4, [diffs[2:3, :]; -diffs[2:3, :]; -Matrix(1.0I, 4, 4)], [ones(4); zeros(4)], nn(8))
+    cycle = [diffs; -1 0 0 1]
+    add("rounded right-hand sides times $q", O, [1, 1, 1, 1], [cycle; -Matrix(1.0I, 4, 4)], [q * [0.1, 1, -1, -0.1]; zeros(4)], nn(8))
+    add("rounded right-hand sides times $q, strictly feasible", O, [1, 1, 1, 1], [cycle; -Matrix(1.0I, 4, 4)], [q * [0.1, 1, -1, 0.1]; zeros(4)], nn(8))
+    add("rounded right-hand sides times $q, infeasible", P, [1, 1, 1, 1], [cycle; -Matrix(1.0I, 4, 4)], [q * [0.1, 1, -1, -0.2]; zeros(4)], nn(8))
 end
 
 # zero vectors
