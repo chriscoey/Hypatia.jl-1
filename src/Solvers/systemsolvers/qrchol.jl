@@ -56,7 +56,7 @@ function solve_subsystem3(
     z = sol.z
 
     copyto!(syssolver.QpbxGHbz, x)
-    mul!(syssolver.QpbxGHbz, model.G', z, true, true)
+    mul!(syssolver.QpbxGHbz, solver.G_prod', z, true, true)
 
     if !iszero(model.p)
         lmul!(solver.Ap_fact.Q', syssolver.QpbxGHbz)
@@ -79,7 +79,7 @@ function solve_subsystem3(
 
     iszero(model.p) || lmul!(solver.Ap_fact.Q, x)
 
-    mul!(syssolver.Gx, model.G, x)
+    mul!(syssolver.Gx, solver.G_prod, x)
     for (k, cone_k) in enumerate(model.cones)
         block_hess_prod_k!(syssolver.HGx_k, syssolver.Gx_k, k, cone_k)
     end

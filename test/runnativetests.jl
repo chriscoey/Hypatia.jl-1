@@ -472,6 +472,36 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "sparse products with G, $T" for T in diff_reals
+        # minimize Σⱼ j xⱼ over x ≥ 1, with x₂ = 2 x₁ if p = 1. Eliminating that equality does
+        # not change the columns of G for the other variables, so for n = 30 at most 5% of the
+        # entries are nonzero
+        for n in (10, 30), p in (0, 1)
+            G = -Matrix{T}(I, n, n)
+            A = hcat(T[-2 1], zeros(T, 1, n - 2))[1:p, :]
+            (c, b, h) = (T.(1:n), zeros(T, p), -ones(T, n))
+            for G_type in (G, sparse(G), -one(T) * I, LinearMaps.LinearMap(G))
+                cones = Cone{T}[Cones.Nonnegative{T}(n)]
+                model = Hypatia.Models.Model{T}(c, A, b, G_type, h, cones)
+                solver = Solvers.Solver{T}(verbose = false)
+                rtol = 10 * solver.tol_rel_opt
+                Solvers.load(solver, model)
+                Solvers.solve(solver)
+                @test Solvers.get_status(solver) == Solvers.Optimal
+                @test Solvers.get_primal_obj(solver) ≈ sum(c) + 2p rtol = rtol
+                @test solver.model.G isa Matrix{T}
+                @test solver.G_prod == solver.model.G
+                @test issparse(solver.G_prod) == (n == 30)
+
+                # the setup is reused
+                Solvers.modify_h(solver, 2 * h)
+                Solvers.solve(solver)
+                @test Solvers.get_status(solver) == Solvers.Optimal
+                @test Solvers.get_primal_obj(solver) ≈ 2 * (sum(c) + 2p) rtol = rtol
+            end
+        end
+    end
+
     @testset "inconsistent equalities with large data" begin
         # after rescaling, the inconsistent entries are small relative to the largest in b or c
         T = Float32
