@@ -1,0 +1,23 @@
+# one instrumented checkout and one environment for each version in ARMS
+set -e
+mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt
+first=
+for v in $ARMS; do
+  sha=$FULL; edits=()
+  case $v in
+    base) sha=$BASE;; seq) sha=$SEQ;; full) ;;
+    row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
+    n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
+    r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;
+    a3) edits=("T(0.9999)=>T(0.999)");; a5) edits=("T(0.9999)=>T(0.99999)");;
+  esac
+  git worktree add -q -f --detach /tmp/src-$v $sha
+  python3 scratch/search/instrument.py /tmp/src-$v "${edits[@]}" | tee -a rows/arms.txt
+  if [ -z "$first" ]; then
+    first=$v; cp -r examples /tmp/env-$v
+    julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "CliqueTrees", "IterativeSolvers", "DynamicPolynomials"])' /tmp/src-$v >> rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+  else
+    cp -r /tmp/env-$first /tmp/env-$v; sed -i "s#/tmp/src-$first#/tmp/src-$v#" /tmp/env-$v/*.toml
+  fi
+done
+for v in $ARMS; do julia --project=/tmp/env-$v -e 'using Hypatia; println(pathof(Hypatia)); pathof(Hypatia) == "/tmp/src-$(ARGS[1])/src/Hypatia.jl" || exit(1)' $v; done
