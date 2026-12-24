@@ -112,8 +112,9 @@ does not change. The values used are printed above the iteration log.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
-  - `tol_illposed`: tolerance for detecting ill-posedness; default
-    `eps(T)^(1.5 p)`.
+  - `tol_illposed`: a solve that ends because of slow progress or a numerical failure is
+    called ill-posed if `tau` and the other homogenizing variable `kappa` are both at
+    most this value (times `near_factor` for `NearIllPosed`); default `eps(T)^(1.5 p)`.
   - `default_tol_power`: the power `p` in the default tolerances above; default
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
@@ -516,7 +517,8 @@ function solve(solver::Solver{T}) where {T <: Real}
         setup_loaded(solver)
     end
 
-    if !in(solver.status, (PrimalInconsistent, DualInconsistent))
+    stop_status = solver.status
+    if !in(stop_status, (PrimalInconsistent, DualInconsistent))
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
@@ -525,8 +527,9 @@ function solve(solver::Solver{T}) where {T <: Real}
             step_and_check(solver) && break
         end
 
-        if solver.status in check_near_statuses
-            check_converged(solver, true)
+        stop_status = solver.status
+        if stop_status in check_near_statuses
+            check_converged(solver, true) || check_illposed(solver)
         end
 
         postprocess(solver)
@@ -534,9 +537,10 @@ function solve(solver::Solver{T}) where {T <: Real}
 
     solver.solve_time = time() - solver.solve_time
     if solver.verbose
+        reason = (stop_status == solver.status ? "" : " (stopped by $stop_status)")
         println(
-            "\nstatus is $(solver.status) after $(solver.num_iters) " *
-            "iterations and $(trunc(solver.solve_time, digits=3)) seconds\n",
+            "\nstatus is $(solver.status) after $(solver.num_iters) iterations and " *
+            "$(trunc(solver.solve_time, digits=3)) seconds$reason\n",
         )
     end
 
@@ -818,9 +822,15 @@ function calc_convergence_params(solver::Solver{T}) where {T <: Real}
     solver.tau_residual = solver.primal_obj_t - solver.dual_obj_t + point.kap[]
     tau_feas = abs(solver.tau_residual)
 
+    gap = dot(point.z, point.s) / tau / tau
+
     # check improvement, including in mu since the residuals can be zero or proportional
-    # to tau at every iterate of an infeasible or unbounded model
-    improv = zero(T)
+    # to tau at every iterate of an infeasible or unbounded model. If tau and kappa are both
+    # small, the residuals of an ill-posed model can go on decreasing while the gap does not
+    # change, so what counts then is a residual above its tolerance or half of the gap
+    is_small = (max(tau, point.kap[]) <= solver.tol_illposed)
+    min_feas = (is_small ? solver.tol_feas : zero(T))
+    improv = T(is_small && gap < solver.gap / 2)
     for (curr, prev) in (
         (x_feas, solver.x_feas),
         (y_feas, solver.y_feas),
@@ -831,7 +841,7 @@ function calc_convergence_params(solver::Solver{T}) where {T <: Real}
         if isnan(prev) || isnan(curr)
             continue
         end
-        improv = max(improv, (prev - curr) / (abs(prev) + eps(T)))
+        improv = max(improv, (prev - max(curr, min_feas)) / (abs(prev) + eps(T)))
     end
     solver.x_feas = x_feas
     solver.y_feas = y_feas
@@ -839,10 +849,9 @@ function calc_convergence_params(solver::Solver{T}) where {T <: Real}
     solver.tau_feas = tau_feas
     solver.prev_mu = solver.mu
 
-    # gap
     solver.primal_obj = solver.primal_obj_t / tau + model.obj_offset
     solver.dual_obj = solver.dual_obj_t / tau + model.obj_offset
-    solver.gap = dot(point.z, point.s) / tau / tau
+    solver.gap = gap
 
     return improv
 end
@@ -892,14 +901,20 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
         end
     end
 
-    # check ill-posedness
-    if max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed
-        solver.verbose && println(near, "ill-posedness detected; terminating")
-        solver.status = (check_near ? NearIllPosed : IllPosed)
-        return true
-    end
-
     return false
+end
+
+# whether tau and kappa are both small is only checked if the solve could not improve further,
+# since tau also becomes small if the solution is large
+function check_illposed(solver::Solver)
+    solver.status in (SlowProgress, NumericalFailure) || return
+    tau_kap = max(solver.point.tau[], solver.point.kap[])
+    if tau_kap <= solver.tol_illposed
+        solver.status = IllPosed
+    elseif tau_kap <= solver.near_factor * solver.tol_illposed
+        solver.status = NearIllPosed
+    end
+    return
 end
 
 function initialize_cone_point(model::Models.Model{T}) where {T <: Real}

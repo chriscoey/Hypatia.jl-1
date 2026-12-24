@@ -619,6 +619,53 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "ill-posedness is no reason to stop" begin
+        T = Float64
+        function solve_log(c, G, h, cone; options...)
+            (A, b) = (zeros(T, 0, length(c)), T[])
+            model = Hypatia.Models.Model{T}(c, A, b, G, h, Cone{T}[cone])
+            solver = Solvers.Solver{T}(; rescale = false, options...)
+            Solvers.load(solver, model)
+            log = mktemp() do path, io
+                redirect_stdout(() -> Solvers.solve(solver), io)
+                close(io)
+                return read(path, String)
+            end
+            return (Solvers.get_status(solver), Solvers.get_num_iters(solver), log)
+        end
+
+        # maximize x₁ subject to 0 ≤ x₁ ≤ M x₂ and x₂ ≤ M, so tau is about 1 / M²
+        M = T(2)^8
+        lp = (T[-1, 0], T[1 -M; 0 1; -1 0], T[0, M, 0], Cones.Nonnegative{T}(3))
+        @test solve_log(lp...; tol_illposed = 1e-2)[1] == Solvers.Optimal
+
+        # [x 1; 1 0] is not positive semidefinite for any x, but nearly so if x is large
+        rt2 = sqrt(T(2))
+        weak = (T[0], T[-1; 0; 0;;], T[0, rt2, 0], Cones.PosSemidefTri{T, T}(3))
+        @test solve_log(weak...; rescale = true)[1] == Solvers.PrimalInfeasible
+
+        # minimize x₁ subject to [0 x₁ 0; x₁ x₂ 0; 0 0 1 + x₁] positive semidefinite, where the
+        # optimal value is 0 but that of the dual is -1
+        G = T[0 0; -rt2 0; 0 -1; 0 0; 0 0; -1 0]
+        cone = Cones.PosSemidefTri{T, T}(6)
+        (status, num_iters, log) = solve_log(T[1, 0], G, T[0, 0, 0, 0, 0, 1], cone)
+        @test status == Solvers.IllPosed
+        @test num_iters < 60
+        @test occursin(r"status is IllPosed after .* \(stopped by SlowProgress\)\n", log)
+
+        # tau and kappa start at 1
+        for (options, status) in (
+            ((; iter_limit = 1), Solvers.IterationLimit),
+            ((; time_limit = 0), Solvers.TimeLimit),
+            ((; tol_slow = 1), Solvers.IllPosed),
+        )
+            options = (; options..., tol_illposed = 1, near_factor = 1)
+            @test solve_log(lp...; options...)[1] == status
+        end
+        options = (; tol_slow = 1, tol_illposed = 1e-2, near_factor = 100)
+        @test solve_log(lp...; options...)[1] == Solvers.NearIllPosed
+    end
+
     @testset "dependent dual equalities, G a multiple of I" begin
         # minimize x₁ subject to x₁ = 1, where x₂ is free with zero cost
         T = Float64
