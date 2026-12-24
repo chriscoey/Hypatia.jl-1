@@ -132,7 +132,6 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
 
     # step
     searcher = stepper.searcher
-    searcher.d_now = searcher.d_sum
     res = max(norm(solver.x_residual, Inf), norm(solver.y_residual, Inf), norm(solver.z_residual, Inf))
     size_sz = maximum(norm(p) * norm(d) for (p, d) in zip(point.primal_views, point.dual_views))
     push!(
@@ -153,6 +152,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
         ),
     )
     update_stepper_points(alpha, point, stepper, false)
+    searcher.d_now = searcher.d_sum # only now, since the update uses the old distance
     stepper.prev_alpha = alpha
     isnothing(step_hook[]) || step_hook[](solver, stepper)
 
@@ -162,7 +162,7 @@ end
 function cent_part(stepper::CombinedStepper{T}, alpha::T) where {T <: Real}
     searcher = stepper.searcher
     searcher.fallback && return T(2) / 5
-    return (searcher.damp ? (1 - alpha) / (1 + searcher.d_now) : 1 - alpha)
+    return (1 - alpha) / (1 + searcher.damp * searcher.d_now)
 end
 
 # hooks of the study: change the starting point, and look at each new point

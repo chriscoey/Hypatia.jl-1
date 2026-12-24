@@ -21,7 +21,7 @@ mutable struct StepSearcher{T <: Real}
     guar::Bool # one fallback, the short step with a guarantee, instead of three
     stop::Symbol # old, or half: slow if the improvement is below half of the step length
     fallback::Bool
-    damp::Bool # centring part (1 - alpha) / (1 + D) for the current distance D
+    damp::T # centring part (1 - alpha) / (1 + damp * D) for the current distance D
 
     szk::Vector{T}
     nus::Vector{T}
@@ -54,7 +54,7 @@ mutable struct StepSearcher{T <: Real}
         search::Symbol = :sched,
         ratio::Real = 0.75,
         alpha_top::T = T(0.9999),
-        damp::Bool = false,
+        damp::Real = 0,
         guar::Bool = false,
         stop::Symbol = :old,
     ) where {T <: Real}
@@ -68,7 +68,7 @@ mutable struct StepSearcher{T <: Real}
         searcher.search = search
         searcher.ratio = T(ratio)
         searcher.alpha_top = alpha_top
-        searcher.damp = damp
+        searcher.damp = T(damp)
         searcher.guar = guar
         searcher.stop = stop
         searcher.fallback = false
