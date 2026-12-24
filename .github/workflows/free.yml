@@ -21,6 +21,7 @@ jobs:
           - {n: 8, insts: "46 68 45 22 64 143"}
           - {n: 9, insts: "124 4 2 132 86 116"}
           - {n: 10, insts: "73 31 123 97 50 125"}
+          - {n: 11, insts: "81"}
     env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}"}
     steps:
       - uses: actions/checkout@v7

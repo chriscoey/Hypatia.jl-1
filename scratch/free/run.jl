@@ -1,13 +1,14 @@
-# Choices that should change the speed but not the path: the smaller form, and how often the
-# linear system is rebuilt. Also two starting points, which do change the path.
+# Choices that should change the speed but not the path: the smaller elimination, how the matrix
+# is built with few equalities, and how often it is rebuilt. Also two starting points, which do change the path.
 # Every variant solves the model that the default solver iterates on (scaled, equalities eliminated).
 include(joinpath(@__DIR__, "../../examples/Examples.jl"))
 import Hypatia
+import Hypatia.Cones
 using Main.Examples
 using LinearAlgebra, Printf
 const S = Hypatia.Solvers
-const Cones = Hypatia.Cones
 const Models = Hypatia.Models
+include("dualpiv.jl") # the smaller elimination inside the system solver
 const T = Float64
 
 # take the model from the example instead of solving it
@@ -57,8 +58,41 @@ function reset_state()
     empty!(ST.W)
     return
 end
+# G'HG in the columns of the model with its equalities, then projected with the reflectors of
+# the QR of A', instead of from the dense product G Q2
+const PROJECT = Ref{Any}(nothing)
+function projected_build(ss, solver)
+    (G, Q, r, HG, M) = PROJECT[]
+    (q, n) = size(G)
+    model = solver.model
+    fill!(M, 0)
+    rows = 0
+    for (cone, idxs) in zip(model.cones, model.cone_idxs)
+        arr = view(G, idxs, :)
+        Cones.use_sqrt_hess_oracles(n, cone) || continue
+        prod = view(HG, rows .+ (1:length(idxs)), :)
+        rows += length(idxs)
+        Cones.use_dual_barrier(cone) ? Cones.inv_sqrt_hess_prod!(prod, arr, cone) : Cones.sqrt_hess_prod!(prod, arr, cone)
+    end
+    rows > 0 && @views S.outer_prod!(HG[1:rows, :], M, true, false)
+    for (cone, idxs) in zip(model.cones, model.cone_idxs)
+        Cones.use_sqrt_hess_oracles(n, cone) && continue
+        arr = view(G, idxs, :)
+        prod = view(HG, idxs, :)
+        S.block_hess_prod!(prod, arr, cone)
+        mul!(M, arr', prod, true, true)
+    end
+    LinearAlgebra.copytri!(M, 'U')
+    lmul!(Q', M)
+    rmul!(M, Q)
+    @views copyto!(ss.lhs_sub.data, M[(r + 1):n, (r + 1):n])
+    solver.time_upfact += @elapsed ss.fact = S.posdef_fact_copy!(ss.lhs_sub_fact, ss.lhs_sub)
+    return
+end
 function build(ss, solver)
-    isempty(ss.Q2div) || S.update_lhs_fact(ss, solver)
+    if !isempty(ss.Q2div)
+        isnothing(PROJECT[]) ? S.update_lhs_fact(ss, solver) : projected_build(ss, solver)
+    end
     ST.builds += 1
     ST.age = 0
     ST.since = 0
@@ -177,7 +211,7 @@ function S.get_directions(stepper::S.Stepper{R}, solver::S.Solver{R}) where {R <
     return KEPT[] ? kept_directions(stepper, solver) : original_directions(stepper, solver)
 end
 
-new_solver(; options...) = S.Solver{T}(; verbose = false, time_limit = 900, options...)
+new_solver(; options...) = S.Solver{T}(; verbose = false, time_limit = 2400, options...)
 model_of(c, G, h, cones) = Models.Model{T}(c, zeros(T, 0, length(c)), T[], G, h, cones)
 
 # the scaled model without equalities on which the default solver iterates
@@ -189,7 +223,20 @@ function reduced(o)
     S.setup_loaded(solver)
     m = solver.model
     iszero(m.p) || error("equalities left")
-    return (copy(m.c), Matrix{T}(m.G), copy(m.h))
+    G = Matrix{T}(m.G)
+    project = nothing
+    if !isnothing(solver.reduction)
+        Gs = Matrix{T}(o.G) ./ solver.h_scale ./ solver.c_scale'
+        Q = solver.Ap_fact.Q
+        r = o.n - length(m.c)
+        GQ = rmul!(copy(Gs), Q)
+        if norm(GQ[:, (r + 1):end] - G) <= 1e-9 * norm(G)
+            project = (Gs, Q, r, zeros(T, size(Gs)), zeros(T, o.n, o.n))
+        else
+            println("# not projected: ", size(GQ), " ", size(G))
+        end
+    end
+    return (copy(m.c), G, copy(m.h)), project
 end
 
 min_norm_z(F, c, q) = F.Q * [F.R' \ -c; zeros(T, q - length(c))]
@@ -234,12 +281,13 @@ function start_scale(c, G, h, cones, global_scale::Bool)
     return (c ./ w, G ./ d, h ./ d ./ w), w^2
 end
 
-function run(inst, label, data, cones; policy = 1, kept = false, build_time = 0.0, factor = 1.0)
-    (POLICY[], KEPT[]) = (policy, kept)
+function run(inst, label, data, cones; policy = 1, kept = false, build_time = 0.0, factor = 1.0, project = nothing, syssolver = nothing)
+    (POLICY[], KEPT[], PROJECT[]) = (policy, kept, project)
     local solver
     for limit in (2, 1000)
         reset_state()
-        solver = new_solver(rescale = false, iter_limit = limit)
+        extra = isnothing(syssolver) ? (;) : (; syssolver = syssolver())
+        solver = new_solver(; rescale = false, iter_limit = limit, extra...)
         S.load(solver, model_of(data..., deepcopy(cones)))
         label[1] == 'd' && flip(solver.orig_model.cones)
         GC.gc()
@@ -281,24 +329,22 @@ for i in parse.(Int, split(ENV["INSTANCES"]))
         flush(stdout)
         return
     end
-    data = nothing
+    (data, project) = (nothing, nothing)
     attempt("reduce") do
-        data = reduced(o)
+        (data, project) = reduced(o)
     end
     isnothing(data) && continue
     (q, m) = size(data[2])
     println("# $i $example m $m d $(q - m) q $q")
     attempt(() -> run(i, "base", data, cones), "base")
     attempt(() -> run(i, "every2", data, cones, policy = 2, kept = true), "every2")
-    attempt(() -> run(i, "ski", data, cones, policy = 0, kept = true), "ski")
-    if 0 < q - m < m
-        for (label, f) in (("dual-qr", dual_qr), ("dual-lu", dual_lu))
-            attempt(label) do
-                f(data...)
-                t = @elapsed d = f(data...)
-                run(i, label, d, cones, build_time = t)
-                label == "dual-qr" && run(i, "dual-qr-ski", d, cones, policy = 0, kept = true, build_time = t)
-            end
+    isnothing(project) || attempt(() -> run(i, "project", data, cones; project), "project")
+    if q - m < m
+        attempt(() -> run(i, "inside-qr", data, cones, syssolver = () -> DualChol{T}(:qr)), "inside-qr")
+        attempt(() -> run(i, "inside-piv", data, cones, syssolver = () -> DualPiv{T}()), "inside-piv")
+        q > m && attempt("dual-qr") do
+            t = @elapsed d = dual_qr(data...)
+            run(i, "dual-qr", d, cones, build_time = t)
         end
     end
     for (label, g) in (("start", false), ("start-global", true))
