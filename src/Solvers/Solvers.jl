@@ -133,8 +133,10 @@ does not change. The values used are printed above the iteration log.
     certificate must also become exact if one row (primal) or column (dual
     infeasibility) of the loaded `A` and `G` changes by at most `eps(T)^(1/4)`, relative
     to the largest entry of each row and then of each column, where the rows of a cone
-    other than the nonnegative cone count as one. This is not checked if `A` or `G` is a
-    linear operator, unless it is converted to a dense matrix.
+    other than the nonnegative cone count as one. The bound is the same for near
+    statuses, and no change is needed if zero rows or columns give more than half of the
+    objective value. This is not checked if `A` or `G` is a linear operator, unless it is
+    converted to a dense matrix.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.

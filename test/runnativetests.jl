@@ -725,6 +725,14 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             solver = solve_model(c, zeros(T, 2, 1), h, cone; syssolver, preprocess = false)
             @test Solvers.get_status(solver) == status
         end
+
+        # minimize x subject to 0 x ≥ 1 and x ≥ 0, and minimize x₁ + x₂ subject to x₁ ≥ 1, where
+        # only the zero row or column is needed for the certificate
+        solver = solve_model(T[1], T[0; -1;;], T[-1, 0], nonneg(2))
+        @test Solvers.get_status(solver) == Solvers.PrimalInfeasible
+        (c, G, h) = (T[1, 1], T[-1 0], T[-1])
+        solver = solve_model(c, G, h, nonneg(1); syssolver, preprocess = false)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
     end
 
     @testset "near tolerances" begin

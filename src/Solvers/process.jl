@@ -517,12 +517,16 @@ function is_nearly_exact(solver::Solver{T}, is_primal::Bool, A, G) where {T <: R
     R = eltype(cols)
     if is_primal
         obj = -dot(b, y) - dot(h, z)
+        (A_zero, G_zero) = (iszero.(A_rows), iszero.(G_rows))
+        zero_obj = -dot(b[A_zero], y[A_zero]) - dot(h[G_zero], z[G_zero])
         res_x = mul!(zeros(R, length(x)), A', y)
         mul!(res_x, G', z, true, true)
         res = norm(divisors(cols) \ res_x, Inf)
         multiplier = max(norm(A_rows .* y, Inf), norm(G_rows .* z, Inf))
     else
         obj = -dot(c, x)
+        zero_cols = iszero.(cols)
+        zero_obj = -dot(c[zero_cols], x[zero_cols])
         res_y = mul!(zeros(R, length(y)), A, x)
         res_z = mul!(Vector{R}(s), G, x, true, true)
         res_z[iszero.(G_rows)] .= 0 # exact with s = 0, if all rows of the cone are zero
@@ -530,6 +534,8 @@ function is_nearly_exact(solver::Solver{T}, is_primal::Bool, A, G) where {T <: R
         multiplier = norm(cols .* x, Inf)
     end
 
+    # the part of the certificate for zero rows or columns is exact without the rest
+    zero_obj > obj / 2 > 0 && return true
     # the same tolerance for a near certificate, since 1000 times it exceeds 1 in Float32
     return obj > 0 && res <= sqrt(sqrt(eps(T))) * multiplier < Inf
 end
