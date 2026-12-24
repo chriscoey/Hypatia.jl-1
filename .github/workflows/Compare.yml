@@ -1,12 +1,13 @@
 name: Compare statuses
 on:
   push:
-    branches: ['scratch/ci-status-5']
+    branches: ['scratch/ci-status-6']
 env:
   # E: each status is proved in the solver's model, ill-posed only at the end; from E: S checks for ill-posed models at each iteration, L1 and L2 test the
   # recovered result on the loaded model if the iterate passes, L1 only certificates; D is L1 without a test of the iterate for certificates;
   # F: E and the residual of a certificate of infeasibility is at most tol_feas times its largest entry, FL is F and L1, R is F with one step of refinement for the certificates of inconsistent equalities
-  ALL: master=2a1fd587 cert=e9c7aef1 E=47c78fc3 S=89f13039 L1=dc26d7ab L2=82206f2c D=b12a5033 F=62e33266 FL=d84c2b9a R=28b91fe0
+  # H is FL without the ratio test on the loaded model
+  ALL: master=2a1fd587 cert=e9c7aef1 E=47c78fc3 S=89f13039 L1=dc26d7ab L2=82206f2c D=b12a5033 F=62e33266 FL=d84c2b9a R=28b91fe0 H=d4837c7a
 jobs:
   compare:
     name: ${{ matrix.j.name }}
@@ -16,10 +17,17 @@ jobs:
       fail-fast: false
       matrix:
         j: # the parts <group>-1, <group>-2 are put together at the end
-          - {name: neardep32-1, run: "neardep.jl Float32", versions: "master cert E S F R L1 L2 FL D"}
-          - {name: neardep64-1, run: "neardep.jl Float64", versions: "master cert E S F R L1 L2 FL D"}
-          - {name: large64-1, run: "large.jl Float64", versions: "master cert E S F R L1 L2 FL D"}
-          - {name: large32-1, run: "large.jl Float32", versions: "master cert E S F R L1 L2 FL D"}
+          - {name: large64-1, run: "large.jl Float64", versions: "master cert E F L1 L2 FL H"}
+          - {name: large32-1, run: "large.jl Float32", versions: "master cert E F L1 L2 FL H"}
+          - {name: neardep32-1, run: "neardep.jl Float32", versions: "F H"}
+          - {name: known64-1, run: "known.jl Float64 1:5", versions: "cert F H"}
+          - {name: known64-2, run: "known.jl Float64 6:10", versions: "cert F H"}
+          - {name: known32-1, run: "known.jl Float32 1:5", versions: "cert F H"}
+          - {name: known32-2, run: "known.jl Float32 6:10", versions: "cert F H"}
+          - {name: unit64-1, run: "unit.jl Float64", versions: "cert F H"}
+          - {name: unit32-1, run: "unit.jl Float32", versions: "cert F H"}
+          - {name: struct64-1, run: "structured.jl Float64", versions: "cert F H"}
+          - {name: struct32-1, run: "structured.jl Float32", versions: "cert F H"}
     env: {OPENBLAS_NUM_THREADS: 1, NAMES: "${{ matrix.j.versions || 'E F L1 L2 FL D' }}"}
     steps:
       - uses: actions/checkout@v7

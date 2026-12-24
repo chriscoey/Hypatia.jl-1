@@ -7,7 +7,7 @@ const S = Hypatia.Solvers; const C = Hypatia.Cones
 println(pathof(Hypatia)); Logging.disable_logging(Logging.Error)
 T = getfield(Main, Symbol(ARGS[1])); io = open(ARGS[2], "w"); include(joinpath(@__DIR__, "check.jl")); io2 = open(ARGS[end] * ".tsv", "w")
 none = zeros(0, 2); models = Any[]
-for M in (T == Float32 ? (1e2, 1e3, 1e4, 1e5, 1e6) : (1e4, 1e6, 1e7, 1e8, 1e9, 1e11, 1e12))
+for M in (T == Float32 ? (1e2, 1e3, 1e4, 1e5, 1e6) : (1e4, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12))
     (c, G, h) = ([M, 1], [-1.0 0; 0 -1; 0 1], [-M, 0, 1])
     push!(models, ("min M x + y, x >= M, M=$M", c, none, Float64[], G, h))
     push!(models, ("dual of it, M=$M", h, Matrix(G'), -c, -Matrix(1.0I, 3, 3), zeros(3)))
