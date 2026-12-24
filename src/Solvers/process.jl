@@ -80,6 +80,26 @@ function max_rel_residual(
     return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
 end
 
+# copy of the loaded model where UniformScaling A and G are diagonal matrices and, if
+# use_dense_model, other linear operators are dense matrices
+function copy_model(solver::Solver{T}) where {T <: Real}
+    (; c, A, b, G, h, cones, obj_offset) = solver.orig_model
+    model = Models.Model{T}(c, A, b, G, h, cones; obj_offset)
+    return Models.convert_operators!(model, solver.config.use_dense_model)
+end
+
+# largest absolute entries of the columns (dims = 1) or rows (dims = 2), at least minval;
+# O(nnz + rows + columns) time for a SparseMatrixCSC
+function absmaxima(M::AbstractMatrix, dims::Int, minval::T) where {T <: Real}
+    # keep any wider entry type
+    R = promote_type(T, eltype(M))
+    r = fill!(Matrix{R}(undef, dims == 1 ? (1, size(M, 2)) : (size(M, 1), 1)), minval)
+    # float first since abs(typemin(Int)) is negative
+    return vec(maximum!(abs ∘ float, r, M; init = false))
+end
+
+absmaxima(M::Diagonal, ::Int, minval::Real) = max.(abs.(float.(M.diag)), minval)
+
 # rescale the rows and columns of the conic data to get an equivalent conic problem
 function rescale_data(solver::Solver{T}) where {T <: Real}
     solver.rescale || return false
@@ -96,22 +116,12 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     (c, b, h) = (model.c, model.b, model.h)
 
     minval = sqrt(eps(T))
-    maxabsmin(v::AbstractVecOrMat) = mapreduce(abs, max, v; init = minval)
-    # absolute maxima of the columns (dims = 1) or rows (dims = 2), at least minval;
-    # O(nnz + rows + columns) time for a SparseMatrixCSC
-    # float first since abs(typemin(Int)) is negative
-    absfloat(x) = abs(float(x))
-    maxabsmin(v::Diagonal, ::Int, ::Int) = max.(absfloat.(v.diag), minval)
-    function maxabsmin(v::AbstractMatrix, dims::Int, len::Int)
-        # keep any wider entry type until the square root
-        R = promote_type(T, eltype(v))
-        r = fill!(Matrix{R}(undef, dims == 1 ? (1, len) : (len, 1)), minval)
-        return vec(maximum!(absfloat, r, v; init = false))
-    end
-    A_cols = maxabsmin(A, 1, model.n)
-    A_rows = maxabsmin(A, 2, model.p)
-    G_cols = maxabsmin(G, 1, model.n)
-    G_rows = maxabsmin(G, 2, model.q)
+    maxabsmin(v::AbstractVector) = mapreduce(abs, max, v; init = minval)
+    # any wider entry type is kept until the square root
+    A_cols = absmaxima(A, 1, minval)
+    A_rows = absmaxima(A, 2, minval)
+    G_cols = absmaxima(G, 1, minval)
+    G_rows = absmaxima(G, 2, minval)
 
     @inbounds solver.c_scale =
         c_scale = T[sqrt(max(abs(c[j]), A_cols[j], G_cols[j])) for j in eachindex(c)]
@@ -414,18 +424,26 @@ end
 # postprocess the interior point and save in result point
 function postprocess(solver::Solver{T}) where {T <: Real}
     (; point, result, measures) = solver
-    tau = point.tau[]
 
-    if tau <= 0 || any(isnan, point.vec)
+    if point.tau[] <= 0 || any(isnan, point.vec)
         result.vec .= NaN
         return
     end
 
-    # a solution is normalized by tau, but a certificate is not
     is_solution = !in(solver.status, infeas_statuses)
     solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t)
     solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t)
-    scale = (is_solution ? tau : one(T))
+    recover_result(solver, is_solution)
+    solver.has_result = true
+    return
+end
+
+# save in result the solution or certificate of the loaded model given by the interior point
+function recover_result(solver::Solver{T}, is_solution::Bool) where {T <: Real}
+    (; point, result) = solver
+
+    # a solution is normalized by tau, but a certificate is not
+    scale = (is_solution ? point.tau[] : one(T))
     @. result.s = point.s / scale
     @. result.z = point.z / scale
 
@@ -446,8 +464,6 @@ function postprocess(solver::Solver{T}) where {T <: Real}
         result.y ./= solver.b_scale
         result.x ./= solver.c_scale
     end
-    solver.has_result = true
-
     return
 end
 
@@ -467,4 +483,53 @@ function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool
     ldiv!(solver.Ap_fact.R, y)
     @views @. result.y[solver.y_keep_idxs] = -y
     return
+end
+
+# check that the interior point gives an infeasibility certificate for the loaded model that
+# a small change of A and G makes exact
+function is_nearly_exact(solver::Solver{T}, is_primal::Bool) where {T <: Real}
+    (; A, G) = copy_model(solver)
+    # the entries of a linear operator are not available
+    (A isa AbstractMatrix && G isa AbstractMatrix) || return true
+    recover_result(solver, false)
+    # keep any wider entry type, but an abstract one may have no zero
+    concrete(M) = (isconcretetype(eltype(M)) ? M : convert(AbstractMatrix{T}, M))
+    return is_nearly_exact(solver, is_primal, concrete(A), concrete(G))
+end
+
+# the change is relative to the largest entry of each row and then of each column, so that
+# the units of the rows do not matter; the rows of a cone other than the nonnegative cone
+# share their largest entry
+function is_nearly_exact(solver::Solver{T}, is_primal::Bool, A, G) where {T <: Real}
+    (; c, b, h, cones, cone_idxs) = solver.orig_model
+    (; x, y, z, s) = solver.result
+    A_rows = absmaxima(A, 2, zero(T))
+    G_rows = absmaxima(G, 2, zero(T))
+    for (cone, idxs) in zip(cones, cone_idxs)
+        cone isa Cones.Nonnegative || (@views G_rows[idxs] .= maximum(G_rows[idxs]))
+    end
+    divisors(v) = Diagonal([iszero(a) ? one(a) : a for a in v])
+    (A_diag, G_diag) = (divisors(A_rows), divisors(G_rows))
+    cols = max.(absmaxima(A_diag \ A, 1, zero(T)), absmaxima(G_diag \ G, 1, zero(T)))
+
+    # changing only the row (primal) or column (dual infeasibility) with the largest
+    # multiplier removes the residual
+    R = eltype(cols)
+    if is_primal
+        obj = -dot(b, y) - dot(h, z)
+        res_x = mul!(zeros(R, length(x)), A', y)
+        mul!(res_x, G', z, true, true)
+        res = norm(divisors(cols) \ res_x, Inf)
+        multiplier = max(norm(A_rows .* y, Inf), norm(G_rows .* z, Inf))
+    else
+        obj = -dot(c, x)
+        res_y = mul!(zeros(R, length(y)), A, x)
+        res_z = mul!(Vector{R}(s), G, x, true, true)
+        res_z[iszero.(G_rows)] .= 0 # exact with s = 0, if all rows of the cone are zero
+        res = max(norm(A_diag \ res_y, Inf), norm(G_diag \ res_z, Inf))
+        multiplier = norm(cols .* x, Inf)
+    end
+
+    # the same tolerance for a near certificate, since 1000 times it exceeds 1 in Float32
+    return obj > 0 && res <= sqrt(sqrt(eps(T))) * multiplier < Inf
 end

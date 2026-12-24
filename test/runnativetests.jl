@@ -641,6 +641,92 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "certificate accuracy, rescale = $rescale" for rescale in (true, false)
+        function solve_model(
+            c::Vector{T},
+            G,
+            h,
+            cone;
+            A = zeros(T, 0, length(c)),
+            options...,
+        ) where {T}
+            model = Hypatia.Models.Model{T}(c, A, zeros(T, size(A, 1)), G, h, Cone{T}[cone])
+            solver = Solvers.Solver{T}(; verbose = false, rescale = rescale, options...)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            return solver
+        end
+        T = Float64
+        nonneg = Cones.Nonnegative{T}
+
+        # maximize 1e10 x subject to x ≤ 1, scaled by 1e-5
+        Gs = (T[1e-5;;], sparse(T[1e-5;;]), T[1e-5]', 1e-5I, LinearMaps.LinearMap(1e-5I, 1))
+        for G in Gs
+            solver = solve_model(T[-1e10], G, T[1e-5], nonneg(1))
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ T[1] rtol = 1e-6
+        end
+        # the same with |x| ≤ 1, where a row of G is zero
+        solver = solve_model(T[-1e10], T[0; 1e-5;;], T[1e-5, 0], Cones.EpiNormEucl{T}(2))
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_x(solver) ≈ T[1] rtol = 1e-6
+
+        # minimize x subject to x ≥ 1e12 and x ≥ 0, in different units of the first row and of x
+        for (row1, col) in ((1e-6, 1), (1, 1), (1e-6, 1e6), (1, 1e-6))
+            (G, h) = (T[-row1 * col; -col;;], T[-1e12 * row1, 0])
+            solver = solve_model(T[col], G, h, nonneg(2))
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ T[1e12 / col] rtol = 1e-6
+        end
+
+        # minimize and then maximize 1e10 x subject to -1 ≤ x ≤ 1, reusing the setup
+        solver = solve_model(T[1e10], T[1e-5; -1;;], T[1e-5, 1], nonneg(2))
+        @test Solvers.get_x(solver) ≈ T[-1] rtol = 1e-6
+        @test solver.reuse_setup
+        Solvers.modify_c(solver, T[-1e10])
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_x(solver) ≈ T[1] rtol = 1e-6
+
+        # the test is not relaxed for a near status
+        nonneg32 = Cones.Nonnegative{Float32}(1)
+        (c, G, h) = (Float32[-1e5], Float32[0.01;;], Float32[0.01])
+        solver = solve_model(c, G, h, nonneg32; iter_limit = 2)
+        @test Solvers.get_status(solver) == Solvers.IterationLimit
+
+        # maximize x subject to x ≥ -1, with a wider number type than that of the solver
+        solver = solve_model(Float32[-1], T[-1;;], Float32[1], nonneg32)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
+        # maximize 2^90 x subject to 2^140 x ≤ 2^71, where 2^140 is infinite in Float32
+        (c, G, h) = (Float32[-2.0 ^ 90], T[2.0^140;;], Float32[2.0 ^ 71])
+        solver = solve_model(c, G, h, nonneg32; iter_limit = 0)
+        @test Solvers.get_status(solver) == Solvers.IterationLimit
+
+        # linear operators, whose entries are not known, next to a matrix: x₁ + x₂ = 0 with x ≥ 1,
+        # and maximize x₁ subject to x₁ = x₂ and x ≥ 0
+        syssolver = Solvers.SymIndefIndirectSystemSolver{T}()
+        neg = LinearMaps.LinearMap(-I, 2)
+        solver = solve_model(T[0, 0], neg, T[-1, -1], nonneg(2); A = T[1 1], syssolver)
+        @test Solvers.get_status(solver) == Solvers.PrimalInfeasible
+        solver = solve_model(T[-1, 0], neg, T[0, 0], nonneg(2); A = T[1 -1], syssolver)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
+        # maximize x subject to x ≥ -1, with an abstract entry type
+        G = SparseMatrixCSC{Real, Int}(sparse(T[-1;;]))
+        solver = solve_model(T[-1], G, T[1], nonneg(1); syssolver)
+        @test Solvers.get_status(solver) == Solvers.DualInfeasible
+
+        # maximize x subject to a constant in a cone, and minimize 0 with a constant that is not
+        syssolver = Solvers.SymIndefDenseSystemSolver{T}()
+        for (c, h, status) in (
+            (T[-1], T[2, 1], Solvers.DualInfeasible),
+            (T[0], T[1, 2], Solvers.PrimalInfeasible),
+        )
+            cone = Cones.EpiNormEucl{T}(2)
+            solver = solve_model(c, zeros(T, 2, 1), h, cone; syssolver, preprocess = false)
+            @test Solvers.get_status(solver) == status
+        end
+    end
+
     @testset "near tolerances" begin
         # minimize x subject to x ≥ 10, stopped at the initial point, where the objective values
         # are 13 and 3 and the relative residual is 0.3; a tolerance that is large always holds

@@ -128,8 +128,13 @@ does not change. The values used are printed above the iteration log.
   - `tol_rel_opt`: relative optimality gap tolerance; default `eps(T)^p`.
   - `tol_abs_opt`: absolute optimality gap tolerance; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
-  - `tol_infeas`: tolerance for detecting primal or dual infeasibility; default
-    `eps(T)^(1.5 p)`.
+  - `tol_infeas`: tolerance for detecting primal or dual infeasibility, on the residual
+    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`. The
+    certificate must also become exact if one row (primal) or column (dual
+    infeasibility) of the loaded `A` and `G` changes by at most `eps(T)^(1/4)`, relative
+    to the largest entry of each row and then of each column, where the rows of a cone
+    other than the nonnegative cone count as one. This is not checked if `A` or `G` is a
+    linear operator, unless it is converted to a dense matrix.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
@@ -552,23 +557,11 @@ end
 function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.reuse_setup = false # until the setup finishes
 
-    # copy original model to solver.model, which may be modified
-    orig_model = solver.orig_model
-    model =
-        solver.model = Models.Model{T}(
-            orig_model.c,
-            orig_model.A,
-            orig_model.b,
-            orig_model.G,
-            orig_model.h,
-            orig_model.cones,
-            obj_offset = orig_model.obj_offset,
-        )
+    # copy original model to solver.model, which may be modified; only matrices are rescaled
+    model = solver.model = copy_model(solver)
     solver.result = Point(model)
-    use_dense_model = solver.config.use_dense_model
-    Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
-    Models.convert_matrices!(model, use_dense_model)
+    Models.convert_matrices!(model, solver.config.use_dense_model)
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
@@ -846,12 +839,16 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
 
-        if (dual_obj_t > eps(T)) && (m.x_norm_res_t <= tol * dual_obj_t)
+        if (dual_obj_t > 0) &&
+           (m.x_norm_res_t <= tol * dual_obj_t) &&
+           is_nearly_exact(solver, true)
             return (near ? NearPrimalInfeasible : PrimalInfeasible)
         end
 
         yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
-        if (primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
+        if (primal_obj_t < 0) &&
+           (yz_res <= tol * -primal_obj_t) &&
+           is_nearly_exact(solver, false)
             return (near ? NearDualInfeasible : DualInfeasible)
         end
     end
