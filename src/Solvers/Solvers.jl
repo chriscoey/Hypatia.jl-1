@@ -101,6 +101,9 @@ end
     x_norm_res_t::T # residuals as a certificate, without c, b and h
     y_norm_res_t::T
     z_norm_res_t::T
+    x_norm_res_loaded::T # the same in the units of the loaded model
+    y_norm_res_loaded::T
+    z_norm_res_loaded::T
     tau_feas::T
 
     # of the solution, which is the point divided by tau
@@ -776,6 +779,7 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
     mul!(x_residual, model.G', point.z)
     mul!(x_residual, model.A', point.y, true, true)
     x_norm_res_t = norm(x_residual, Inf)
+    x_norm_res_loaded = loaded_x_norm_res(solver)
     @. x_residual += model.c * tau
     x_norm_res = norm(x_residual, Inf) / tau
     @. x_residual *= -1
@@ -783,6 +787,8 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
     # y_residual = A*x - b*tau
     mul!(y_residual, model.A, point.x)
     y_norm_res_t = norm(y_residual, Inf)
+    y_norm_res_loaded =
+        loaded_norm_res(solver, y_residual, solver.b_scale, solver.y_keep_idxs)
     @. y_residual -= model.b * tau
     y_norm_res = norm(y_residual, Inf) / tau
 
@@ -790,6 +796,7 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
     mul!(z_residual, model.G, point.x)
     @. z_residual += point.s
     z_norm_res_t = norm(z_residual, Inf)
+    z_norm_res_loaded = loaded_norm_res(solver, z_residual, solver.h_scale, 1:(model.q))
     @. z_residual -= model.h * tau
     z_norm_res = norm(z_residual, Inf) / tau
 
@@ -805,6 +812,9 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
         x_norm_res_t,
         y_norm_res_t,
         z_norm_res_t,
+        x_norm_res_loaded,
+        y_norm_res_loaded,
+        z_norm_res_loaded,
         tau_feas = abs(solver.tau_residual),
         primal_obj = primal_obj_t / tau + model.obj_offset,
         dual_obj = dual_obj_t / tau + model.obj_offset,
@@ -852,12 +862,13 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
 
     # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0
     tol = near_factor * solver.tol_infeas
-    if dual_obj_t > 0 && m.x_norm_res_t <= tol * dual_obj_t
+    if dual_obj_t > 0 && m.x_norm_res_loaded <= tol * dual_obj_t
         return (near ? NearPrimalInfeasible : PrimalInfeasible)
     end
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
-    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= tol * -primal_obj_t
+    ys_norm_res = max(m.y_norm_res_loaded, m.z_norm_res_loaded)
+    if primal_obj_t < 0 && ys_norm_res <= tol * -primal_obj_t
         return (near ? NearDualInfeasible : DualInfeasible)
     end
 

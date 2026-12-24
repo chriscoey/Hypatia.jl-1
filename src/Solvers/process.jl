@@ -467,6 +467,24 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     return
 end
 
+# largest entry of a residual of a certificate in the units of the loaded model
+function loaded_norm_res(solver::Solver{T}, residual, scale, idxs) where {T <: Real}
+    (solver.used_rescaling && !isempty(residual)) || return norm(residual, Inf)
+    return maximum(abs(r * scale[i]) for (r, i) in zip(residual, idxs))
+end
+
+# the same for A'y + G'z, which is orthogonal to the rows of the equalities that are eliminated
+function loaded_x_norm_res(solver::Solver{T}) where {T <: Real}
+    (; reduction, x_keep_idxs, x_residual) = solver
+    if !solver.used_rescaling || isnothing(reduction)
+        return loaded_norm_res(solver, x_residual, solver.c_scale, x_keep_idxs)
+    end
+    residual = zeros(T, length(solver.c_scale))
+    @views residual[(length(reduction.Rpib0) + 1):end][x_keep_idxs] = x_residual
+    lmul!(solver.Ap_fact.Q, residual)
+    return loaded_norm_res(solver, residual, solver.c_scale, eachindex(residual))
+end
+
 # recover x and y from the variables of the reduced model and z in result
 function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool)
     (; GQ1, cQ1, Rpib0) = solver.reduction
