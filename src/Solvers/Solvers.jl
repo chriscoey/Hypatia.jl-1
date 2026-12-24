@@ -889,14 +889,18 @@ function convergence_status(
         end
     end
 
-    # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0
+    # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0, where the residual is also
+    # small relative to y and z, since the objective can be large only because b or h is
     tol = near_factor * solver.tol_infeas
-    if dual_obj_t > 0 && m.x_norm_res_t <= tol * dual_obj_t
+    tol_res = near_factor * solver.tol_feas
+    max_res = min(tol * dual_obj_t, tol_res * max(norm(point.y, Inf), norm(point.z, Inf)))
+    if dual_obj_t > 0 && m.x_norm_res_t <= max_res
         return (near ? NearPrimalInfeasible : PrimalInfeasible)
     end
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
-    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= tol * -primal_obj_t
+    max_res = min(tol * -primal_obj_t, tol_res * max(norm(point.x, Inf), norm(point.s, Inf)))
+    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
         return (near ? NearDualInfeasible : DualInfeasible)
     end
 
