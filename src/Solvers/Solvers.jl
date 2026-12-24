@@ -311,7 +311,7 @@ mutable struct Solver{T <: Real}
             tol_infeas = default_tol_tight
         end
         if isnothing(tol_illposed)
-            tol_illposed = default_tol_tight
+            tol_illposed = default_tol_loose
         end
         if isnothing(near_factor)
             near_factor = eps(T)^(-default_tol_power / 2)
