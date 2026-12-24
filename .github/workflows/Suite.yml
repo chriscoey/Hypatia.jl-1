@@ -1,0 +1,48 @@
+name: Suites
+on:
+  push:
+    branches: ['scratch/ci-status-suite']
+jobs:
+  test:
+    name: ${{ matrix.version }} ${{ matrix.files }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1', '1.10']
+        files: ['native', 'moi', 'cone']
+        exclude: [{version: '1.10', files: 'cone'}]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: "${{ matrix.version }}"}
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        env: {HYPATIA_TEST_FILES: "${{ matrix.files }}"}
+  old:
+    name: new test sets with the code before
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          git worktree add --detach /tmp/old 75b97986
+          for v in new old; do
+            [ $v = new ] && src=$PWD || src=/tmp/old
+            cp -r examples /tmp/env-$v; julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials", "MathOptInterface"])' $src > pkg.log 2>&1 || (cat pkg.log; exit 1)
+            echo "=== $v"; julia --project=/tmp/env-$v scratch/runsets.jl test/runnativetests.jl "certificates of;near tolerances;inconsistent equalities with" 2>&1 | grep -A 2 "Failed at\|Error During\|Summary\|native tests\|  certificates\|  near\|  inconsistent" | head -150 || true
+            julia --project=/tmp/env-$v scratch/runsets.jl test/runmoitests.jl "certificates of" 2>&1 | grep -A 2 "Failed at\|Error During\|Summary\|  certificates" | head -60 || true
+          done
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - shell: julia --color=yes {0}
+        run: |
+          using Pkg; Pkg.add(PackageSpec(name="JuliaFormatter", version="2")); using JuliaFormatter
+          format("src"); format("test"); format("ext"); out = read(`git diff`, String); print(out); isempty(out) || exit(1)
