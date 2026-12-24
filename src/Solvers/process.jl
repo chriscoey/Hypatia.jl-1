@@ -81,8 +81,9 @@ function dependent_residual(
 end
 
 # largest residual, each relative to the magnitude of its own right-hand side if that exceeds 1
-max_rel_residual(residual::Vector{T}, rhs::Vector{T}) where {T <: Real} =
-    maximum(abs(r) / max(one(T), abs(v)) for (r, v) in zip(residual, rhs))
+function max_rel_residual(residual::Vector{T}, rhs::Vector{T}) where {T <: Real}
+    return maximum(abs(r) / max(one(T), abs(v)) for (r, v) in zip(residual, rhs))
+end
 
 # rescale the rows and columns of the conic data to get an equivalent conic problem
 function rescale_data(solver::Solver{T}) where {T <: Real}

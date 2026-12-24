@@ -763,8 +763,9 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
 end
 
 # the residuals of a solution are relative to the magnitudes of c, b and h
-feas_scales(model::Models.Model) =
-    map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
+function feas_scales(model::Models.Model)
+    return map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
+end
 
 # update the residuals and measures of the current iterate
 function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real}

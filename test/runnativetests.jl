@@ -709,8 +709,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test Solvers.get_status(solver) == Solvers.Optimal
         solver = solve_model(lp...; tol_illposed = 1e-4, no_opt...)
         @test Solvers.get_tau(solver) < 1e-4
-        @test Solvers.get_status(solver) in
-              (Solvers.SlowProgress, Solvers.NumericalFailure)
+        @test Solvers.get_status(solver) in (Solvers.SlowProgress, Solvers.NumericalFailure)
 
         # [x 1; 1 0] is not positive semidefinite for any x, but nearly so if x is large; how
         # accurate the certificate is depends on rounding errors
@@ -763,7 +762,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
 
         # the objective -32 x with x ≤ 2^1020 is not finite, which proves nothing
         T = Float64
-        status = get_status(T, T[-32], zeros(T, 0, 1), T[], T[1;;], T[2.0^1020])
+        status = get_status(T, T[-32], zeros(T, 0, 1), T[], T[1;;], T[2.0 ^ 1020])
         @test !in(status, (Solvers.DualInfeasible, Solvers.NearDualInfeasible))
     end
 
