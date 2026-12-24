@@ -860,7 +860,7 @@ function tested_status(
     residuals = zero.((orig_model.c, orig_model.b, orig_model.h))
     scales = feas_scales(orig_model)
     measures = calc_measures(orig_model, result, residuals, scales, solver.mu)
-    status2 = test(solver, result, measures; near)
+    status2 = test(solver, result, measures; near, is_loaded = true)
     CHECKS .+= (1, status2 != status, (time_ns() - start) / 1e9)
     return (status2 == status ? status : nothing)
 end
@@ -872,6 +872,7 @@ function convergence_status(
     point::Point{T},
     m::Measures{T};
     near::Bool = false,
+    is_loaded::Bool = false,
 ) where {T <: Real}
     near_factor = (near ? solver.near_factor : one(T))
     (; primal_obj_t, dual_obj_t) = m
@@ -891,7 +892,8 @@ function convergence_status(
 
     # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0, where the residual is also
     # small relative to y and z, since the objective can be large only because b or h is
-    tol = near_factor * solver.tol_infeas
+    # the ratio to the objective is only tested in the units of the solver
+    tol = (is_loaded ? T(Inf) : near_factor * solver.tol_infeas)
     tol_res = near_factor * solver.tol_feas
     max_res = min(tol * dual_obj_t, tol_res * max(norm(point.y, Inf), norm(point.z, Inf)))
     if dual_obj_t > 0 && m.x_norm_res_t <= max_res
@@ -918,6 +920,7 @@ function illposed_status(
     point::Point{T},
     m::Measures{T};
     near::Bool = false,
+    is_loaded::Bool = false,
 ) where {T <: Real}
     tol = (near ? solver.near_factor : one(T)) * solver.tol_illposed
 
