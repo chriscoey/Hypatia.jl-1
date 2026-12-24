@@ -223,10 +223,12 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     residual_max = max_rel_residual(residual, model.c)
     if residual_max > solver.tol_inconsistent
         # add a combination of the independent equalities so that A x = 0 and G x = 0, which
-        # gives c'x = -‖residual‖² times the same factor
+        # gives c'x = -‖residual‖² times the same factor, twice to reduce rounding errors
         x = new_point(solver).x
         x .= residual ./ norm(residual, Inf)
-        x[x_keep_idxs] = -(AG_fact \ vcat(A * x, G * x))
+        for _ in 1:2
+            x[x_keep_idxs] -= AG_fact \ vcat(A * x, G * x)
+        end
         if solver.verbose
             println(
                 "some dual equality constraints appear to be inconsistent " *
@@ -328,7 +330,9 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
             # b'y = -‖residual‖² times the same factor
             y = new_point(solver).y
             y .= residual ./ norm(residual, Inf)
-            y[y_keep_idxs] = -(Ap_fact \ (A' * y))
+            for _ in 1:2
+                y[y_keep_idxs] -= Ap_fact \ (A' * y)
+            end
             if solver.verbose
                 println(
                     "some primal equality constraints appear to be inconsistent " *
