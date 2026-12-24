@@ -10,7 +10,6 @@ combined predict and center stepper
 =#
 
 mutable struct CombinedStepper{T <: Real} <: Stepper{T}
-    shift_sched::Int
     searcher_options::Any
 
     prev_alpha::T
@@ -27,12 +26,8 @@ mutable struct CombinedStepper{T <: Real} <: Stepper{T}
     cent_only::Bool
     unadj_only::Bool
 
-    function CombinedStepper{T}(;
-        shift_sched::Int = 0,
-        searcher_options...,
-    ) where {T <: Real}
+    function CombinedStepper{T}(; searcher_options...) where {T <: Real}
         stepper = new{T}()
-        stepper.shift_sched = shift_sched
         stepper.searcher_options = searcher_options
         return stepper
     end
@@ -188,9 +183,10 @@ function update_stepper_points(
     return
 end
 
-function start_sched(stepper::CombinedStepper, searcher::StepSearcher)
-    (stepper.shift_sched <= 0) && return 1
-    return max(1, searcher.prev_sched - stepper.shift_sched)
+# start with a slightly longer step than the last one, except for centering, for which a full step
+# is best near the central path
+function start_sched(stepper::CombinedStepper)
+    return (stepper.cent_only ? 1 : max(1, stepper.searcher.prev_sched - 2))
 end
 
 function print_header_more(stepper::CombinedStepper, solver::Solver)

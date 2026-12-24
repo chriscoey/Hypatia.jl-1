@@ -29,77 +29,61 @@ mutable struct StepSearcher{T <: Real}
         min_prox::T = T(0.01),
         prox_bound::T = T(0.99),
         use_max_prox::Bool = true,
-        alpha_sched::Vector{T} = default_alpha_sched(T),
     ) where {T <: Real}
         cones = model.cones
         searcher = new{T}()
         searcher.min_prox = min_prox
         searcher.prox_bound = prox_bound
         searcher.use_max_prox = use_max_prox
-        searcher.alpha_sched = alpha_sched
+        searcher.alpha_sched = alpha_schedule(T)
         searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
         searcher.nup1 = T(model.nu + 1)
         searcher.cone_times = zeros(length(cones))
         searcher.cone_order = collect(1:length(cones))
         searcher.screen_cones = fill(false, length(cones))
-        searcher.prev_sched = 0
+        searcher.prev_sched = 1
         searcher.prox = zero(T)
         return searcher
     end
 end
 
-function default_alpha_sched(T::Type{<:Real})
-    return T[
-        0.9999,
-        0.999,
-        0.99,
-        0.97,
-        0.95,
-        0.9,
-        0.85,
-        0.8,
-        0.7,
-        0.6,
-        0.5,
-        0.3,
-        0.1,
-        0.05,
-        0.01,
-        0.005,
-        0.001,
-        0.0005,
-    ]
+# the step lengths to try, from long to short: a step reduces the residuals by a factor
+# 1 - alpha, and the logarithms of successive factors have a constant ratio
+function alpha_schedule(T::Type{<:Real})
+    (max_alpha, min_alpha, ratio) = (T(0.9999), T(0.0005), T(0.75))
+    max_log = log1p(-max_alpha)
+    num_steps = 1 + floor(Int, log(ratio, log1p(-min_alpha) / max_log))
+    return T[-expm1(ratio^i * max_log) for i in 0:(num_steps - 1)]
 end
 
-# backwards search on alphas in alpha schedule
+# return the first step length in the schedule, from index sched, for which the point is
+# acceptable, or zero if there is none
 function search_alpha(
     point::Point{T},
     model::Models.Model{T},
     stepper::Stepper{T};
-    sched::Int = start_sched(stepper, stepper.searcher),
+    sched::Int = start_sched(stepper),
 ) where {T <: Real}
     searcher = stepper.searcher
 
-    while sched <= length(searcher.alpha_sched)
-        alpha = searcher.alpha_sched[sched]
+    for i in sched:length(searcher.alpha_sched)
+        alpha = searcher.alpha_sched[i]
         # update ztsk only in stepper.temp
         update_stepper_points(alpha, point, stepper, true)
 
         # NOTE updates cone points and grad
         if check_cone_points(model, stepper)
-            searcher.prev_sched = sched
+            searcher.prev_sched = i
             return alpha
         end
-        sched += 1
     end
 
-    searcher.prev_sched = sched
     return zero(T)
 end
 
-# fallback starts at first alpha in schedule
-start_sched(stepper::Stepper, searcher::StepSearcher) = 1
+# index in the schedule of the first step length to try
+start_sched(stepper::Stepper) = 1
 
 function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {T <: Real}
     searcher = stepper.searcher

@@ -1000,7 +1000,6 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 min_prox = 0.0,
                 prox_bound = 0.2844,
                 use_max_prox = false,
-                alpha_sched = [0.9999 * 0.7^i for i in 0:22],
             )
             options = (; default_options..., verbose = verbose, stepper = stepper)
             test_instance_solver(inst_name, T, options, "other")
@@ -1010,14 +1009,10 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     @testset "CombinedStepper tests" begin
         verbose = true
         println("\nstarting CombinedStepper tests (with printing)")
-        shifts = [0, 2]
-        for inst_name in inst_minimal, shift in shifts, T in diff_reals
-            options = (;
-                default_options...,
-                verbose = verbose,
-                stepper = Solvers.CombinedStepper{T}(shift_sched = shift),
-            )
-            test_instance_solver(inst_name, T, options, "shift=$shift")
+        for inst_name in inst_minimal, T in diff_reals
+            stepper = Solvers.CombinedStepper{T}()
+            options = (; default_options..., verbose = verbose, stepper = stepper)
+            test_instance_solver(inst_name, T, options)
         end
     end
 

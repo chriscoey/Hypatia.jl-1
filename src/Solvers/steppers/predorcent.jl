@@ -141,7 +141,7 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
                     solver.time_search += @elapsed alpha =
                         search_alpha(point, model, stepper, sched = unadj_sched)
                     # check alpha didn't decrease more
-                    @assert stepper.searcher.prev_sched == unadj_sched
+                    @assert alpha == stepper.unadj_alpha
                 end
 
                 update_stepper_points(alpha, point, stepper, false)
