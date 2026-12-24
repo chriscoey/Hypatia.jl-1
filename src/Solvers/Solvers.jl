@@ -150,7 +150,7 @@ does not change. The values used are printed above the iteration log.
   - `tol_slow::Real = 1e-3`: an iteration is slow if the largest relative
     improvement in the residuals and the complementarity gap `mu` of the homogeneous
     embedding is below this value; once `tau` and `kappa` are both at most
-    `tol_illposed`, only a residual above `tol_feas` or a gap that is at least halved
+    `tol_illposed`, only a residual above `tol_feas` or a gap that is more than halved
     counts. Three consecutive slow iterations stop the solve.
   - `near_factor::Real = 1000`: factor, at least 1, by which the tolerances are
     relaxed to check for near convergence (statuses such as `NearOptimal`) when
@@ -803,8 +803,8 @@ function improvement(
     prev::Measures{T},
     curr::Measures{T},
 ) where {T <: Real}
-    # once tau and kappa are both small, only a residual above tol_feas or a gap that is at
-    # least halved counts, since the residuals of an ill-posed model can go on decreasing
+    # once tau and kappa are both small, only a residual above tol_feas or a gap that is
+    # more than halved counts, since the residuals of an ill-posed model can go on decreasing
     # while its gap does not
     is_small = (max(solver.point.tau[], solver.point.kap[]) <= solver.tol_illposed)
     min_val = (is_small ? solver.tol_feas : zero(T))
