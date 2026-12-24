@@ -1,0 +1,37 @@
+name: Free choices
+on:
+  push:
+    branches: ['scratch/ci-free']
+jobs:
+  solve:
+    name: shard ${{ matrix.s.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        s:
+          - {n: 1, insts: "7 43 20 57"}
+          - {n: 2, insts: "58 105 62 9 5"}
+          - {n: 3, insts: "80 10 136 101 89"}
+          - {n: 4, insts: "75 69 92 88 83"}
+          - {n: 5, insts: "6 19 23 55 141 35"}
+          - {n: 6, insts: "21 135 11 102 65 30 38"}
+          - {n: 7, insts: "100 85 26 61 145 140 47"}
+          - {n: 8, insts: "46 68 45 22 64 143"}
+          - {n: 9, insts: "124 4 2 132 86 116"}
+          - {n: 10, insts: "73 31 123 97 50 125"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: environment
+        run: |
+          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt
+          cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd()))' > rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+      - name: solve
+        run: set -o pipefail; julia --project=/tmp/env scratch/free/run.jl 2> >(tee rows/err.txt >&2) | tee rows/free-${{ matrix.s.n }}.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "shard-${{ matrix.s.n }}", path: rows}
