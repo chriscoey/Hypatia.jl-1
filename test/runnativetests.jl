@@ -678,6 +678,17 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test Solvers.get_status(solver) == Solvers.DualInfeasible
     end
 
+    @testset "near tolerances in Float32" begin
+        # minimize x subject to x ≥ 10, stopped where the objective values are 13 and 3
+        T = Float32
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1;;], T[-10], cones)
+        solver = Solvers.Solver{T}(verbose = false, iter_limit = 0)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.IterationLimit
+    end
+
     @testset "ill-posedness is no reason to stop" begin
         T = Float64
         function get_solve_status(c, G, h, cone; options...)

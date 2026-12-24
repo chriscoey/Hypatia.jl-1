@@ -129,7 +129,7 @@ does not change. The values used are printed above the iteration log.
   - `near_factor::Real = 1000`: factor, at least 1, by which the tolerances are
     relaxed to check for near convergence (statuses such as `NearOptimal`) when
     the solve stops early because of slow progress, a limit, or a numerical
-    failure.
+    failure; the feasibility and gap tolerances are relaxed to at most `1e-2`.
   - `preprocess::Bool = true`: remove dependent primal and dual equality
     constraints and detect inconsistent ones before solving.
   - `reduce::Union{Bool, Nothing} = nothing`: eliminate the primal equality
@@ -865,14 +865,16 @@ function check_converged(solver::Solver{T}, check_near::Bool = false) where {T <
     primal_obj_t = solver.primal_obj_t
     dual_obj_t = solver.dual_obj_t
 
-    # check optimality
+    # check optimality, relaxing the tolerances by near_factor but not beyond 1e-2, since
+    # 1000 times the default tol_feas is 0.3 in Float32
+    relax(tol::T) = clamp(T(1e-2), tol, near_factor * tol)
     worst_feas = max(solver.x_feas, solver.y_feas, solver.z_feas)
-    is_feas = (worst_feas <= near_factor * solver.tol_feas)
+    is_feas = (worst_feas <= relax(solver.tol_feas))
     if is_feas
-        is_abs_opt = (solver.gap <= near_factor * solver.tol_abs_opt)
+        is_abs_opt = (solver.gap <= relax(solver.tol_abs_opt))
         worst_gap = min(solver.gap * tau, abs(primal_obj_t - dual_obj_t))
         max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
+        is_rel_opt = (worst_gap <= relax(solver.tol_rel_opt) * max_tau_obj)
         if is_abs_opt || is_rel_opt
             solver.verbose && println(near, "optimal solution found; terminating")
             solver.status = (check_near ? NearOptimal : Optimal)
