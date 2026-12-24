@@ -522,24 +522,24 @@ function solve(solver::Solver{T}) where {T <: Real}
     end
 
     if solver.status in inconsistent_statuses
-        # the point is the certificate, with tau = 0
+        # the equalities seem inconsistent, and the point is the certificate, with tau = 0
         calc_measures(solver, feas_scales(solver.model))
-        is_proved = !isnothing(convergence_status(solver))
-        stop_status = solver.status = (is_proved ? solver.status : NumericalFailure)
+        isnothing(convergence_status(solver)) && (solver.status = NumericalFailure)
     else
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
+        solver.status = run_iterations(solver)
+    end
 
-        stop_status = solver.status = run_iterations(solver)
-        if stop_status in (SlowProgress, IterationLimit, TimeLimit, NumericalFailure)
-            solver.status = @something(
-                convergence_status(solver, near = true),
-                illposed_status(solver),
-                illposed_status(solver, near = true),
-                stop_status,
-            )
-        end
+    stop_status = solver.status
+    if stop_status in (SlowProgress, IterationLimit, TimeLimit, NumericalFailure)
+        solver.status = @something(
+            convergence_status(solver, near = true),
+            illposed_status(solver),
+            illposed_status(solver, near = true),
+            stop_status,
+        )
     end
     postprocess(solver)
 
