@@ -749,6 +749,24 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test norm(G * x + s, Inf) <= 1e-6 * norm(x, Inf)
     end
 
+    @testset "certificates with BigFloat and with overflow" begin
+        function get_status(T, c, A, b, G, h)
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+            cones = Cone{T}[Cones.Nonnegative{T}(length(h))]
+            Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
+            Solvers.solve(solver)
+            return Solvers.get_status(solver)
+        end
+        T = BigFloat
+        status = get_status(T, zeros(T, 2), ones(T, 2, 2), T[0, 1], T[-1 0], T[1])
+        @test status == Solvers.PrimalInconsistent
+
+        # the objective -32 x with x ≤ 2^1020 is not finite, which proves nothing
+        T = Float64
+        status = get_status(T, T[-32], zeros(T, 0, 1), T[], T[1;;], T[2.0^1020])
+        @test !in(status, (Solvers.DualInfeasible, Solvers.NearDualInfeasible))
+    end
+
     @testset "certificates of inconsistent equalities, rescale = $rescale" for rescale in
                                                                                (true, false)
         T = Float64

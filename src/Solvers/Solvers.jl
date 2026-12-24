@@ -523,6 +523,7 @@ function solve(solver::Solver{T}) where {T <: Real}
 
     if solver.status in inconsistent_statuses
         # the equalities seem inconsistent, and the point is the certificate, with tau = 0
+        calc_mu(solver)
         calc_measures(solver, feas_scales(solver.model))
         isnothing(convergence_status(solver)) && (solver.status = NumericalFailure)
     else
@@ -835,6 +836,7 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     near_factor = (near ? solver.near_factor : one(T))
     m = solver.measures
     (; primal_obj_t, dual_obj_t) = m
+    isfinite(primal_obj_t - dual_obj_t) || return nothing
     tau = solver.point.tau[]
 
     # check optimality
@@ -862,11 +864,12 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     return nothing
 end
 
-# status if the current iterate is a certificate that the primal or dual problem has no
-# interior point, with a relaxed tolerance if near, or nothing if it is not. If A'y + G'z = 0
-# and b'y + h'z = 0, then s'z = 0 for all feasible s, and z is in the interior of the dual cone;
-# if z = 0, the primal equalities are dependent. The same holds for x and s and the dual. The
-# comparisons are strict to exclude zero vectors
+# status if the current iterate is a certificate that the primal or dual problem is ill-posed,
+# with a relaxed tolerance if near, or nothing if it is not. If A'y + G'z = 0, b'y + h'z = 0 and
+# z is nonzero, then s'z = 0 for all feasible s, so none is in the interior of the cone; if z = 0,
+# the primal equalities are dependent. In both cases, a tiny change of b and h can make the model
+# infeasible. The same holds for x and s and the dual. The comparisons are strict to exclude zero
+# vectors
 function illposed_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
     tol = (near ? solver.near_factor : one(T)) * solver.tol_illposed
     (; point, measures) = solver
