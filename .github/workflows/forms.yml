@@ -1,0 +1,25 @@
+name: Forms
+on:
+  push:
+    branches: ['scratch/ci-forms']
+jobs:
+  run:
+    name: shard ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: environment
+        run: mkdir rows; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(path="."); Pkg.add(["LinearMaps", "CliqueTrees", "GenericLinearAlgebra", "DynamicPolynomials"])' > rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+      - name: run
+        run: set -o pipefail; julia --project=/tmp/env scratch/forms/run.jl ${{ matrix.n }}/8 2>&1 | tee rows/forms-${{ matrix.n }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "shard-${{ matrix.n }}", path: rows}
