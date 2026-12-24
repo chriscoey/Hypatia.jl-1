@@ -30,6 +30,7 @@ import Hypatia.int_type
 import Hypatia.nonsymm_fact_copy!
 import Hypatia.symm_fact_copy!
 import Hypatia.posdef_fact_copy!
+import Hypatia.BlockView
 import Hypatia.outer_prod!
 import Hypatia.HYPATIA_VERSION
 

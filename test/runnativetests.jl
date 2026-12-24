@@ -658,6 +658,75 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "QRChol with zero columns in the rows of cones, $T" for T in all_reals
+        Random.seed!(1)
+        n = 20
+        WSOS = Cones.WSOSInterpNonnegative{T, T}
+        Ps = [T.(rand(25, 7))]
+        # cones, their nonzero columns of G, whether their products use a square root (not for
+        # the last two, which have more rows than G has columns), and whether all are used
+        (cones, cols, use_sqrt, use_all) = zip(
+            (Cones.PosSemidefTri{T, T}(21), 1:n, true, true),
+            (Cones.EpiNormInf{T, T}(3), 3:18, true, true),
+            (Cones.EpiNormInf{T, T}(3, use_dual = true), 5:11, true, true),
+            (Cones.PosSemidefTri{T, Complex{T}}(9), 7:9, true, false),
+            (Cones.Nonnegative{T}(1), 9:9, true, false),
+            (Cones.Nonnegative{T}(4), 1:0, true, false),
+            (WSOS(25, Ps, use_dual = true), 1:n, false, true),
+            (WSOS(25, Ps), [5, 7, 8, 12], false, false),
+        )
+        cones = Cone{T}[cones...]
+        q = sum(Cones.dimension, cones)
+        cone_idxs = Hypatia.Models.build_cone_idxs(q, cones)
+        G = zeros(T, q, n)
+        for (idxs, cols_k) in zip(cone_idxs, cols)
+            G[idxs, cols_k] = T.(randn(length(idxs), length(cols_k)))
+        end
+
+        dense_options = (T == Float64 ? (false, true) : (true,))
+        for p in (0, 2), reduce in (false, true), use_dense_model in dense_options
+            # eliminating these equalities only changes the first four columns of G
+            A = hcat(T.(randn(p, 4)), zeros(T, p, n - 4))
+            G_p = (use_dense_model ? G : sparse(G))
+            (c, b, h) = (zeros(T, n), zeros(T, p), zeros(T, q))
+            model = Hypatia.Models.Model{T}(c, A, b, G_p, h, cones)
+            options = (; verbose = false, iter_limit = 0, reduce, use_dense_model)
+            solver = Solvers.Solver{T}(; options...)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            (; syssolver) = solver
+            GQ2 = Matrix(syssolver.GQ2)
+
+            for (k, idxs) in enumerate(cone_idxs)
+                cols_k = [j - p for j in cols[k] if j > p]
+                (q_k, m) = (length(idxs), length(cols_k))
+                @test Solvers.skip_zero_cols(q_k, m, n - p, use_sqrt[k]) != use_all[k]
+                use_all[k] || @test syssolver.used_cols[k] == cols_k
+            end
+
+            # at points that are not the initial ones, where some Hessians are the identity;
+            # the second time, the workspace is not zero
+            points = [copy(cone.point) for cone in cones]
+            for _ in 1:2
+                for (cone, point) in zip(cones, points)
+                    Cones.reset_data(cone)
+                    Cones.load_point(cone, point + T.(randn(length(point))) / 20)
+                    @assert Cones.is_feas(cone)
+                    Cones.grad(cone)
+                end
+                @test Tuple(Cones.use_sqrt_hess_oracles.(n - p, cones)) == use_sqrt
+                Solvers.update_lhs(syssolver, solver)
+                # only now, since a cone with an inverse Hessian also has a square root
+                H = zeros(T, q, q)
+                for (cone, idxs) in zip(cones, cone_idxs)
+                    use_inv = Cones.use_dual_barrier(cone)
+                    H[idxs, idxs] = (use_inv ? Cones.inv_hess : Cones.hess)(cone)
+                end
+                @test syssolver.lhs_sub ≈ GQ2' * H * GQ2
+            end
+        end
+    end
+
     @testset "default options tests" begin
         println("starting default options tests")
         inst_defaults = vcat(inst_preproc, inst_infeas, inst_cones_many)
