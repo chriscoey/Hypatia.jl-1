@@ -37,6 +37,7 @@ const VARIANTS = [
     "phid2" => (; rule = :phi, search = :shift, damp = 2),
     "merit" => (; rule = :phi, search = :merit, prox_bound = Inf),
     "w" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true),
+    "wg" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, gate = true),
     "wsum" => (; rule = :sum, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true),
     "wphi" => (; rule = :phi, search = :shift, guar = true, stop = :half, wide = true),
     "winj" => (; rule = :maxrow, search = :shift, prox_bound = :one, guar = true, stop = :half, wide = true, inject = 4),
@@ -224,7 +225,7 @@ function progress(name, variant, status, solver)
     end
     log = Solvers.progress_log
     s = solver.stepper.searcher
-    println("SAFE,$name,$variant,$status,restores=$(s.restores),fallback=", count(l -> l.mode == "comb", s.log), ",steps=$(s.steps)")
+    println("SAFE,$name,$variant,$status,restores=$(s.restores),fallback=", count(l -> l.mode == "comb", s.log), ",steps=$(s.steps),gate=$(s.gate_rejects)")
     println("PROG,$name,$variant,$status,$(length(log)),", count(p -> p[1] < p[2] / 2, log), ",",
         longest(p -> p[1] < p[2] / 2), ",", longest(p -> p[1] < 1e-3), ",", isempty(log) ? 0 : minimum(last, log))
 end

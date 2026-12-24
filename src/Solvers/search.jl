@@ -26,6 +26,10 @@ mutable struct StepSearcher{T <: Real}
     safe::Vector{Vector{T}}
     restores::Int
     steps::Int
+    gate::Bool # accept only if mu falls by at least half of the step length
+    mu_now::T
+    alpha_now::T
+    gate_rejects::Int
     damp::T # centring part (1 - alpha) / (1 + damp * D) for the current distance D
 
     szk::Vector{T}
@@ -63,6 +67,7 @@ mutable struct StepSearcher{T <: Real}
         guar::Bool = false,
         wide::Bool = false,
         inject::Int = 0,
+        gate::Bool = false,
         stop::Symbol = :old,
     ) where {T <: Real}
         cones = model.cones
@@ -83,6 +88,9 @@ mutable struct StepSearcher{T <: Real}
         searcher.inject = inject
         searcher.safe = Vector{T}[]
         searcher.restores = searcher.steps = 0
+        searcher.gate = gate
+        searcher.mu_now = searcher.alpha_now = zero(T)
+        searcher.gate_rejects = 0
         searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
         searcher.nup1 = T(model.nu + 1)
@@ -111,6 +119,7 @@ end
 function try_alpha(alpha::T, point::Point{T}, model::Models.Model{T}, stepper) where {T <: Real}
     update_stepper_points(alpha, point, stepper, true)
     stepper.searcher.trials += 1
+    stepper.searcher.alpha_now = alpha
     return check_cone_points(model, stepper)
 end
 
@@ -234,6 +243,10 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
         (szk[k] > 0) || return reject(searcher, 2)
     end
     mu = (sum(szk) + taukap) / searcher.nup1
+    if searcher.gate && searcher.mu_now > 0 && mu > (1 - searcher.alpha_now / 2) * searcher.mu_now
+        searcher.gate_rejects += 1
+        return false
+    end
     # used in the directions
     (0 < mu / cand.tau[] / cand.tau[] < Inf) || return reject(searcher, 1)
 

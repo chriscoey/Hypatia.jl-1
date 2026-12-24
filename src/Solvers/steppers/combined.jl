@@ -95,6 +95,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     stepper.searcher.fallback = false
     searcher = stepper.searcher
     searcher.steps += 1
+    searcher.mu_now = solver.mu
     is_safe = (searcher.d_now <= T(1) / 2)
     # the initial iterate is on the central path unless the study changes it
     (searcher.steps == 1 && !isnothing(start_hook[])) && (is_safe = false)
@@ -110,6 +111,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
         if searcher.wide && !is_safe
             isempty(searcher.safe) && return false
             searcher.restores += 1
+            searcher.mu_now = zero(T) # another iterate, and its step is known to be good
             copyto!(point.vec, searcher.safe[1])
             copyto!(dir_pred.vec, searcher.safe[2])
             copyto!(dir_cent.vec, searcher.safe[3])
