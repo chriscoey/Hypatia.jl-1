@@ -736,11 +736,12 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     end
 
     @testset "near tolerances" begin
-        # minimize x subject to x ≥ 10, stopped at the initial point, where the objective values
-        # are 13 and 3 and the relative residual is 0.3; a tolerance that is large always holds
+        # minimize the sum of four variables x ≥ 10, stopped at the initial point, where the
+        # objective values are 53 and 13, the relative residual is 0.3 and the gap is 4
         T = Float32
-        cones = Cone{T}[Cones.Nonnegative{T}(1)]
-        model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1;;], T[-10], cones)
+        (c, A, h) = (ones(T, 4), zeros(T, 0, 4), fill(T(-10), 4))
+        cones = Cone{T}[Cones.Nonnegative{T}(4)]
+        model = Hypatia.Models.Model{T}(c, A, T[], -one(T) * I, h, cones)
         for (options, status) in (
             ((;), Solvers.IterationLimit),
             ((; tol_abs_opt = 100), Solvers.IterationLimit), # because of tol_feas
@@ -749,7 +750,8 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 (; tol_feas = 1, tol_rel_opt = 1e-6, tol_abs_opt = 1e-2),
                 Solvers.IterationLimit,
             ),
-            ((; tol_feas = 1, tol_abs_opt = 100), Solvers.Optimal),
+            # a tolerance above 1 is not reduced to its square root
+            ((; tol_feas = 1, tol_abs_opt = 5), Solvers.Optimal),
         )
             solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0, options...)
             Solvers.load(solver, model)
