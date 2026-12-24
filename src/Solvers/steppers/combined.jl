@@ -92,9 +92,19 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
 
     # search with combined directions and adjustments
     stepper.unadj_only = stepper.cent_only = false
+    stepper.searcher.fallback = false
     solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
 
-    if iszero(alpha)
+    if iszero(alpha) && stepper.searcher.guar
+        stepper.unadj_only = true
+        stepper.searcher.fallback = true
+        alpha = inv(10 * sqrt(stepper.searcher.nup1))
+        if !try_alpha(alpha, point, model, stepper)
+            stepper.prev_alpha = zero(T)
+            return false
+        end
+        stepper.searcher.log_alpha = -log1p(-alpha)
+    elseif iszero(alpha)
         # recover
         solver.verbose && println("trying combined without adjustment")
         stepper.unadj_only = true
@@ -122,6 +132,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
 
     # step
     searcher = stepper.searcher
+    searcher.d_now = searcher.d_sum
     res = max(norm(solver.x_residual, Inf), norm(solver.y_residual, Inf), norm(solver.z_residual, Inf))
     size_sz = maximum(norm(p) * norm(d) for (p, d) in zip(point.primal_views, point.dual_views))
     push!(
@@ -146,6 +157,12 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     isnothing(step_hook[]) || step_hook[](solver, stepper)
 
     return true
+end
+
+function cent_part(stepper::CombinedStepper{T}, alpha::T) where {T <: Real}
+    searcher = stepper.searcher
+    searcher.fallback && return T(2) / 5
+    return (searcher.damp ? (1 - alpha) / (1 + searcher.d_now) : 1 - alpha)
 end
 
 # hooks of the study: change the starting point, and look at each new point
@@ -181,7 +198,7 @@ function update_stepper_points(
             @. cand += alpha * dir_cent
         else
             # combined
-            alpha_m1 = 1 - alpha
+            alpha_m1 = cent_part(stepper, alpha)
             @. cand += alpha * dir_pred + alpha_m1 * dir_cent
         end
     else
@@ -196,7 +213,7 @@ function update_stepper_points(
             # combined
             @views dir_predadj =
                 (ztsk_only ? stepper.dir_predadj.ztsk : stepper.dir_predadj.vec[1:end])
-            alpha_m1 = 1 - alpha
+            alpha_m1 = cent_part(stepper, alpha)
             alpha_m1sqr = abs2(alpha_m1)
             @. cand +=
                 alpha * dir_pred +

@@ -704,6 +704,9 @@ function setup_solver(solver::Solver{T}) where {T <: Real}
     return
 end
 
+# relative improvement and step length of each iteration, for the study
+const progress_log = Tuple{Float64, Float64}[]
+
 # step until the iterate converges, a limit is reached, progress is slow or a step fails, and
 # return the status
 function run_iterations(solver::Solver{T}) where {T <: Real}
@@ -722,7 +725,18 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         solver.num_iters == solver.iter_limit && return IterationLimit
         time() - solver.solve_time >= solver.time_limit && return TimeLimit
 
-        if expect_improvement(stepper)
+        half_rule = hasproperty(stepper, :searcher) && stepper.searcher.stop == :half
+        if !isnothing(prev)
+            alpha = hasproperty(stepper, :prev_alpha) ? stepper.prev_alpha : one(T)
+            imp = improvement(solver, prev, curr)
+            push!(progress_log, (Float64(imp), Float64(alpha)))
+        else
+            empty!(progress_log)
+        end
+        if half_rule
+            num_slow = (!isnothing(prev) && imp < alpha / 2 ? num_slow + 1 : 0)
+            num_slow == 3 && return SlowProgress
+        elseif expect_improvement(stepper)
             # the initial iterate counts as slow
             is_slow = isnothing(prev) || improvement(solver, prev, curr) < solver.tol_slow
             num_slow = (is_slow ? num_slow + 1 : 0)

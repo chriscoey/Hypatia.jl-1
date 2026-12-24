@@ -29,6 +29,19 @@ const VARIANTS = [
     "shift" => (; rule = :sum, search = :shift),
     "shift38" => (; rule = :sum, search = :shift, prox_bound = :narrow),
     "maxshift" => (; rule = :max, search = :shift),
+    "phis" => (; rule = :phi, search = :shift),
+    "phis50" => (; rule = :phi, search = :shift, prox_bound = 0.5),
+    "phis25" => (; rule = :phi, search = :shift, prox_bound = 0.25),
+    "phis200" => (; rule = :phi, search = :shift, prox_bound = 2),
+    "phidamp" => (; rule = :phi, search = :shift, damp = true),
+    "merit" => (; rule = :phi, search = :merit, prox_bound = Inf),
+    "g50" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true),
+    "g50s" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true, stop = :half),
+    "g38s" => (; rule = :sum, search = :shift, prox_bound = :narrow, guar = true, stop = :half),
+    "g50r5" => (; rule = :sum, search = :shift, ratio = 0.5, prox_bound = 0.5, guar = true, stop = :half),
+    "d50s" => (; rule = :sum, search = :shift, prox_bound = 0.5, guar = true, stop = :half, damp = true),
+    "shift50" => (; rule = :sum, search = :shift, prox_bound = 0.5),
+    "shift70" => (; rule = :sum, search = :shift, prox_bound = 0.7),
 ]
 
 function make_stepper(T, opts; perturb = 0)
@@ -191,6 +204,22 @@ end
 obj_err(m, solver) =
     isnothing(m.obj) ? NaN : Float64(abs(solver.primal_obj - m.obj) / (1 + abs(m.obj)))
 
+# iterations that improve by less than half of the step length, the longest run of them, and
+# the longest run of iterations that improve by less than 1e-3
+function progress(name, variant, status)
+    longest(test) = begin
+        (best, now) = (0, 0)
+        for p in Solvers.progress_log
+            now = test(p) ? now + 1 : 0
+            best = max(best, now)
+        end
+        best
+    end
+    log = Solvers.progress_log
+    println("PROG,$name,$variant,$status,$(length(log)),", count(p -> p[1] < p[2] / 2, log), ",",
+        longest(p -> p[1] < p[2] / 2), ",", longest(p -> p[1] < 1e-3), ",", isempty(log) ? 0 : minimum(last, log))
+end
+
 const REASONS = ["tau", "sz<0", "minprox", "cheap", "primal", "dual", "screen", "numerics", "exact"]
 
 function row(name, variant, solver, err)
@@ -203,6 +232,7 @@ function row(name, variant, solver, err)
         n == 0 ? 0 : Float64(maximum(l.d_sum for l in log)),
         n == 0 ? 0 : Float64(maximum(l.d_max for l in log)), err,
         isempty(modes) ? "-" : modes, join(s.reasons, " "))
+    progress(name, variant, solver.status)
     flush(stdout)
     return
 end

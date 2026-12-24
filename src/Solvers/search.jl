@@ -18,6 +18,10 @@ mutable struct StepSearcher{T <: Real}
     search::Symbol # sched, geo, bisect or warm
     ratio::T
     alpha_top::T
+    guar::Bool # one fallback, the short step with a guarantee, instead of three
+    stop::Symbol # old, or half: slow if the improvement is below half of the step length
+    fallback::Bool
+    damp::Bool # centring part (1 - alpha) / (1 + D) for the current distance D
 
     szk::Vector{T}
     nus::Vector{T}
@@ -36,6 +40,7 @@ mutable struct StepSearcher{T <: Real}
     reasons::Vector{Int}
     d_sum::T
     d_max::T
+    d_now::T
     mu_cand::T
     log::Vector{Any}
 
@@ -49,6 +54,9 @@ mutable struct StepSearcher{T <: Real}
         search::Symbol = :sched,
         ratio::Real = 0.75,
         alpha_top::T = T(0.9999),
+        damp::Bool = false,
+        guar::Bool = false,
+        stop::Symbol = :old,
     ) where {T <: Real}
         cones = model.cones
         searcher = new{T}()
@@ -60,6 +68,10 @@ mutable struct StepSearcher{T <: Real}
         searcher.search = search
         searcher.ratio = T(ratio)
         searcher.alpha_top = alpha_top
+        searcher.damp = damp
+        searcher.guar = guar
+        searcher.stop = stop
+        searcher.fallback = false
         searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
         searcher.nup1 = T(model.nu + 1)
@@ -71,7 +83,7 @@ mutable struct StepSearcher{T <: Real}
         searcher.log_alpha = zero(T)
         searcher.trials = searcher.cone_checks = searcher.exact_checks = 0
         searcher.reasons = zeros(Int, 9)
-        searcher.d_sum = searcher.d_max = searcher.mu_cand = zero(T)
+        searcher.d_sum = searcher.d_max = searcher.mu_cand = searcher.d_now = zero(T)
         searcher.log = Any[]
         return searcher
     end
@@ -99,7 +111,7 @@ alpha_of(g::T) where {T <: Real} = -expm1(-g)
 function min_alpha(stepper::Stepper{T}) where {T <: Real}
     searcher = stepper.searcher
     if hasproperty(stepper, :cent_only) && stepper.cent_only
-        d = searcher.d_sum
+        d = searcher.d_now
         d < T(0.5) && return T(0.5)
         d < 1 && return searcher.ratio * (1 - d) / (d * (2 - d))
     end
@@ -135,7 +147,7 @@ function search_alpha(
     if searcher.search == :warm && is_comb && searcher.log_alpha > 0
         g = min(g_top, searcher.log_alpha / r)
     end
-    if searcher.search == :shift && is_comb && searcher.log_alpha > 0
+    if searcher.search in (:shift, :merit) && is_comb && searcher.log_alpha > 0
         g = min(g_top, searcher.log_alpha / r / r)
     end
     g_bad = zero(T)
@@ -165,6 +177,22 @@ function search_alpha(
             last_ok ? (g = g_mid) : (g_bad = g_mid)
         end
         last_ok || ok(g) || return zero(T)
+    end
+    if searcher.search == :merit
+        # largest progress per iteration, if one more iteration is needed for each unit of the
+        # sum of -d_k - log(1 - d_k)
+        omega = searcher.prox^2 / 2
+        while omega > (1 - r) / r
+            g_next = r * g
+            merit = g / (1 + omega)
+            if g_next >= g_min && ok(g_next) && g_next / (1 + searcher.prox^2 / 2) > merit
+                g = g_next
+                omega = searcher.prox^2 / 2
+            else
+                ok(g) || return zero(T)
+                break
+            end
+        end
     end
     is_comb && (searcher.log_alpha = g)
     return alpha_of(g)
@@ -200,7 +228,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
 
     # a distance d_k counts as d_k^2, or as 2 (-d_k - log(1 - d_k)), which is about d_k^2, for phi
     count(dsqr::T) = (rule != :phi ? dsqr : dsqr >= 1 ? T(Inf) : -2 * (sqrt(dsqr) + log1p(-sqrt(dsqr))))
-    rule == :phi && (bound = T(2))
+    rule == :phi && (bound = 2 * (searcher.prox_bound == T(0.99) ? one(T) : searcher.prox_bound))
 
     taukap_rel = taukap / mu
     taukap_sqr = abs2(taukap_rel - 1)
