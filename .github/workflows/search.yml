@@ -1,0 +1,77 @@
+name: Step search
+on:
+  push:
+    branches: ['scratch/ci-search-1']
+jobs:
+  solve:
+    name: ${{ matrix.s.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        s:
+          - {n: "p124", f: "std", a: "base seq row full", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "p109-119-120", f: "std", a: "base seq row full", i: "119 109 120", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "std-a", f: "std", a: "base seq full", i: "95 92 125 64 89 57 42 104 144 142 82 77 13 16 114 126 54", k: "0 1 2 3 4"}
+          - {n: "std-b", f: "std", a: "base seq full", i: "40 69 132 65 9 143 47 139 94 130 8 78 60 74 71 112 63 107", k: "0 1 2 3 4"}
+          - {n: "std-c", f: "std", a: "base seq full", i: "84 19 105 136 62 141 101 116 103 3 98 110 115 25 36 118 76 56 32", k: "0 1 2 3 4"}
+          - {n: "std-d", f: "std", a: "base seq full", i: "7 4 100 10 85 45 55 20 140 51 117 18 44 111 79 67 106 96 90 99 134", k: "0 1 2 3 4"}
+          - {n: "std-e", f: "std", a: "base seq full", i: "39 58 46 2 26 22 43 30 38 50 70 41 59 72 1 138 37 48 49 127 29", k: "0 1 2 3 4"}
+          - {n: "sens", f: "std", a: "full n1 n3 r60 r85 a3 a5 row", i: "1 2 3 5 8 9 10 11 12 13 14 15 16 17 18 19 20 22 23 24 25 26 27 28 29 30 32 33 34 35 36 37 38 41 42 43 44 45 47 48 49 50 51 52 53 54 55 56 57 59 60 61 62 63 64 65 66 67 69 70 71 72 73 74 76 77 78 79 82 83 85 86 87 88 89 90 91 92 93 94 96 97 98 99 101 102 103 104 105 106 107 110 111 112 113 114 115 116 117 118 121 122 123 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145", k: "0"}
+          - {n: "growth", f: "growth", a: "base seq full"}
+          - {n: "native", f: "native", a: "base seq full", t: "Float64 Float32 BigFloat"}
+          - {n: "status", f: "status", a: "base seq full"}
+          - {n: "std-f", f: "std", a: "base seq full", i: "108 80 31 21 135 11 61 102 145 35 83 87 93 27 131 28 137 129 15 91 66 53", k: "0 1 2 3 4"}
+          - {n: "std-g", f: "std", a: "base seq full", i: "75 6 68 73 123 97 23 86 88 5 34 52 12 14 113 121 122 24 33 17 133 128", k: "0 1 2 3 4"}
+          - {n: "std-81", f: "std", a: "base seq full", i: "81", k: "0"}
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      JULIA_NUM_THREADS: 1
+      INSTANCES: "${{ matrix.s.i }}"
+      KS: "${{ matrix.s.k }}"
+      SCRIPT: "${{ matrix.s.f }}"
+      REALS: "${{ matrix.s.t || 'Float64' }}"
+      ARMS: "${{ matrix.s.a }}"
+      REPO: "${{ github.workspace }}"
+      BASE: "c76ab1b45d17e2b515385c2543baaded41698daa"
+      SEQ: "54163362b57e8a72286a62a4b53d58580e5862da"
+      FULL: "f0be211900b1b1fdf7312039eeb8b868ada482c0"
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: environments
+        run: bash scratch/search/arms.sh
+      - name: solve
+        run: bash scratch/search/solve.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ matrix.s.n }}", path: rows}
+  test:
+    name: test ${{ matrix.files }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        files: ['polyutils;native', 'cone', 'moi']
+    env: {HYPATIA_TEST_FILES: "${{ matrix.files }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          julia -e 'using Pkg; Pkg.add(PackageSpec(name="JuliaFormatter", version="2")); using JuliaFormatter; for f in ["src/Solvers/search.jl", "src/Solvers/steppers/combined.jl", "src/Solvers/steppers/predorcent.jl", "src/Cones/Cones.jl", "src/Cones/nonnegative.jl", "src/Cones/possemideftrisparse/chordalimpl.jl", "test/cone.jl", "test/runnativetests.jl", "benchmarks/stepper/run.jl", "benchmarks/stepper/analyze.jl"]; format(f); end'
+          git diff --exit-code
