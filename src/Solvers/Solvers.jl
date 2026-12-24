@@ -142,7 +142,9 @@ does not change. The values used are printed above the iteration log.
     that depend on `p`.
   - `tol_slow::Real = 1e-3`: an iteration is slow if the largest relative
     improvement in the residuals and the complementarity gap `mu` of the homogeneous
-    embedding is below this value; consecutive slow iterations stop the solve.
+    embedding is below this value; once `tau` and `kappa` are both at most
+    `tol_illposed`, only a residual above `tol_feas` or a gap that is at least halved
+    counts. Three consecutive slow iterations stop the solve.
   - `near_factor::Real = 1000`: factor, at least 1, by which the tolerances are
     relaxed to check for near convergence (statuses such as `NearOptimal`) when
     the solve stops early because of slow progress, a limit, or a numerical
