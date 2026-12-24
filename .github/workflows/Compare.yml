@@ -1,7 +1,5 @@
 name: Compare statuses
-on:
-  push:
-    branches: ['scratch/ci-certificates-4']
+on: workflow_dispatch # the runs of the earlier commits are complete
 env:
   # near, ill, margins and fix are the heads of the four branches; the other sets ran on the first commit of this branch
   # int and cert are the last two states of the comparison before; fix also accepts certificates that only need zero rows or columns
