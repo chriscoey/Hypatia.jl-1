@@ -5,7 +5,7 @@ on:
 env:
   # E: each status is proved, ill-posed only at the end; from E: L has the default tol_illposed eps^p, K the earlier rule for near
   # tolerances, S checks for ill-posed models at each iteration
-  VERSIONS: master=2a1fd587 cert=e9c7aef1 E=4b183d2a L=ff6c4228 K=8b2f53bf S=19e0358d
+  VERSIONS: master=2a1fd587 cert=e9c7aef1 E=1bc14305 L=cd840bc7 K=bf6d56ca S=069010bf
 jobs:
   compare:
     name: ${{ matrix.j.name }}
