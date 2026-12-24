@@ -47,8 +47,8 @@ end
 
 const S = Solvers
 inconsistent = (S.PrimalInconsistent, S.DualInconsistent)
-function path(data, cones::Vector{Cone{T}}, iters::Int; shift::Bool = false) where {T}
-    solver = S.Solver{T}(verbose = false, rescale = false)
+function path(data, cones::Vector{Cone{T}}, iters::Int; shift::Bool = false, options...) where {T}
+    solver = S.Solver{T}(; verbose = false, rescale = false, options...)
     S.load(solver, Hypatia.Models.Model{T}(data..., cones))
     S.check_options(solver)
     solver.config = S.resolve_options(solver)
@@ -89,6 +89,17 @@ function outcome(data, cones::Vector{Cone{T}}) where {T}
     S.solve(solver)
     return string(S.get_status(solver)), S.get_num_iters(solver)
 end
+# every kind of step and of system solver, each new for every solve
+others(::Type{T}) where {T} = [
+    "pred" => () -> (; stepper = S.PredOrCentStepper{T}()),
+    "pred-lines" => () -> (; stepper = S.PredOrCentStepper{T}(use_curve_search = false)),
+    "pred-noadj" => () -> (; stepper = S.PredOrCentStepper{T}(use_adjustment = false, use_curve_search = false)),
+    "comb-shift" => () -> (; stepper = S.CombinedStepper{T}(shift_sched = 1)),
+    "comb-sum" => () -> (; stepper = S.CombinedStepper{T}(use_max_prox = false)),
+    "naive" => () -> (; syssolver = S.NaiveDenseSystemSolver{T}(), reduce = false),
+    "naiveelim" => () -> (; syssolver = S.NaiveElimDenseSystemSolver{T}(), reduce = false),
+    "symindef" => () -> (; syssolver = S.SymIndefDenseSystemSolver{T}(), reduce = false),
+]
 const SWAP = Dict("PrimalInfeasible" => "DualInfeasible", "DualInfeasible" => "PrimalInfeasible",
     "NearPrimalInfeasible" => "NearDualInfeasible", "NearDualInfeasible" => "NearPrimalInfeasible")
 
@@ -131,6 +142,12 @@ for (i, name) in enumerate(all_names)
         dd = dualized(c, A, b, G, h)
         dual = compare(ref, path(dd, flip(fresh()), 10), swap = true)
         plain = any(has_flag, cones) ? "-" : compare(ref, path(dd, fresh(), 10), swap = true)
+        rest = map(others(BigFloat)) do (label, options)
+            a = try path((c, A, b, G, h), fresh(), 6; options()...) catch e; nothing end
+            z = try path(dd, flip(fresh()), 6; options()...) catch e; nothing end
+            isnothing(a) || isnothing(z) ? "$label none" : string(label, " ", compare(a, z, swap = true))
+        end
+        println("    ", name, ": ", join(rest, ", "))
         (f, fcones) = get_model(name, Float64)
         ffresh() = Cone{Float64}[deepcopy(k) for k in fcones]
         (st, it) = outcome(f, ffresh())
