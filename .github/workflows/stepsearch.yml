@@ -1,0 +1,49 @@
+name: Step search
+on:
+  push:
+    branches: ['scratch/ci-step-search']
+jobs:
+  solve:
+    name: ${{ matrix.s.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        s:
+          - {n: "small", f: "part2", v: "max maxrow maxgeo maxshift maxbis sum geo half one phi geo25 narrow geo50 geo70 bis25 bis38 bis50 bis70 bisect warm shift shift38"}
+          - {n: "exact", f: "part3", v: "max maxrow maxgeo sum geo one phi narrow geo50 geo70 shift shift38"}
+          - {n: "rounding", f: "part4", v: "max geo narrow phi"}
+          - {n: "native-1", f: "part5", v: "max maxgeo maxshift sum geo half one phi"}
+          - {n: "native-2", f: "part5", v: "max geo25 narrow geo50 geo70 shift shift38"}
+          - {n: "native-3", f: "part5", v: "max bis25 bis38 bis50 bis70 bisect maxbis"}
+          - {n: "std-1", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38 bis50 bisect", i: "1 3 8 12 13 14 15 16 17 18 24 25 27 28", k: "0"}
+          - {n: "std-2", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38 bis50 bisect", i: "29 32 33 34 35 36 37 41 42 44 47 48 49 51", k: "0"}
+          - {n: "std-3", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38 bis50 bisect", i: "52 53 54 56 59 60 63 66 67 70 71 72 74 76", k: "0"}
+          - {n: "std-4", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38 bis50 bisect", i: "77 78 79 82 87 90 91 93 94 96 98 99 103 104", k: "0"}
+          - {n: "std-5", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38 bis50 bisect", i: "106 107 109 110 111 112 113 114 115 117 118 119 120 121", k: "0"}
+          - {n: "std-6", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38 bis50 bisect", i: "122 126 127 128 129 130 131 133 134 137 138 139 142 144", k: "0"}
+          - {n: "medium", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38 bisect", i: "43 50 102 125 9 132", k: "0"}
+          - {n: "p119", f: "part6", v: "max maxgeo sum geo geo50 narrow shift shift38 phi bis38", i: "119", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "p124-1", f: "part6", v: "max geo", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "p124-2", f: "part6", v: "sum narrow", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "p124-3", f: "part6", v: "maxgeo geo50", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "p124-4", f: "part6", v: "shift phi", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
+          - {n: "p124-5", f: "part6", v: "shift38 bis38", i: "124", k: "0 1 2 3 4 5 6 7 8 9 10"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, VARIANTS: "${{ matrix.s.v }}", INSTANCES: "${{ matrix.s.i }}", KS: "${{ matrix.s.k }}", REPO: "${{ github.workspace }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - uses: julia-actions/cache@v3
+      - name: environment
+        run: |
+          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt; cp -r examples /tmp/env
+          julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=ENV["REPO"])); Pkg.add(["LinearMaps", "CliqueTrees", "GenericLinearAlgebra", "DynamicPolynomials"])' > rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+      - name: solve
+        run: |
+          set -o pipefail
+          julia --project=/tmp/env scratch/stepsearch/${{ matrix.s.f }}.jl 2>&1 | tee rows/out.log | cut -c1-300 | tail -n 400
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ matrix.s.n }}", path: rows}

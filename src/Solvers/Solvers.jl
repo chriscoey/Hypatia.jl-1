@@ -658,6 +658,16 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
     end
 
     model = solver.model
+    if !isnothing(start_hook[])
+        start_hook[](solver)
+        calc_mu(solver)
+        irtmu = inv(sqrt(solver.mu))
+        Cones.reset_data.(model.cones)
+        Cones.load_point.(model.cones, point.primal_views, irtmu)
+        Cones.load_dual_point.(model.cones, point.dual_views)
+        Cones.is_feas.(model.cones)
+        return
+    end
     Cones.load_point.(model.cones, point.primal_views)
     Cones.load_dual_point.(model.cones, point.dual_views)
     return

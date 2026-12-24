@@ -121,11 +121,36 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     end
 
     # step
+    searcher = stepper.searcher
+    res = max(norm(solver.x_residual, Inf), norm(solver.y_residual, Inf), norm(solver.z_residual, Inf))
+    size_sz = maximum(norm(p) * norm(d) for (p, d) in zip(point.primal_views, point.dual_views))
+    push!(
+        searcher.log,
+        (;
+            alpha,
+            mode = (stepper.cent_only ? "cent" : "comb") * (stepper.unadj_only ? "" : "-adj"),
+            d_sum = searcher.d_sum,
+            d_max = searcher.d_max,
+            mu = solver.mu,
+            mu_cand = searcher.mu_cand,
+            tau = point.tau[],
+            kap = point.kap[],
+            res,
+            floor = eps(T) * size_sz / solver.mu,
+            trials = searcher.trials,
+            exact_checks = searcher.exact_checks,
+        ),
+    )
     update_stepper_points(alpha, point, stepper, false)
     stepper.prev_alpha = alpha
+    isnothing(step_hook[]) || step_hook[](solver, stepper)
 
     return true
 end
+
+# hooks of the study: change the starting point, and look at each new point
+const start_hook = Ref{Any}(nothing)
+const step_hook = Ref{Any}(nothing)
 
 expect_improvement(stepper::CombinedStepper) = true
 
