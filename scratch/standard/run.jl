@@ -52,7 +52,10 @@ for inst_num in chosen
     # a failed instance also gets a row
     run_perf = try
         solve((; default_options..., iter_limit = 2)) # compile
+        isdefined(Hypatia.Solvers, :CHECKS) && (Hypatia.Solvers.CHECKS .= 0)
         total_time = @elapsed stats = solve(default_options)
+        # attempts, failed attempts and seconds of the test of the recovered result
+        isdefined(Hypatia.Solvers, :CHECKS) && println("CHECKS $inst_num ", join(Hypatia.Solvers.CHECKS, ' '), " of $total_time")
         (; stats..., total_time)
     catch err
         err isa InterruptException && rethrow()

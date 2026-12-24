@@ -11,9 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         s:
-          - {n: 1, insts: "80"}
-          - {n: 2, insts: "81"}
-          - {n: 3, insts: "95"}
+          - {n: 1, insts: "80", specs: "base=2a1fd587 L1=dc26d7ab"}
+          - {n: 2, insts: "81", specs: "base=2a1fd587 L1=dc26d7ab"}
+          - {n: 3, insts: "95", specs: "base=2a1fd587 L1=dc26d7ab"}
           - {n: 4, insts: "40 60 112 32"}
           - {n: 5, insts: "84 139 44 110 13 56 66"}
           - {n: 6, insts: "108 132 9 30 98 8 28 76 118 128"}
@@ -28,7 +28,7 @@ jobs:
           - {n: 15, insts: "100 123 69 62 34 83 52 82 137 16 91"}
           - {n: 16, insts: "4 135 45 55 145 116 3 59 122 129 90 54"}
           - {n: 17, insts: "31 46 2 65 141 51 93 72 77 67 17 53"}
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "base=2a1fd587c8f302ac707c5641fe82d17b61036d7d E=21737cf3559f0d2532dc2050b96e4add92fcd6da S=167a1e13dd8a62eef03e0331cc481be9faa015b2 again=2a1fd587c8f302ac707c5641fe82d17b61036d7d"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", SPECS: "${{ matrix.s.specs || 'base=2a1fd587 E=47c78fc3 L1=dc26d7ab L2=82206f2c' }}"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
