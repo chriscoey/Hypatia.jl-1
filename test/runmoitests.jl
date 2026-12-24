@@ -432,7 +432,7 @@ end
     end
 
     @testset "options are checked before solving" begin
-        for name in (:tol_tau_infeas, :init_tol_qr, :tol_inconsistent)
+        for name in (:tol_illposed, :init_tol_qr, :tol_inconsistent)
             message = "ArgumentError: `$name` is -1.0 but must be nonnegative"
             @test_throws message Hypatia.Optimizer(; name => -1)
         end
@@ -448,7 +448,7 @@ end
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
     end
 
-    @testset "no result for inconsistent equalities" begin
+    @testset "certificates of inconsistent equalities" begin
         opt = Hypatia.Optimizer()
         @test MOI.get(opt, MOI.ResultCount()) == 0
         MOI.set(opt, MOI.Silent(), true)
@@ -456,18 +456,23 @@ end
         # inconsistent primal equalities y = 1 and y = 2
         src = MOI.Utilities.Model{Float64}()
         y = MOI.add_variable(src)
-        for b in (1.0, 2.0)
+        cis = map((1.0, 2.0)) do b
             func = MOI.Utilities.vectorize([1.0 * y - b])
-            MOI.add_constraint(src, func, MOI.Zeros(1))
+            return MOI.add_constraint(src, func, MOI.Zeros(1))
         end
-        MOI.copy_to(opt, src)
+        idx_map = MOI.copy_to(opt, src)
         @test MOI.get(opt, MOI.ResultCount()) == 0
         MOI.optimize!(opt)
         @test MOI.get(opt, MOI.RawStatusString()) == "PrimalInconsistent"
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.INFEASIBLE
-        @test MOI.get(opt, MOI.ResultCount()) == 0
-        @test MOI.get(opt, MOI.PrimalStatus()) == MOI.NO_SOLUTION
-        @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
+        @test MOI.get(opt, MOI.ResultCount()) == 1
+        @test MOI.get(opt, MOI.PrimalStatus()) == MOI.INFEASIBLE_POINT
+        @test MOI.get(opt, MOI.DualStatus()) == MOI.INFEASIBILITY_CERTIFICATE
+        # the difference of the functions y - 1 and y - 2 is 1 for all y
+        duals = [only(MOI.get(opt, MOI.ConstraintDual(), idx_map[ci])) for ci in cis]
+        @test duals[1] ≈ -duals[2]
+        @test MOI.get(opt, MOI.DualObjectiveValue()) ≈ duals[1] + 2 * duals[2]
+        @test MOI.get(opt, MOI.DualObjectiveValue()) > 0
 
         # inconsistent dual equalities: minimize y without constraints
         MOI.empty!(opt)
@@ -475,13 +480,54 @@ end
         y = MOI.add_variable(src)
         MOI.set(src, MOI.ObjectiveSense(), MOI.MIN_SENSE)
         MOI.set(src, MOI.ObjectiveFunction{MOI.VariableIndex}(), y)
-        MOI.copy_to(opt, src)
+        idx_map = MOI.copy_to(opt, src)
         MOI.optimize!(opt)
         @test MOI.get(opt, MOI.RawStatusString()) == "DualInconsistent"
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.DUAL_INFEASIBLE
-        @test MOI.get(opt, MOI.ResultCount()) == 0
-        @test MOI.get(opt, MOI.PrimalStatus()) == MOI.NO_SOLUTION
-        @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
+        @test MOI.get(opt, MOI.ResultCount()) == 1
+        @test MOI.get(opt, MOI.PrimalStatus()) == MOI.INFEASIBILITY_CERTIFICATE
+        @test MOI.get(opt, MOI.DualStatus()) == MOI.INFEASIBLE_POINT
+        @test MOI.get(opt, MOI.VariablePrimal(), idx_map[y]) < 0
+        @test MOI.get(opt, MOI.ObjectiveValue()) < 0
+    end
+
+    @testset "certificates of ill-posed models" begin
+        # [0 x₁ 0; x₁ x₂ 0; 0 0 1 + x₁] is positive semidefinite, so x₁ = 0. Minimizing x₁ has a
+        # duality gap; [x₁ 1; 1 x₂] is positive semidefinite, so x₁ > 0 has no smallest value
+        cone(d) = MOI.Scaled(MOI.PositiveSemidefiniteConeTriangle(d))
+        rt2 = sqrt(2.0)
+        tols = (; tol_illposed = 1e-6, tol_feas = 0, tol_rel_opt = 0, tol_abs_opt = 0)
+        for (get_funcs, dim, options, primal_status, dual_status) in (
+            (
+                x -> [0.0, rt2 * x[1], 1.0 * x[2], 0.0, 0.0, 1.0 + x[1]],
+                3,
+                (;),
+                MOI.UNKNOWN_RESULT_STATUS,
+                MOI.REDUCTION_CERTIFICATE,
+            ),
+            (
+                x -> [1.0 * x[1], rt2, 1.0 * x[2]],
+                2,
+                tols,
+                MOI.REDUCTION_CERTIFICATE,
+                MOI.UNKNOWN_RESULT_STATUS,
+            ),
+        )
+            src = MOI.Utilities.Model{Float64}()
+            x = MOI.add_variables(src, 2)
+            MOI.set(src, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+            MOI.set(src, MOI.ObjectiveFunction{MOI.VariableIndex}(), x[1])
+            to_func(f) = convert(MOI.ScalarAffineFunction{Float64}, f)
+            func = MOI.Utilities.vectorize(to_func.(get_funcs(x)))
+            MOI.add_constraint(src, func, cone(dim))
+            opt = Hypatia.Optimizer(; options...)
+            MOI.set(opt, MOI.Silent(), true)
+            MOI.copy_to(opt, src)
+            MOI.optimize!(opt)
+            @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OTHER_LIMIT
+            @test MOI.get(opt, MOI.PrimalStatus()) == primal_status
+            @test MOI.get(opt, MOI.DualStatus()) == dual_status
+        end
     end
 
     @testset "Silent takes precedence over verbose" begin

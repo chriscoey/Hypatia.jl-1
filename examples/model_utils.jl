@@ -47,7 +47,7 @@ function certificate_violations(
         y_viol = relative_residual(y_res, b)
         z_viol = relative_residual(z_res, h)
         x_viol = T(NaN)
-        # TODO elseif status == Solvers.IllPosed (primal vs dual ill-posed)
+        # TODO elseif status in (Solvers.PrimalIllPosed, Solvers.DualIllPosed)
     else
         if status != Solvers.Optimal
             println(

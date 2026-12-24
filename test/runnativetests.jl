@@ -523,7 +523,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         b5 = T[2.0 ^ 27, 2.0 ^ 27, 0, 1]
         # the same contradiction next to an unrelated large entry
         A4 = T[1 1 0 0; 1 1 0 0; 0 1/64 0 0; 0 0 1 0]
-        b4 = T[0, 1 / 2048, 1 / 16, 4]
+        b4 = T[0, 1 / 4, 1 / 16, 2 ^ 14]
         M = floatmax(T)
         for (c, A, b, G, h, status) in (
                 (c, A, b, T[0 0 -1], T[-4096], Solvers.PrimalInconsistent),
@@ -642,6 +642,12 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     end
 
     @testset "near tolerances" begin
+        for T in all_reals
+            solver = Solvers.Solver{T}()
+            @test solver.near_factor * solver.tol_feas ≈ sqrt(solver.tol_feas)
+            @test Solvers.Solver{T}(; near_factor = 3).near_factor == 3
+        end
+
         # minimize the sum of four variables x ≥ 10, stopped at the initial point, where the
         # objective values are 53 and 13, the relative residual is 0.3 and the gap is 4
         T = Float32
@@ -656,8 +662,9 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 (; tol_feas = 1, tol_rel_opt = 1e-6, tol_abs_opt = 1e-2),
                 Solvers.IterationLimit,
             ),
-            # a tolerance above 1 is not reduced to its square root
             ((; tol_feas = 1, tol_abs_opt = 5), Solvers.Optimal),
+            # one factor for all tolerances
+            ((; near_factor = 1e3, tol_abs_opt = 1e-2), Solvers.NearOptimal),
         )
             solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0, options...)
             Solvers.load(solver, model)
@@ -681,48 +688,113 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test Solvers.get_primal_obj(solver) ≈ -M^2
     end
 
-    @testset "ill-posedness is no reason to stop" begin
+    @testset "certificates of models without interior points" begin
         T = Float64
-        function get_solve_status(c, G, h, cone; options...)
-            (A, b) = (zeros(T, 0, length(c)), T[])
-            model = Hypatia.Models.Model{T}(c, A, b, G, h, Cone{T}[cone])
+        function solve_model(c, G, h, cone; options...)
+            model =
+                Hypatia.Models.Model{T}(c, zeros(T, 0, length(c)), T[], G, h, Cone{T}[cone])
             solver = Solvers.Solver{T}(; verbose = false, rescale = false, options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            return (Solvers.get_status(solver), Solvers.get_num_iters(solver))
+            return solver
         end
+        rt2 = sqrt(T(2))
+        no_opt = (; tol_feas = 0, tol_rel_opt = 0, tol_abs_opt = 0)
 
-        # maximize x₁ subject to 0 ≤ x₁ ≤ M x₂ and x₂ ≤ M, so tau is about 1 / M²
+        # maximize x₁ subject to 0 ≤ x₁ ≤ M x₂ and x₂ ≤ M, so tau is about 1 / M², which proves
+        # nothing about interior points
         M = T(2)^8
         lp = (T[-1, 0], T[1 -M; 0 1; -1 0], T[0, M, 0], Cones.Nonnegative{T}(3))
-        @test get_solve_status(lp...; tol_illposed = 1e-2)[1] == Solvers.Optimal
+        solver = solve_model(lp...; tol_illposed = 1e-4)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        solver = solve_model(lp...; tol_illposed = 1e-4, no_opt...)
+        @test Solvers.get_tau(solver) < 1e-4
+        @test Solvers.get_status(solver) in
+              (Solvers.SlowProgress, Solvers.NumericalFailure)
 
         # [x 1; 1 0] is not positive semidefinite for any x, but nearly so if x is large; how
         # accurate the certificate is depends on rounding errors
-        rt2 = sqrt(T(2))
         weak = (T[0], T[-1; 0; 0;;], T[0, rt2, 0], Cones.PosSemidefTri{T, T}(3))
-        @test get_solve_status(weak...)[1] in
+        @test Solvers.get_status(solve_model(weak...)) in
               (Solvers.PrimalInfeasible, Solvers.NearPrimalInfeasible)
 
         # minimize x₁ subject to [0 x₁ 0; x₁ x₂ 0; 0 0 1 + x₁] positive semidefinite, where the
-        # optimal value is 0 but that of the dual is -1
+        # optimal value is 0 but that of the dual is -1. The first diagonal entry is zero for all
+        # feasible x, and only the dual matrix with a one there proves it
         G = T[0 0; -rt2 0; 0 -1; 0 0; 0 0; -1 0]
-        cone = Cones.PosSemidefTri{T, T}(6)
-        (status, num_iters) = get_solve_status(T[1, 0], G, T[0, 0, 0, 0, 0, 1], cone)
-        @test status == Solvers.IllPosed
-        @test num_iters < 100
-
-        # tau and kappa start at 1
+        gap = (T[1, 0], G, T[0, 0, 0, 0, 0, 1], Cones.PosSemidefTri{T, T}(6))
         for (options, status) in (
-            ((; iter_limit = 1), Solvers.IterationLimit),
+            ((;), Solvers.PrimalIllPosed),
+            ((; iter_limit = 60, tol_illposed = 1e-6), Solvers.PrimalIllPosed),
             ((; time_limit = 0), Solvers.TimeLimit),
-            ((; tol_slow = 1), Solvers.IllPosed),
         )
-            options = (; options..., tol_illposed = 1, near_factor = 1)
-            @test get_solve_status(lp...; options...)[1] == status
+            solver = solve_model(gap...; options...)
+            @test Solvers.get_status(solver) == status
+            if status == Solvers.PrimalIllPosed
+                z = Solvers.get_z(solver)
+                @test z / norm(z, Inf) ≈ T[1, 0, 0, 0, 0, 0] atol = 1e-6
+                @test max(norm(G' * z, Inf), abs(z[6])) <= 1e-6 * norm(z, Inf)
+            end
         end
-        options = (; tol_slow = 1, tol_illposed = 1e-2, near_factor = 100)
-        @test get_solve_status(lp...; options...)[1] == Solvers.NearIllPosed
+
+        # minimize x₁ subject to [x₁ 1; 1 x₂] positive semidefinite, where the optimal value 0 is
+        # only approached for large x₂, so that the second diagonal entry is zero in the dual
+        G = T[-1 0; 0 0; 0 -1]
+        no_attain = (T[1, 0], G, T[0, rt2, 0], Cones.PosSemidefTri{T, T}(3))
+        @test Solvers.get_status(solve_model(no_attain...)) == Solvers.Optimal
+        solver = solve_model(no_attain...; tol_illposed = 1e-6, no_opt...)
+        @test Solvers.get_status(solver) == Solvers.DualIllPosed
+        (x, s) = (Solvers.get_x(solver), Solvers.get_s(solver))
+        @test x / norm(x, Inf) ≈ T[0, 1] atol = 1e-6
+        @test norm(G * x + s, Inf) <= 1e-6 * norm(x, Inf)
+    end
+
+    @testset "certificates of inconsistent equalities, rescale = $rescale" for rescale in
+                                                                               (true, false)
+        T = Float64
+        nonneg = Cones.Nonnegative{T}
+        function solve_model(c, A, b, G, h; options...)
+            cones = Cone{T}[nonneg(length(h))]
+            solver = Solvers.Solver{T}(; verbose = false, rescale, options...)
+            Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
+            Solvers.solve(solver)
+            return solver
+        end
+        for reduce in (true, false)
+            # 1000 x₁ + 2000 x₂ = 1000 and 2 x₁ + 4 x₂ = 3, where the third column is dependent
+            (A, b, G) = (T[1000 2000 0; 2 4 0], T[1000, 3], T[0 0 0])
+            solver = solve_model(zeros(T, 3), A, b, G, T[1]; reduce)
+            @test Solvers.get_status(solver) == Solvers.PrimalInconsistent
+            y = Solvers.get_y(solver)
+            @test y / y[1] ≈ T[1, -500]
+            @test dot(b, y) < 0
+            @test Solvers.get_dual_obj(solver) ≈ -dot(b, y)
+            @test iszero(Solvers.get_z(solver))
+
+            # the same equalities in the dual, where the last primal equality is dependent
+            (A2, G2) = (T[0 0; 1000 2; 0 0], T[2000 4])
+            solver = solve_model(b, A2, zeros(T, 3), G2, T[1]; reduce)
+            @test Solvers.get_status(solver) == Solvers.DualInconsistent
+            x = Solvers.get_x(solver)
+            @test x / x[1] ≈ T[1, -500]
+            @test dot(b, x) < 0
+            @test Solvers.get_primal_obj(solver) ≈ dot(b, x)
+            @test iszero(Solvers.get_s(solver))
+
+            # 0.1 x₁ + 0.7 x₂ = 0.1 and 0.3 x₁ + 2.1 x₂ = 0.3 + d, where the certificate has rounding
+            # errors that are not small enough relative to d
+            A = T[0.1 0.7; 0.3 2.1]
+            for (d, status) in (
+                (1, Solvers.PrimalInconsistent),
+                (1e-5, Solvers.NearPrimalInfeasible),
+                (1e-10, Solvers.NearPrimalIllPosed),
+            )
+                solver = solve_model(zeros(T, 2), A, T[0.1, 0.3 + d], T[-1 0], T[1]; reduce)
+                @test Solvers.get_status(solver) == status
+                y = Solvers.get_y(solver)
+                @test y / y[2] ≈ T[-3, 1]
+            end
+        end
     end
 
     @testset "dependent dual equalities, G a multiple of I" begin
