@@ -64,10 +64,9 @@ function Solvers.solve_system(s::InaccurateSystemSolver, solver::Solvers.Solver,
     return sol
 end
 
-# system solver that fails in the second iteration, with an exception if throws is true
+# system solver that fails in the second iteration
 struct FailingLHSSystemSolver{T <: Real} <: Solvers.SystemSolver{T}
     syssolver::Solvers.SystemSolver{T}
-    throws::Bool
 end
 
 function Solvers.load(s::FailingLHSSystemSolver, solver::Solvers.Solver)
@@ -76,9 +75,7 @@ function Solvers.load(s::FailingLHSSystemSolver, solver::Solvers.Solver)
 end
 
 function Solvers.update_lhs(s::FailingLHSSystemSolver, solver::Solvers.Solver)
-    solver.num_iters < 1 && return Solvers.update_lhs(s.syssolver, solver)
-    s.throws && throw(SingularException(1))
-    return false
+    return Solvers.update_lhs(s.syssolver, solver) && solver.num_iters < 1
 end
 
 function Solvers.solve_system(s::FailingLHSSystemSolver, solver::Solvers.Solver, sol, rhs)
@@ -430,6 +427,16 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 @test (A + shift * I) * x ≈ b
             end
         end
+
+        @testset "singular sparse matrix after the shift" begin
+            for (cache, shift) in (
+                (Hypatia.UMFPACKNonSymCache{Float64}(), sqrt(eps())),
+                (Hypatia.CHOLMODSymCache{Float64}(), 1e-4),
+            )
+                @test !Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [0, -shift]))
+                @test Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [1, -shift]))
+            end
+        end
     end
 
     @testset "UniformScaling and LinearMap data" begin
@@ -650,11 +657,8 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
         (c, A, G) = (T[1, 0, 0, 0], T[0 1 1 1], -one(T) * I)
         model = Hypatia.Models.Model{T}(c, A, T[6], G, zeros(T, 4), cones)
-        for stepper in (Solvers.CombinedStepper{T}(), Solvers.PredOrCentStepper{T}()),
-            throws in (false, true)
-
-            syssolver =
-                FailingLHSSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), throws)
+        for stepper in (Solvers.CombinedStepper{T}(), Solvers.PredOrCentStepper{T}())
+            syssolver = FailingLHSSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}())
             solver =
                 Solvers.Solver{T}(; verbose = false, near_factor = 1, stepper, syssolver)
             Solvers.load(solver, model)
@@ -678,6 +682,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             Cones.load_point(cone, point)
             @test Cones.is_feas(cone)
             @test all(isnan, Cones.inv_hess_prod!(zero(point), Cones.grad(cone), cone))
+            @test all(isnan, Cones.inv_hess(cone))
             @test !Cones.check_numerics(cone)
         end
     end

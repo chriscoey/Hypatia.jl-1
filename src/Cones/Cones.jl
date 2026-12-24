@@ -121,7 +121,8 @@ function update_hess end
 $(SIGNATURES)
 
 The inverse Hessian (symmetric positive definite) of the cone's barrier function
-at the currently-loaded primal point.
+at the currently-loaded primal point. Its entries are NaN if the Hessian cannot be
+factorized.
 """
 function inv_hess(cone::Cone)
     cone.inv_hess_updated && return cone.inv_hess
@@ -145,7 +146,7 @@ $(SIGNATURES)
 
 Compute the product of the inverse Hessian of the cone's barrier function at the
 currently-loaded primal point with a vector or array, in-place. The product is NaN if the
-Hessian cannot be factorized, and a solve then rejects the point.
+Hessian cannot be factorized.
 """
 function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Cone)
     update_hess_fact(cone) || return fill!(prod, NaN)
@@ -496,8 +497,8 @@ end
 
 function update_inv_hess(cone::Cone)
     isdefined(cone, :inv_hess) || alloc_inv_hess!(cone)
-    update_hess_fact(cone)
-    inv_fact!(cone.inv_hess.data, cone.hess_fact)
+    Hi = cone.inv_hess.data
+    update_hess_fact(cone) ? inv_fact!(Hi, cone.hess_fact) : fill!(Hi, NaN)
     cone.inv_hess_updated = true
     return cone.inv_hess
 end
