@@ -12,3 +12,23 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with: {version: '1'}
       - run: bash scratch/search/mutants.sh
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: {HYPATIA_TEST_FILES: "native"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: |
+          julia -e 'using Pkg; Pkg.add(PackageSpec(name="JuliaFormatter", version="2")); using JuliaFormatter; for f in ["src/Solvers/search.jl", "src/Solvers/steppers/combined.jl", "src/Solvers/steppers/predorcent.jl", "src/Cones/Cones.jl", "src/Cones/nonnegative.jl", "src/Cones/possemideftrisparse/chordalimpl.jl", "test/cone.jl", "test/runnativetests.jl", "benchmarks/stepper/run.jl", "benchmarks/stepper/analyze.jl"]; format(f); end'
+          git diff --exit-code

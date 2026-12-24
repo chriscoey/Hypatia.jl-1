@@ -974,7 +974,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
 
     @testset "step search, $T" for T in all_reals
         # solver at the initial point for minimizing 0 over nonnegative rows
-        function initial_solver(dims::Vector{Int})
+        function initial_solver(dims)
             q = sum(dims)
             cones = Cone{T}[Cones.Nonnegative{T}(dim) for dim in dims]
             data = (zeros(T, 1), zeros(T, 0, 1), T[], ones(T, q, 1), ones(T, q))
@@ -1011,7 +1011,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test Solvers.search_alpha(point, model, stepper) == alphas[1]
 
         # proximity of a point with s = 1, τ = 1 and mean product 1
-        function is_accepted(dims::Vector{Int}, z::Vector{T}, kap::T)
+        function is_accepted(dims, z, kap)
             solver = initial_solver(dims)
             cand = solver.stepper.temp
             foreach(s_k -> s_k .= 1, cand.primal_views)
@@ -1022,7 +1022,9 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
         # the partition of the rows into cones does not matter
         z = T[fill(1.4, 8); fill(0.6, 8)]
-        @test all(dims -> is_accepted(dims, z, one(T)), ([16], [8, 8], [4, 12], fill(1, 16)))
+        for dims in ([16], [8, 8], [4, 12], fill(1, 16))
+            @test is_accepted(dims, z, one(T))
+        end
         # the proximity of each row and of τ and κ is below 1
         @test is_accepted([2], T[1.995, 0.005], one(T))
         @test is_accepted([2], T[0.5, 0.505], T(1.995))

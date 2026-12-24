@@ -125,7 +125,7 @@ hess_nz_idxs_col_tril(cone::Nonnegative, j::Int) = [j]
 inv_hess_nz_idxs_col(cone::Nonnegative, j::Int) = [j]
 inv_hess_nz_idxs_col_tril(cone::Nonnegative, j::Int) = [j]
 
-# the proximity of a product of cones is the largest one, and each row is a cone
+# each row is a cone, and the largest proximity counts
 function get_proxsqr(cone::Nonnegative{T}, irtmu::T) where {T <: Real}
     return maximum(
         abs2(si * zi * irtmu - 1) for (si, zi) in zip(cone.point, cone.dual_point)

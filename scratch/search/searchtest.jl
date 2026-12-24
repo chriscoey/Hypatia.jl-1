@@ -8,7 +8,7 @@ all_reals = [Float32, Float64, BigFloat]
 @testset "all" begin
     @testset "step search, $T" for T in all_reals
         # solver at the initial point for minimizing 0 over nonnegative rows
-        function initial_solver(dims::Vector{Int})
+        function initial_solver(dims)
             q = sum(dims)
             cones = Cone{T}[Cones.Nonnegative{T}(dim) for dim in dims]
             data = (zeros(T, 1), zeros(T, 0, 1), T[], ones(T, q, 1), ones(T, q))
@@ -45,7 +45,7 @@ all_reals = [Float32, Float64, BigFloat]
         @test Solvers.search_alpha(point, model, stepper) == alphas[1]
 
         # proximity of a point with s = 1, τ = 1 and mean product 1
-        function is_accepted(dims::Vector{Int}, z::Vector{T}, kap::T)
+        function is_accepted(dims, z, kap)
             solver = initial_solver(dims)
             cand = solver.stepper.temp
             foreach(s_k -> s_k .= 1, cand.primal_views)

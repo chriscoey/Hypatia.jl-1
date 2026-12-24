@@ -547,12 +547,8 @@ function check_numerics(
 end
 
 # compute squared proximity value for a cone
-# NOTE if cone is not primitive (eg nonnegative), sum and max proximities differ
-function get_proxsqr(
-    cone::Cone{T},
-    irtmu::T,
-    negtol::T = sqrt(eps(T)),
-) where {T <: Real}
+# NOTE for a product of cones (eg nonnegative), this is the largest value of the cones
+function get_proxsqr(cone::Cone{T}, irtmu::T, negtol::T = sqrt(eps(T))) where {T <: Real}
     g = grad(cone)
     vec1 = cone.vec1
     vec2 = cone.vec2

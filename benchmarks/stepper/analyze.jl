@@ -17,19 +17,9 @@ import BenchmarkProfiles
 
 keep_set = "various"
 
-enhancements = [
-    "basic",
-    "TOA",
-    "curve",
-    "comb",
-]
+enhancements = ["basic", "TOA", "curve", "comb"]
 
-compare_pairs = [
-    ["basic", "toa"],
-    ["toa", "curve"],
-    ["curve", "comb"],
-    ["basic", "comb"],
-]
+compare_pairs = [["basic", "toa"], ["toa", "curve"], ["curve", "comb"], ["basic", "comb"]]
 
 # geomean shifts
 time_shift = 1e-3
