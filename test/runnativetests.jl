@@ -678,6 +678,40 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test Solvers.get_status(solver) == Solvers.DualInfeasible
     end
 
+    @testset "ill-posedness is no reason to stop" begin
+        T = Float64
+        function get_solve_status(c, G, h, cone; options...)
+            (A, b) = (zeros(T, 0, length(c)), T[])
+            model = Hypatia.Models.Model{T}(c, A, b, G, h, Cone{T}[cone])
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false, options...)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            return Solvers.get_status(solver)
+        end
+
+        # maximize x₁ subject to 0 ≤ x₁ ≤ M x₂ and x₂ ≤ M, so tau is about 1 / M²
+        M = T(2)^20
+        lp = (T[-1, 0], T[1 -M; 0 1; -1 0], T[0, M, 0], Cones.Nonnegative{T}(3))
+        @test get_solve_status(lp...) == Solvers.Optimal
+
+        # [x 1; 1 0] is not positive semidefinite for any x, but nearly so if x is large
+        cone = Cones.PosSemidefTri{T, T}(3)
+        status = get_solve_status(T[0], T[-1; 0; 0;;], T[0, sqrt(T(2)), 0], cone)
+        @test !(status in (Solvers.Optimal, Solvers.NearOptimal))
+
+        # tau and kappa start at 1
+        for (options, status) in (
+            ((; iter_limit = 1), Solvers.IterationLimit),
+            ((; time_limit = 0), Solvers.TimeLimit),
+            ((; tol_slow = 1), Solvers.IllPosed),
+        )
+            options = (; options..., tol_illposed = 1, near_factor = 1)
+            @test get_solve_status(lp...; options...) == status
+        end
+        options = (; tol_slow = 1, tol_illposed = 1e-2, near_factor = 100)
+        @test get_solve_status(lp...; options...) == Solvers.NearIllPosed
+    end
+
     @testset "dependent dual equalities, G a multiple of I" begin
         # minimize x₁ subject to x₁ = 1, where x₂ is free with zero cost
         T = Float64
