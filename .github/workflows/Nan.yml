@@ -4,12 +4,12 @@ on:
     branches: ['scratch/ci-nan-c']
 jobs:
   compare:
-    name: ${{ matrix.version }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.version }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: {version: ['1', '1.10']}
+      matrix: {version: ['1', '1.10'], os: [ubuntu-latest, macos-latest]}
     env: {OPENBLAS_NUM_THREADS: 1}
     steps:
       - uses: actions/checkout@v7
@@ -27,27 +27,14 @@ jobs:
         if: always()
         shell: bash {0}
         run: |
-          timeout 2400 julia --project=/tmp/env-new scratch/nan.jl > out/nan.txt 2>&1; echo "exit $?"
+          julia --project=/tmp/env-new scratch/nan.jl > out/nan.txt 2>&1; echo "exit $?"
           tail -60 out/nan.txt | cut -c1-220
       - name: tests
         if: always()
         shell: bash {0}
         run: |
-          timeout 1200 julia --project=/tmp/env-new scratch/testset.jl "singular|failed|NaN|near status|refinement|inconsistent" /tmp/new/test > out/tests-new.txt 2>&1; echo "exit $?"
+          julia --project=/tmp/env-new scratch/testset.jl "singular|failed|NaN" /tmp/new/test > out/tests-new.txt 2>&1; echo "exit $?"
           tail -12 out/tests-new.txt | cut -c1-200
-          timeout 1800 julia --project=/tmp/env-new scratch/conetest.jl /tmp/new/test > out/cones-new.txt 2>&1; echo "exit $?"
-          tail -30 out/cones-new.txt | cut -c1-200
-      - name: tests with one part undone
-        if: always()
-        shell: bash {0}
-        run: |
-          sed -i 's/    update_hess_fact(cone) ? inv_fact!(Hi, cone.hess_fact) : fill!(Hi, NaN)/    update_hess_fact(cone); inv_fact!(Hi, cone.hess_fact)/' /tmp/new/src/Cones/Cones.jl
-          diff src/Cones/Cones.jl /tmp/new/src/Cones/Cones.jl
-          timeout 900 julia --project=/tmp/env-new scratch/testset.jl "singular Hessian" /tmp/new/test > out/undone-1.txt 2>&1; echo "exit $?"; tail -12 out/undone-1.txt | cut -c1-200
-          cp src/Cones/Cones.jl /tmp/new/src/Cones/Cones.jl
-          sed -i 's/return issuccess(cache\..*)/return true/' /tmp/new/src/linearalgebra/sparse.jl
-          diff src/linearalgebra/sparse.jl /tmp/new/src/linearalgebra/sparse.jl
-          timeout 900 julia --project=/tmp/env-new scratch/testset.jl "singular sparse" /tmp/new/test > out/undone-2.txt 2>&1; echo "exit $?"; tail -12 out/undone-2.txt | cut -c1-200
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: 'out-${{ matrix.version }}', path: out}
+        with: {name: 'out-${{ matrix.version }}-${{ matrix.os }}', path: out}

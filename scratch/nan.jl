@@ -71,3 +71,38 @@ for T in (Float32, Float64, BigFloat), sy in (T == Float64 ? (dense..., sparse_.
     println("singular ", join((T, nameof(sy), nameof(stepper), name, "use_dual $use_dual", r, s.num_iters), " | ")); flush(stdout)
 end
 foreach(println, sort(["$k => $v" for (k, v) in counts])); println("exceptions: ", num_bad)
+
+# solves that reuse the setup and the symbolic factorization of an earlier solve
+attempt(s) = with_logger(NullLogger()) do; redirect_stdout(devnull) do
+    try S.solve(s); string(s.status) catch e; global num_bad += 1; "THROWS " * first(replace(sprint(showerror, e), "\n" => " "), 90); end
+end; end
+again = Dict{String, Int}()
+for T in (Float32, Float64, BigFloat), sy in (T == Float64 ? (dense..., sparse_...) : dense), use_dual in (false, true)
+    for (name, cone) in (
+        ("equal matrices", Cones.LinMatrixIneq{T, T}(fill(Matrix{T}(I, 4, 4), 2); use_dual)),
+        ("one matrix 0", Cones.LinMatrixIneq{T, T}([Matrix{T}(I, 4, 4), zeros(T, 4, 4)]; use_dual)),
+        ("wsos 2 4", Cones.WSOSInterpEpiNormOne{T}(2, 4, fill(ones(T, 4, 1), 2); use_dual)),
+        ("wsos 3 2", Cones.WSOSInterpEpiNormOne{T}(3, 2, [ones(T, 2, 1)]; use_dual)))
+        AT[] = typemax(Int); s = S.Solver{T}(; verbose = false, syssolver = sy{T}()); CUR[] = s; S.load(s, singular(T, cone)); r = [attempt(s)]
+        for c in (2, 3); S.modify_c(s, T[c]); push!(r, attempt(s)); end
+        println("again ", join((T, nameof(sy), name, "use_dual $use_dual", join(r, ", ")), " | "))
+    end
+end
+# the first solve has no NaN, the others have
+for T in (Float32, Float64, BigFloat), sy in (T == Float64 ? (dense..., sparse_...) : dense), (name, model) in models(T), only in unique((0, 1, length(model.cones)))
+    AT[] = typemax(Int); ONLY[] = only; s = S.Solver{T}(; verbose = false, syssolver = sy{T}()); CUR[] = s; S.load(s, model); r = [attempt(s)]
+    AT[] = 0
+    for f in (2, 3); S.modify_c(s, f * model.c); push!(r, attempt(s)); end
+    any(startswith("THROWS"), r) && println("bad again: ", join((T, nameof(sy), name, "cone $only", join(r, ", ")), " | "))
+    key = join((T, nameof(sy), "again", r[2:end]...), " | "); again[key] = get(again, key, 0) + 1
+end
+foreach(println, sort(["$k => $v" for (k, v) in again])); println("exceptions: ", num_bad)
+# the LU cache alone
+for (name, A) in (("triangular", sparse([1, 2, 2, 3, 3], [1, 1, 2, 2, 3], [1.0, 2, 1, 1, 4], 3, 3)), ("full", sparse([2.0 1 1; 1 3 1; 1 1 4])), ("random 30", sprand(MersenneTwister(1), 30, 30, 0.1) + 1.0I))
+    N = copy(A); N.nzval .*= NaN; M = copy(A); M.nzval[end] = NaN
+    for (what, B) in (("all NaN", N), ("last entry NaN", M))
+        c = Hypatia.UMFPACKNonSymCache{Float64}(); r = Any[]
+        for X in (B, B, A, B, A); push!(r, try Hypatia.update_fact(c, X) catch e; sprint(showerror, e) end); end
+        println("cache ", name, ", ", what, ": ", join(r, ", "))
+    end
+end
