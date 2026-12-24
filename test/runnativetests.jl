@@ -64,6 +64,39 @@ function Solvers.solve_system(s::InaccurateSystemSolver, solver::Solvers.Solver,
     return sol
 end
 
+# stepper with a given function for the step
+struct StubStepper{T <: Real} <: Solvers.Stepper{T}
+    step::Function
+end
+
+Solvers.load(stepper::StubStepper, ::Solvers.Solver) = stepper
+Solvers.expect_improvement(::StubStepper) = true
+Solvers.step(stepper::StubStepper, solver::Solvers.Solver) = stepper.step(solver)
+
+# real number that cannot be converted to a float, to test an interrupted modification
+struct NoFloatReal <: Real end
+
+# system solver that fails in the second iteration, with an exception if throws is true
+struct FailingLHSSystemSolver{T <: Real} <: Solvers.SystemSolver{T}
+    syssolver::Solvers.SystemSolver{T}
+    throws::Bool
+end
+
+function Solvers.load(s::FailingLHSSystemSolver, solver::Solvers.Solver)
+    Solvers.load(s.syssolver, solver)
+    return s
+end
+
+function Solvers.update_lhs(s::FailingLHSSystemSolver, solver::Solvers.Solver)
+    solver.num_iters < 1 && return Solvers.update_lhs(s.syssolver, solver)
+    s.throws && throw(SingularException(1))
+    return false
+end
+
+function Solvers.solve_system(s::FailingLHSSystemSolver, solver::Solvers.Solver, sol, rhs)
+    return Solvers.solve_system(s.syssolver, solver, sol, rhs)
+end
+
 # system solver that cannot be loaded, to test an interrupted setup
 struct FailingSystemSolver{T <: Real} <: Solvers.QRCholSystemSolver{T} end
 
@@ -331,6 +364,73 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "queries without a result" begin
+        T = Float64
+        solver = Solvers.Solver{T}(verbose = false)
+        function test_no_result(status)
+            @test Solvers.get_status(solver) == status
+            @test !solver.has_result
+            @test isnan(Solvers.get_primal_obj(solver))
+            @test isnan(Solvers.get_dual_obj(solver))
+            message = "no result for the current model (status $status)"
+            for query in (Solvers.get_x, Solvers.get_y, Solvers.get_z, Solvers.get_s)
+                @test_throws message query(solver)
+            end
+        end
+        function test_no_solve(status)
+            test_no_result(status)
+            @test iszero(Solvers.get_num_iters(solver))
+            @test iszero(Solvers.get_solve_time(solver))
+        end
+        test_no_solve(Solvers.NotLoaded)
+
+        # minimize x subject to x ≥ 0, x = 1 and x = b₂
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}(T[1], T[1; 1;;], T[1, 1], T[-1;;], T[0], cones)
+        function solve_consistent()
+            Solvers.solve(solver)
+            @test solver.has_result
+            @test Solvers.get_x(solver) ≈ T[1]
+        end
+        Solvers.load(solver, model)
+        test_no_solve(Solvers.Loaded)
+        solve_consistent()
+        # an old result is not returned for modified data
+        for modify in (
+            () -> Solvers.modify_c(solver, T[2]),
+            () -> Solvers.modify_c(solver, [1], T[2]),
+            () -> Solvers.modify_b(solver, T[1, 1]),
+            () -> Solvers.modify_b(solver, [2], T[1]),
+            () -> Solvers.modify_h(solver, T[1]),
+            () -> Solvers.modify_h(solver, [1], T[1]),
+            () -> Solvers.modify_obj_offset(solver, T(1)),
+        )
+            modify()
+            test_no_solve(Solvers.Modified)
+            solve_consistent()
+        end
+        # a modification that fails keeps the result
+        @test_throws DimensionMismatch Solvers.modify_c(solver, T[])
+        @test_throws BoundsError Solvers.modify_h(solver, [2], T[0])
+        @test Solvers.get_x(solver) ≈ T[1]
+
+        # an exception in a step, and an iterate that is not a solution
+        Solvers.modify_h(solver, T[1])
+        solver.stepper = StubStepper{T}(solver -> error("step failed"))
+        @test_throws "step failed" Solvers.solve(solver)
+        test_no_result(Solvers.SolveCalled)
+        Solvers.modify_h(solver, T[1])
+        solver.stepper = StubStepper{T}(solver -> (solver.point.tau[] = 0; false))
+        Solvers.solve(solver)
+        test_no_result(Solvers.NumericalFailure)
+
+        Solvers.modify_b(solver, T[1, 2])
+        Solvers.solve(solver)
+        test_no_result(Solvers.PrimalInconsistent)
+        Solvers.load(solver, model)
+        test_no_solve(Solvers.Loaded)
+    end
+
     @testset "invalid options" begin
         T = Float64
         syssolver = Solvers.SymIndefDenseSystemSolver{T}()
@@ -345,6 +445,128 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         )
             @test_throws message Solvers.Solver{T}(; options...)
         end
+    end
+
+    @testset "sizes of the data" begin
+        T = Float64
+        cones = Cone{T}[Cones.Nonnegative{T}(1), Cones.EpiNormEucl{T}(2)]
+        (c, A, b, G, h) = (ones(T, 2), ones(T, 1, 2), T[1], ones(T, 3, 2), ones(T, 3))
+        for (data, message) in (
+            ((c, A', b, G, h), "`A` has size (2, 1) but `b` has length 1 and `c` has"),
+            ((c, I, b, G, h), "`A` has size (2, 2) but `b` has length 1 and `c` has"),
+            ((c, A, b, sparse(G'), h), "`G` has size (2, 3) but `h` has length 3"),
+            ((c, A, b, -I, h), "`G` has size (2, 2) but `h` has length 3"),
+            ((c, A, b, ones(T, 4, 2), ones(T, 4)), "cones sum to 3 but `h` has length 4"),
+        )
+            err = @test_throws DimensionMismatch Hypatia.Models.Model{T}(data..., cones)
+            @test occursin(message, err.value.msg)
+        end
+    end
+
+    @testset "NaN or infinite data, $T" for T in all_reals
+        # minimize x₁ + 2x₂ subject to x₁ + x₂ = 1 and x ≥ 0
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        data = (; c = T[1, 2], A = T[1 1], b = T[1], G = T[-1 0; 0 -1], h = T[0, 0])
+        function load_model(options; obj_offset = zero(T), new_data...)
+            (; c, A, b, G, h) = merge(data, new_data)
+            model = Hypatia.Models.Model{T}(c, A, b, G, h, cones; obj_offset)
+            solver = Solvers.Solver{T}(; verbose = false, options...)
+            Solvers.load(solver, model)
+            return solver
+        end
+        # `names` are the data with NaN or infinite entries after the setup
+        function test_solve(solver, names)
+            Solvers.solve(solver)
+            is_good = isempty(names)
+            status = (is_good ? Solvers.Optimal : Solvers.NonfiniteData)
+            @test Solvers.get_status(solver) == status
+            @test Hypatia.Models.nonfinite_data(solver.model) == names
+            @test solver.has_result == is_good
+            return
+        end
+
+        sparse_options = (;
+            use_dense_model = false,
+            reduce = false,
+            syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
+        )
+        for options in ((;), (; rescale = false), sparse_options),
+            x in T[NaN, Inf, -Inf],
+            new_data in (
+                (; c = T[1, x]),
+                (; b = T[x]),
+                (; h = T[x, 0]),
+                (; obj_offset = x),
+                (; A = T[1 x]),
+                (; A = sparse(T[1 x])),
+                (; A = T[1, x]'),
+                (; G = T[-1 0; x -1]),
+                (; G = sparse(T[-1 0; x -1])'),
+                (; G = Diagonal(T[-1, x])),
+                (; G = x * I),
+                (; c = T[x, 1], G = T[-1 0; x -1]),
+            )
+
+            test_solve(load_model(options; new_data...), keys(new_data))
+        end
+
+        # linear operators that are converted to matrices
+        test_solve(load_model((;); A = LinearMaps.LinearMap(T[NaN 1])), (:A,))
+        test_solve(load_model((;); G = LinearMaps.LinearMap(T[-1 0; Inf -1])), (:G,))
+
+        # entries that are too large for T, unless rescaling makes them small enough
+        M = 2 * big(floatmax(T)) # infinite if T is BigFloat, which has no wider type
+        for new_data in (T == BigFloat ? () : ((; A = [M M]), (; G = -M * I)))
+            test_solve(load_model((; rescale = false); new_data...), keys(new_data))
+            square_data = map(X -> M * X, new_data)
+            test_solve(load_model((;); square_data...), keys(new_data))
+        end
+
+        # modified data, which can become too large when they are rescaled
+        small = (; c = T[1, 1e-4], A = T[1 1e-4], G = T[-1 0; 0 -1e-4])
+        solver = load_model((;); small...)
+        test_solve(solver, ())
+        for (modify, name, bad, good) in (
+            (Solvers.modify_c, :c, T[1, NaN], small.c),
+            (Solvers.modify_c, :c, T[1, floatmax(T)], small.c),
+            (Solvers.modify_b, :b, T[Inf], T[1]),
+            (Solvers.modify_h, :h, T[NaN, 0], T[0, 0]),
+            (Solvers.modify_obj_offset, :obj_offset, T(NaN), T(0)),
+        )
+            @test solver.reuse_setup
+            modify(solver, bad)
+            test_solve(solver, (name,))
+            modify(solver, good)
+            test_solve(solver, ())
+        end
+    end
+
+    @testset "vectors of any real type" begin
+        # minimize x₁ + 2x₂ + 3 subject to x₁ + x₂ = 1 and x ≥ 0
+        T = Float64
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        model =
+            Hypatia.Models.Model{T}(1:2, [1 1], [1], -I, spzeros(2), cones, obj_offset = 3)
+        solver = Solvers.Solver{T}(verbose = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_primal_obj(solver) ≈ 4 atol = 1e-6
+        # minimize 2x₁ + 3x₂ + 1 subject to x₁ + x₂ = 2 and x ≥ (0, 1)
+        Solvers.modify_c(solver, 2:3)
+        Solvers.modify_b(solver, [1], [2])
+        Solvers.modify_h(solver, [0, -1])
+        Solvers.modify_obj_offset(solver, 1)
+        Solvers.solve(solver)
+        @test Solvers.get_primal_obj(solver) ≈ 6 atol = 1e-6
+
+        # nothing is modified if there is an error
+        @test_throws DimensionMismatch Solvers.modify_b(solver, T[])
+        @test_throws DimensionMismatch Solvers.modify_h(solver, [2], [1, 0])
+        @test_throws BoundsError Solvers.modify_h(solver, [2, 3], [1, 0])
+        @test_throws MethodError Solvers.modify_c(solver, Real[1, NoFloatReal()])
+        orig_model = solver.orig_model
+        @test orig_model.c == 2:3 && orig_model.b == [2] && orig_model.h == [0, -1]
+        @test Solvers.get_status(solver) == Solvers.Optimal
     end
 
     @testset "equalities without variables" begin
@@ -403,7 +625,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             (nonsingular, singular) = (matrix(4), matrix(0))
             b = [1.0, 3, 5]
             for A in (singular, nonsingular, singular, singular, nonsingular)
-                Hypatia.update_fact(cache, A)
+                @test Hypatia.update_fact(cache, A)
                 x = Hypatia.inv_prod(cache, zeros(3), A, b)
                 shift = (A === singular ? sqrt(eps()) : 0.0)
                 @test (A + shift * I) * x ≈ b
@@ -469,6 +691,27 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status
+        end
+    end
+
+    @testset "reason for stopping with a near status" begin
+        # minimize the norm of x subject to sum(x) = 6
+        T = Float64
+        cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
+        (c, A, G) = (T[1, 0, 0, 0], T[0 1 1 1], -one(T) * I)
+        model = Hypatia.Models.Model{T}(c, A, T[6], G, zeros(T, 4), cones)
+        for (near_factor, status) in (
+            (1, r"IterationLimit after 1 iterations and [0-9.]+ seconds"),
+            (1e12, r"NearOptimal after 1 .* seconds \(stopped by IterationLimit\)"),
+        )
+            solver = Solvers.Solver{T}(; iter_limit = 1, near_factor)
+            Solvers.load(solver, model)
+            output = mktemp() do path, io
+                redirect_stdout(() -> Solvers.solve(solver), io)
+                close(io)
+                return read(path, String)
+            end
+            @test occursin("status is " * status * "\n", output)
         end
     end
 
@@ -596,10 +839,47 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), spoil!)
             solver = Solvers.Solver{T}(; verbose = false, stepper = stepper(), syssolver)
             Solvers.load(solver, model())
-            @test_logs (:warn, r"NaN") Solvers.solve(solver)
+            Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.NumericalFailure
             @test Solvers.get_num_iters(solver) == 0
             @test all(isfinite, Solvers.get_x(solver))
+        end
+    end
+
+    @testset "failed factorization of the linear system, $T" for T in all_reals
+        # minimize the norm of x subject to sum(x) = 6
+        cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
+        (c, A, G) = (T[1, 0, 0, 0], T[0 1 1 1], -one(T) * I)
+        model = Hypatia.Models.Model{T}(c, A, T[6], G, zeros(T, 4), cones)
+        for stepper in (Solvers.CombinedStepper{T}(), Solvers.PredOrCentStepper{T}()),
+            throws in (false, true)
+
+            syssolver =
+                FailingLHSSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), throws)
+            solver =
+                Solvers.Solver{T}(; verbose = false, near_factor = 1, stepper, syssolver)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.NumericalFailure
+            @test Solvers.get_num_iters(solver) == 1
+            @test all(isfinite, Solvers.get_x(solver))
+        end
+    end
+
+    @testset "singular Hessian of a cone, $T" for T in all_reals
+        # the barriers depend only on sums of some variables, and the entries of the Hessians at
+        # the initial points are powers of 4, for which the factorizations have no rounding
+        for cone in (
+            Cones.LinMatrixIneq{T, T}(fill(Matrix{T}(I, 4, 4), 2)),
+            Cones.WSOSInterpEpiNormOne{T}(2, 4, fill(ones(T, 4, 1), 2)),
+        )
+            Cones.setup_data!(cone)
+            point = zeros(T, Cones.dimension(cone))
+            Cones.set_initial_point!(point, cone)
+            Cones.load_point(cone, point)
+            @test Cones.is_feas(cone)
+            @test all(isnan, Cones.inv_hess_prod!(zero(point), Cones.grad(cone), cone))
+            @test !Cones.check_numerics(cone)
         end
     end
 
