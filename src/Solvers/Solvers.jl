@@ -725,6 +725,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         solver.verbose && print_iteration(stepper, solver)
 
         status = convergence_status(solver)
+        isnothing(status) && (status = illposed_status(solver))
         isnothing(status) || return status
         solver.num_iters == solver.iter_limit && return IterationLimit
         time() - solver.solve_time >= solver.time_limit && return TimeLimit
