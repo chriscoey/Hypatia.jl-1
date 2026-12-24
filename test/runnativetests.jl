@@ -705,6 +705,29 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "near tolerances" begin
+        # minimize x subject to x ≥ 10, stopped at the initial point, where the objective values
+        # are 13 and 3 and the relative residual is 0.3; a tolerance that is large always holds
+        T = Float32
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1;;], T[-10], cones)
+        for (options, status) in (
+            ((;), Solvers.IterationLimit),
+            ((; tol_abs_opt = 100), Solvers.IterationLimit), # because of tol_feas
+            ((; tol_feas = 1), Solvers.IterationLimit), # tol_rel_opt
+            (
+                (; tol_feas = 1, tol_rel_opt = 1e-6, tol_abs_opt = 1e-2),
+                Solvers.IterationLimit,
+            ),
+            ((; tol_feas = 1, tol_abs_opt = 100), Solvers.Optimal),
+        )
+            solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0, options...)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == status
+        end
+    end
+
     @testset "interior points close to zero" begin
         # maximize x₁ subject to 0 ≤ x₁ ≤ M x₂ and x₂ ≤ M, where the point becomes small since it
         # is scaled by tau, which is about 1 / M²
