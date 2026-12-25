@@ -28,6 +28,8 @@ for v in $ARMS; do
     dw) sha=b9cd185bb771fec48dcc553694739753727f5646;;
     di) sha=3ef7a61c36084df40edd64d2f66474e58b608821;;
     de) sha=868d33df6d3619328eae493151ea8afc6cca4b4e;;
+    df) sha=54e97b791f50cd91c19aa063bc1c44b4cf2fe1f8;;
+    ms) sha=2a1fd587c8f302ac707c5641fe82d17b61036d7d;;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
     r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;
