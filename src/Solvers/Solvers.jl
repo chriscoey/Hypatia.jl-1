@@ -101,13 +101,12 @@ end
     x_norm_res_t::T # residuals as a certificate, without c, b and h
     y_norm_res_t::T
     z_norm_res_t::T
-    tau_feas::T
+    norm_res_t::T # largest entry of the residual of the embedding
 
     # of the solution, which is the point divided by tau
     primal_obj::T
     dual_obj::T
     gap::T
-    worst_norm_res::T # largest residual
     x_feas::T # residuals relative to the magnitudes of c, b and h
     y_feas::T
     z_feas::T
@@ -151,9 +150,10 @@ does not change. The values used are printed above the iteration log.
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
     that depend on `p`.
-  - `tol_slow::Real = 1e-3`: an iteration is slow if the largest relative
-    improvement in the residuals and the complementarity gap `mu` of the homogeneous
-    embedding is below this value. Three consecutive slow iterations stop the solve.
+  - `tol_slow::Real = 1e-3`: an iteration is slow if the quantity that still has to
+    fall decreases by less than this value, relative to itself: the residual of the
+    homogeneous embedding or, once `tol_feas` is satisfied, the complementarity gap `mu`.
+    Three consecutive slow iterations stop the solve.
   - `near_factor`: factor, at least 1, by which the tolerances for optimality,
     infeasibility and ill-posedness are multiplied to check for near convergence (statuses
     such as `NearOptimal`) when the solve stops early because of slow progress, a limit, or
@@ -752,7 +752,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
 
         if expect_improvement(stepper)
             # the initial iterate counts as slow
-            is_slow = isnothing(prev) || improvement(prev, curr) < solver.tol_slow
+            is_slow = isnothing(prev) || !(improvement(solver, prev, curr) >= solver.tol_slow)
             num_slow = (is_slow ? num_slow + 1 : 0)
             num_slow == 3 && return SlowProgress
         end
@@ -760,7 +760,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
 
         # the direction is added to the point, so undo the division of the residuals by tau
         solver.res_norm_cutoff =
-            T(1e-4) * max(point.tau[] * curr.worst_norm_res, curr.tau_feas)
+            T(1e-4) * curr.norm_res_t
         solver.worst_dir_res = 0
 
         step(stepper, solver) || return NumericalFailure
@@ -828,11 +828,10 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
         x_norm_res_t,
         y_norm_res_t,
         z_norm_res_t,
-        tau_feas = abs(solver.tau_residual),
         primal_obj = primal_obj_t / tau / obj_scale + model.obj_offset,
         dual_obj = dual_obj_t / tau / obj_scale + model.obj_offset,
         gap = dot(point.z, point.s) / tau / tau,
-        worst_norm_res = max(x_norm_res, y_norm_res, z_norm_res),
+        norm_res_t = max(tau * max(x_norm_res, y_norm_res, z_norm_res), abs(solver.tau_residual)),
         x_feas = x_norm_res * x_scale,
         y_feas = y_norm_res * y_scale,
         z_feas = z_norm_res * z_scale,
@@ -841,16 +840,12 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
     return measures
 end
 
-# largest relative decrease from one iterate to the next, including in mu since the residuals
-# can be zero or proportional to tau at every iterate of an infeasible or unbounded model
-function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
-    improv = zero(T)
-    for name in (:x_feas, :y_feas, :z_feas, :tau_feas, :mu)
-        (prev_val, curr_val) = (getfield(prev, name), getfield(curr, name))
-        (isnan(prev_val) || isnan(curr_val)) && continue
-        improv = max(improv, (prev_val - curr_val) / (abs(prev_val) + eps(T)))
-    end
-    return improv
+# relative decrease of the quantity that still has to fall: the residual of the embedding if the
+# iterate is not feasible yet, else the target of the path. No status can be proved without it
+function improvement(solver::Solver{T}, prev::Measures{T}, curr::Measures{T}) where {T <: Real}
+    is_feasible = (max(curr.x_feas, curr.y_feas, curr.z_feas) <= solver.tol_feas)
+    (prev_val, curr_val) = is_feasible ? (prev.mu, curr.mu) : (prev.norm_res_t, curr.norm_res_t)
+    return (prev_val - curr_val) / prev_val
 end
 
 # status if the current iterate is an optimal solution or a certificate of infeasibility,
