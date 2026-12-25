@@ -9,7 +9,7 @@ struct Quiet <: Test.AbstractTestSet; res::Vector{Any}; end
 Quiet(::AbstractString; kw...) = Quiet(Any[])
 Test.record(q::Quiet, x) = (push!(q.res, x); x)
 Test.finish(q::Quiet) = q
-cfgs = ("default" => () -> (;), "noreduce" => () -> (; reduce = false), "norescale" => () -> (; rescale = false), "symindef" => () -> (; syssolver = S.SymIndefDenseSystemSolver{T}()))
+cfgs = ("default" => () -> (;), (hasfield(S.Solver{T}, :reduce) ? ["noreduce" => () -> (; reduce = false)] : [])..., "norescale" => () -> (; rescale = false), "symindef" => () -> (; syssolver = S.SymIndefDenseSystemSolver{T}()))
 for (cn, cfg) in cfgs, relax in (10, 1), nm in names_
     T == BigFloat && cn != "default" && continue
     Random.seed!(1); s = S.Solver{T}(; verbose = false, default_tol_relax = T(relax), cfg()...); res = Any[]

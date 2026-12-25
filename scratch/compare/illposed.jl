@@ -33,7 +33,7 @@ for k in 1:8 # maximize x1 with x_i <= 100 x_(i+1): the optimal value is 100^k
 end
 T = getfield(Main, Symbol(ARGS[1])); limit = parse(Int, ARGS[2]); io = open(ARGS[3], "w")
 include(joinpath(@__DIR__, "check.jl")); io2 = open(ARGS[end] * ".tsv", "w")
-sys = (("default", (;)), ("noreduce", (; reduce = false)), ("symindef", (; syssolver = S.SymIndefDenseSystemSolver{T}())))
+sys = (("default", (;)), (hasfield(S.Solver{T}, :reduce) ? [("noreduce", (; reduce = false))] : [])..., ("symindef", (; syssolver = S.SymIndefDenseSystemSolver{T}())))
 for (name, e, f) in probs, resc in (true, false), relax in (1, 10), (sn, kw) in sys
     s = S.Solver{T}(; verbose = false, rescale = resc, default_tol_relax = T(relax), iter_limit = limit, kw...)
     (c, A, b, G, h, K) = f(T)

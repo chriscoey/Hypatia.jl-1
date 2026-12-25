@@ -1,13 +1,13 @@
 name: Compare statuses
 on:
   push:
-    branches: ['scratch/ci-status-11']
+    branches: ['scratch/ci-status-12']
 env:
   # E: each status is proved in the solver's model, ill-posed only at the end; from E: S checks for ill-posed models at each iteration, L1 and L2 test the
   # recovered result on the loaded model if the iterate passes, L1 only certificates; D is L1 without a test of the iterate for certificates;
   # F: E and the residual of a certificate of infeasibility is at most tol_feas times its largest entry, FL is F and L1, R is F with one step of refinement for the certificates of inconsistent equalities
   # H is FL without the ratio test on the loaded model; U is F with the scaling of the whole embedding, V is U with plain tests in its units
-  ALL: master=2a1fd587 F=62e33266 H=d4837c7a U=8aa22553 X=1ac5459e C=702811428bc87ae1e135efe6223ea55fb09748df W=b9cd185bb771fec48dcc553694739753727f5646 S=3ef7a61c36084df40edd64d2f66474e58b608821 Z=868d33df6d3619328eae493151ea8afc6cca4b4e
+  ALL: master=2a1fd587 F=62e33266 H=d4837c7a U=8aa22553 X=1ac5459e C=702811428bc87ae1e135efe6223ea55fb09748df W=b9cd185bb771fec48dcc553694739753727f5646 S=3ef7a61c36084df40edd64d2f66474e58b608821 Z=868d33df6d3619328eae493151ea8afc6cca4b4e Y=54e97b791f50cd91c19aa063bc1c44b4cf2fe1f8
 jobs:
   compare:
     name: ${{ matrix.j.name }}
@@ -17,11 +17,21 @@ jobs:
       fail-fast: false
       matrix:
         j: # the parts <group>-1, <group>-2 are put together at the end
-          - {name: native64-1, run: "native.jl . Float64 1/2", versions: "master C Z"}
-          - {name: native64-2, run: "native.jl . Float64 2/2", versions: "master C Z"}
-          - {name: native32-1, run: "native.jl . Float32 1/2", versions: "master C Z"}
-          - {name: native32-2, run: "native.jl . Float32 2/2", versions: "master C Z"}
-          - {name: nativebig-1, run: "native.jl . BigFloat 1/1", versions: "master C Z"}
+          - {name: large64-1, run: "large.jl Float64", versions: "master Y"}
+          - {name: large32-1, run: "large.jl Float32", versions: "master Y"}
+          - {name: ill64-1, run: "illposed.jl Float64 300", versions: "master Y"}
+          - {name: ill32-1, run: "illposed.jl Float32 300", versions: "master Y"}
+          - {name: neardep32-1, run: "neardep.jl Float32", versions: "master Y"}
+          - {name: native64-1, run: "native.jl . Float64 1/2", versions: "master Y"}
+          - {name: native64-2, run: "native.jl . Float64 2/2", versions: "master Y"}
+          - {name: unit64-1, run: "unit.jl Float64", versions: "master Y"}
+          - {name: unit32-1, run: "unit.jl Float32", versions: "master Y"}
+          - {name: struct64-1, run: "structured.jl Float64", versions: "master Y"}
+          - {name: struct32-1, run: "structured.jl Float32", versions: "master Y"}
+          - {name: known64-1, run: "known.jl Float64 1:5", versions: "master Y"}
+          - {name: known64-2, run: "known.jl Float64 6:10", versions: "master Y"}
+          - {name: known32-1, run: "known.jl Float32 1:5", versions: "master Y"}
+          - {name: known32-2, run: "known.jl Float32 6:10", versions: "master Y"}
     env: {OPENBLAS_NUM_THREADS: 1, NAMES: "${{ matrix.j.versions || 'E F L1 L2 FL D' }}"}
     steps:
       - uses: actions/checkout@v7
