@@ -225,10 +225,11 @@ function preprocess_equalities(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# Whether the columns of M = vcat(Ms...) are certainly independent. This is much faster than a
-# pivoted QR factorization of M, which is needed only if some columns are nearly dependent.
-# Reducing the diagonal D of M'M by a factor 1 - δ, where δ bounds the rounding errors, leaves
-# a positive definite matrix if and only if the singular values of M D^(-1/2) exceed √δ.
+# Whether the columns of M = vcat(Ms...) are clearly independent. Let D be the diagonal of M'M.
+# Then M'M - δD is positive definite if and only if the singular values of M D^(-1/2), whose columns
+# have length 1, are above √δ. Here δ is larger than the usual rounding errors. The Cholesky
+# factorization is much faster than a pivoted QR factorization of M, which is needed only if some
+# columns are nearly dependent.
 function has_independent_columns(Ms::AbstractMatrix{T}...) where {T <: Real}
     (m, n) = (sum(size(M, 1) for M in Ms), size(first(Ms), 2))
     iszero(n) && return true
