@@ -515,7 +515,7 @@ end
             status = (is_good ? Solvers.Optimal : Solvers.NonfiniteData)
             @test Solvers.get_status(solver) == status
             @test Hypatia.Models.nonfinite_data(solver.model) == names
-            @test solver.has_result == is_good
+            @test Solvers.has_result(solver) == is_good
             return
         end
 
