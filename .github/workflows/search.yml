@@ -1,7 +1,7 @@
 name: Step search
 on:
   push:
-    branches: ['scratch/ci-search-15']
+    branches: ['scratch/ci-search-16']
 jobs:
   quick:
     name: ${{ matrix.s.n }}
