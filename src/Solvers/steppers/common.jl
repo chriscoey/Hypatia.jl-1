@@ -75,6 +75,31 @@ function update_rhs_predadj_k(
 end
 
 # update the RHS for centering direction
+# weight of a cone in the centering direction, from its squared proximity and the largest one:
+# the derivative of r / (1 - r), relative to the largest one, so that the sum of r / (1 - r)
+# decreases along the direction, whereas the cones far from the path could otherwise get farther
+cent_weight(r::T, max_r::T) where {T <: Real} = (USE_WEIGHTS ? abs2((1 - max_r) / (1 - r)) : one(T))
+
+function update_rhs_cent(
+    solver::Solver{T},
+    rhs::Point{T},
+    searcher::StepSearcher{T},
+) where {T <: Real}
+    update_rhs_cent(solver, rhs)
+    max_r = abs2(searcher.prox)
+    for (k, cone_k) in enumerate(solver.model.cones)
+        rhs_k = rhs.s_views[k]
+        if cone_k isa Cones.Nonnegative
+            (s_k, z_k) = (solver.point.primal_views[k], solver.point.dual_views[k])
+            @. rhs_k *= cent_weight(abs2(s_k * z_k / solver.mu - 1), max_r)
+        else
+            rhs_k .*= cent_weight(searcher.proxsqrs[k], max_r)
+        end
+    end
+    rhs.kap[] *= cent_weight(searcher.taukap_proxsqr, max_r)
+    return rhs
+end
+
 function update_rhs_cent(solver::Solver{T}, rhs::Point{T}) where {T <: Real}
     rhs.x .= 0
     rhs.y .= 0

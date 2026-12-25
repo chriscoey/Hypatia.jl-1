@@ -21,8 +21,8 @@ mutable struct CombinedStepper{T <: Real} <: Stepper{T}
     refinement::Refinement{T}
 
     searcher::StepSearcher{T}
-    cent_only::Bool
-    unadj_only::Bool
+    # the target of the path, which the residuals are proportional to
+    path_mu::T
 
     CombinedStepper{T}() where {T <: Real} = new{T}()
 end
@@ -41,8 +41,6 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     stepper.refinement = Refinement{T}(length(stepper.rhs.vec), solver.max_ref_steps)
 
     stepper.searcher = StepSearcher{T}(model)
-    stepper.unadj_only = stepper.cent_only = false
-
     return stepper
 end
 
@@ -64,7 +62,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     end
 
     # calculate centering direction and adjustment
-    solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs)
+    solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs, stepper.searcher)
     solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
     has_dir || return false
     copyto!(dir_cent.vec, dir.vec)
@@ -83,39 +81,19 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     has_dir || return false
     copyto!(dir_predadj.vec, dir.vec)
 
-    # search with combined directions and adjustments
-    stepper.unadj_only = stepper.cent_only = false
+    # search along one curve, which tends to a centering step as the step length goes to zero
+    stepper.path_mu = solver.mu
     solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
-
     if iszero(alpha)
-        # recover
-        solver.verbose && println("trying combined without adjustment")
-        stepper.unadj_only = true
-        solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
-
-        if iszero(alpha)
-            solver.verbose && println("trying centering with adjustment")
-            stepper.cent_only = true
-            stepper.unadj_only = false
-            solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
-
-            if iszero(alpha)
-                solver.verbose && println("trying centering without adjustment")
-                stepper.unadj_only = true
-                solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
-
-                if iszero(alpha)
-                    solver.verbose && println("cannot step in centering direction")
-                    stepper.prev_alpha = alpha
-                    return false
-                end
-            end
-        end
+        solver.verbose && println("no step length is acceptable")
+        stepper.prev_alpha = alpha
+        return false
     end
 
     # step
     update_stepper_points(alpha, point, stepper, false)
     stepper.prev_alpha = alpha
+    solver.mu = (1 - alpha) * stepper.path_mu
 
     return true
 end
@@ -128,71 +106,40 @@ function update_stepper_points(
     stepper::CombinedStepper{T},
     ztsk_only::Bool,
 ) where {T <: Real}
+    # part of the centering direction: near 1 - alpha for long steps, and going to zero more
+    # slowly than alpha for short ones
+    cent = (1 - alpha) * sqrt(alpha)
     if ztsk_only
         cand = stepper.temp.ztsk
         copyto!(cand, point.ztsk)
-        dir_cent = stepper.dir_cent.ztsk
-        dir_pred = stepper.dir_pred.ztsk
+        (dir_cent, dir_centadj) = (stepper.dir_cent.ztsk, stepper.dir_centadj.ztsk)
+        (dir_pred, dir_predadj) = (stepper.dir_pred.ztsk, stepper.dir_predadj.ztsk)
     else
         # views of the whole vectors have the same type as the ztsk views
         @views begin
             cand = point.vec[1:end]
-            dir_cent = stepper.dir_cent.vec[1:end]
-            dir_pred = stepper.dir_pred.vec[1:end]
+            (dir_cent, dir_centadj) = (stepper.dir_cent.vec[1:end], stepper.dir_centadj.vec[1:end])
+            (dir_pred, dir_predadj) = (stepper.dir_pred.vec[1:end], stepper.dir_predadj.vec[1:end])
         end
     end
-
-    if stepper.unadj_only
-        # no adjustment
-        if stepper.cent_only
-            # centering
-            @. cand += alpha * dir_cent
-        else
-            # combined
-            alpha_m1 = 1 - alpha
-            @. cand += alpha * dir_pred + alpha_m1 * dir_cent
-        end
-    else
-        # adjustment
-        @views dir_centadj =
-            (ztsk_only ? stepper.dir_centadj.ztsk : stepper.dir_centadj.vec[1:end])
-        alpha_sqr = abs2(alpha)
-        if stepper.cent_only
-            # centering
-            @. cand += alpha * dir_cent + alpha_sqr * dir_centadj
-        else
-            # combined
-            @views dir_predadj =
-                (ztsk_only ? stepper.dir_predadj.ztsk : stepper.dir_predadj.vec[1:end])
-            alpha_m1 = 1 - alpha
-            alpha_m1sqr = abs2(alpha_m1)
-            @. cand +=
-                alpha * dir_pred +
-                alpha_sqr * dir_predadj +
-                alpha_m1 * dir_cent +
-                alpha_m1sqr * dir_centadj
-        end
-    end
-
+    @. cand +=
+        alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent + cent^2 * dir_centadj
     return
 end
 
-# start with a slightly longer step than the last one, except for centering, for which a full step
-# is best near the central path
-function start_sched(stepper::CombinedStepper)
-    return (stepper.cent_only ? 1 : max(1, stepper.searcher.prev_sched - 2))
-end
+# start with a slightly longer step than the last one
+start_sched(stepper::CombinedStepper) = max(1, stepper.searcher.prev_sched - 2)
+
+# point and target of the path to check
+is_acceptable(model::Models.Model{T}, stepper::CombinedStepper{T}, alpha::T) where {T <: Real} =
+    is_near_path(model, stepper, (1 - alpha) * stepper.path_mu)
 
 function print_header_more(stepper::CombinedStepper, solver::Solver)
     @printf("%5s %9s", "step", "alpha")
 end
 
 function print_iteration_more(stepper::CombinedStepper, solver::Solver)
-    if stepper.cent_only
-        step = (stepper.unadj_only ? "cent" : "ce-a")
-    else
-        step = (stepper.unadj_only ? "comb" : "co-a")
-    end
+    step = "comb"
     @printf("%5s %9.2e", step, stepper.prev_alpha)
     return
 end
