@@ -10,8 +10,12 @@ num = parse(Int, ENV["INSTANCE"])
 (model_type, example, inst) = insts[num]
 ex_type = first(test_insts[model_type][example]){Float64}
 run(options, verbose) = Examples.run_instance(ex_type, inst...; default_options = (; verbose, iter_limit = 400, options...), test = false, verbose = false)
-variants = ["default" => (;), "norescale" => (; rescale = false)]
-num == 145 && append!(variants, ["noreduce symindef" => (; reduce = false, syssolver = S.SymIndefDenseSystemSolver{Float64}())])
+T = Float64
+variants = [
+    "default" => (;),
+    "noreduce qrchol" => (; reduce = false, syssolver = S.QRCholDenseSystemSolver{T}()),
+    "noreduce symindef" => (; reduce = false, syssolver = S.SymIndefDenseSystemSolver{T}()),
+]
 run((; iter_limit = 2), false)
 for (name, options) in variants
     println("\n==== instance $num $example $name")

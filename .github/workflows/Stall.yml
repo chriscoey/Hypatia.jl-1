@@ -6,12 +6,12 @@ jobs:
   solve:
     name: instance ${{ matrix.inst }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        inst: [1, 119, 123, 124, 145]
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCE: "${{ matrix.inst }}", SPECS: "base=2a1fd587 scales=40d26a0c status=1ac5459e curve=7f123933 all=db8a69e6"}
+        inst: [123, 124, 142, 143, 144, 145]
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCE: "${{ matrix.inst }}", SPECS: "base=2a1fd587 scales=40d26a0c"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
