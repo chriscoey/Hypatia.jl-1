@@ -1,7 +1,7 @@
 name: Stall
 on:
   push:
-    branches: ['scratch/ci-stall']
+    branches: ['scratch/ci-trace']
 jobs:
   solve:
     name: instance ${{ matrix.inst }}
@@ -10,8 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        inst: [123, 124, 142, 143, 144, 145]
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCE: "${{ matrix.inst }}", SPECS: "base=2a1fd587 scales=40d26a0c"}
+        inst: [109, 119, 120, 123, 124, 67]
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCE: "${{ matrix.inst }}", SPECS: "four=702811428bc87ae1e135efe6223ea55fb09748df"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
@@ -27,7 +27,7 @@ jobs:
             julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1]))' /tmp/src-$v >> rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
           done
       - name: solve
-        run: for spec in $SPECS; do v=${spec%%=*}; julia --project=/tmp/env-$v scratch/stall/run.jl > rows/$v.txt 2>&1 || echo "failed $v"; echo "== $v"; grep "RESULT\|Hypatia at" rows/$v.txt; done
+        run: for spec in $SPECS; do v=${spec%%=*}; julia --project=/tmp/env-$v scratch/stall/trace.jl > rows/$v.txt 2>&1 || echo "failed $v"; echo "== $v"; grep "RESULT\|Hypatia at" rows/$v.txt; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "inst-${{ matrix.inst }}", path: rows}
