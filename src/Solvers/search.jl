@@ -9,24 +9,15 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 step distance search helpers for s,z
 =#
 
-# bound on the proximity of every cone: the primal and dual points are interior if it is below 1,
-# but for a proximity d near 1, a centering step is known to help only up to a length of about
-# 1 - d, which must not be shorter than the shortest step to try
-const PROX_BOUND = 0.99
-
-# the points of the combined stepper have a sum over the cones of r / (1 - r) of at most PATH_BOUND
-# times their number, where r is the squared proximity; then every r is below 1
-const PATH_BOUND = 1
-const USE_SUM = true
-const USE_WEIGHTS = true
+# A point is near the path if the sum over the cones of r / (1 - r) is at most their number, where
+# r is the squared proximity of a cone. Then every r is below 1, so the primal and dual points are
+# interior.
 path_val(r::Real) = (r < 1 ? r / (1 - r) : typeof(r)(Inf))
 
 mutable struct StepSearcher{T <: Real}
     alpha_sched::Vector{T}
 
-    szk::Vector{T}
     nus::Vector{T}
-    nup1::T
     screen_cones::Vector{Bool}
     prev_sched::Int
     prox::T
@@ -39,9 +30,7 @@ mutable struct StepSearcher{T <: Real}
         cones = model.cones
         searcher = new{T}()
         searcher.alpha_sched = alpha_schedule(T)
-        searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
-        searcher.nup1 = T(model.nu + 1)
         searcher.screen_cones = fill(false, length(cones))
         searcher.prev_sched = 1
         searcher.prox = zero(T)
@@ -94,8 +83,11 @@ end
 # index in the schedule of the first step length to try
 start_sched(stepper::Stepper) = 1
 
+# whether the candidate point is near the path at its own mu
 function is_acceptable(model::Models.Model{T}, stepper::Stepper{T}, ::T) where {T <: Real}
-    return check_cone_points(model, stepper)
+    cand = stepper.temp
+    mu = (dot(cand.z, cand.s) + cand.tau[] * cand.kap[]) / T(model.nu + 1)
+    return is_near_path(model, stepper, mu)
 end
 
 # the nonnegative cone is a product of half-lines
@@ -113,11 +105,9 @@ function is_near_path(
     cones = model.cones
     (min(cand.tau[], cand.kap[], path_mu) > 0) || return false
     (path_mu / cand.tau[] / cand.tau[] < Inf) || return false
-    bound = (USE_SUM ? PATH_BOUND * T(searcher.num_factors) : T(Inf))
-    max_r = (USE_SUM ? one(T) : abs2(T(PROX_BOUND)))
+    bound = T(searcher.num_factors)
 
     taukap_proxsqr = abs2(cand.tau[] * cand.kap[] / path_mu - 1)
-    (taukap_proxsqr < max_r) || return false
     total = path_val(taukap_proxsqr)
     # cheap lower bounds of all cones first, which are then replaced one by one
     for k in eachindex(cones)
@@ -126,7 +116,6 @@ function is_near_path(
         proxsqrs[k] = nus[k] * abs2(szk / (path_mu * nus[k]) - 1)
         # for a nonnegative cone, this bounds the sum over the rows
         if !(cones[k] isa Cones.Nonnegative)
-            (proxsqrs[k] < max_r) || return false
             total += path_val(proxsqrs[k])
         end
     end
@@ -136,10 +125,9 @@ function is_near_path(
     for k in eachindex(cones)
         cones[k] isa Cones.Nonnegative || (total -= path_val(proxsqrs[k]))
         # the largest squared proximity that the values of the other cones leave for this one
-        max_r_k = (USE_SUM ? (bound - total) / (1 + bound - total) : max_r)
+        max_r_k = (bound - total) / (1 + bound - total)
         (proxsqr_k, val_k) =
             cone_path_val(cones[k], k, cand, searcher, irtmu, max_r_k)::Tuple{T, T}
-        (proxsqr_k < max_r) || return false
         total += val_k
         (total <= bound) || return false
         proxsqrs[k] = proxsqr_k
@@ -167,45 +155,6 @@ function cone_path_val(
         val_k += path_val(abs2(s_i * z_i * irtmu^2 - 1))
     end
     return (proxsqr_k, val_k)
-end
-
-function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {T <: Real}
-    searcher = stepper.searcher
-    cand = stepper.temp
-    szk = searcher.szk
-    cones = model.cones
-
-    taukap = cand.tau[] * cand.kap[]
-    (min(cand.tau[], cand.kap[], taukap) > 0) || return false
-
-    for k in eachindex(cones)
-        szk[k] = dot(cand.primal_views[k], cand.dual_views[k])
-        (szk[k] > 0) || return false
-    end
-    mu = (sum(szk) + taukap) / searcher.nup1
-    # used in the directions
-    (0 < mu / cand.tau[] / cand.tau[] < Inf) || return false
-
-    proxsqr_bound = abs2(T(PROX_BOUND))
-    proxsqr = abs2(taukap / mu - 1)
-    (proxsqr < proxsqr_bound) || return false
-
-    # cheap lower bounds on the proximities; for a nonnegative cone, this is a lower bound on the
-    # sum over the rows, so it is stricter than the check of the largest one below
-    for k in eachindex(cones)
-        nu_k = searcher.nus[k]
-        (nu_k * abs2(szk[k] / (mu * nu_k) - 1) < proxsqr_bound) || return false
-    end
-
-    irtmu = inv(sqrt(mu))
-    for k in eachindex(cones)
-        proxsqr_k = check_cone_prox(cones[k], k, cand, searcher, irtmu, proxsqr_bound)::T
-        (proxsqr_k < proxsqr_bound) || return false
-        proxsqr = max(proxsqr, proxsqr_k)
-    end
-
-    searcher.prox = sqrt(proxsqr)
-    return true
 end
 
 # load the candidate point into cone k and return its squared proximity, or infinity if the

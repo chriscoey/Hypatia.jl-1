@@ -74,12 +74,12 @@ function update_rhs_predadj_k(
     return
 end
 
-# update the RHS for centering direction
 # weight of a cone in the centering direction, from its squared proximity and the largest one:
 # the derivative of r / (1 - r), relative to the largest one, so that the sum of r / (1 - r)
 # decreases along the direction, whereas the cones far from the path could otherwise get farther
-cent_weight(r::T, max_r::T) where {T <: Real} = (USE_WEIGHTS ? abs2((1 - max_r) / (1 - r)) : one(T))
+cent_weight(r::Real, max_r::Real) = abs2((1 - max_r) / (1 - r))
 
+# update the RHS for the centering direction with a weight for each cone
 function update_rhs_cent(
     solver::Solver{T},
     rhs::Point{T},
@@ -100,6 +100,7 @@ function update_rhs_cent(
     return rhs
 end
 
+# update the RHS for the centering direction
 function update_rhs_cent(solver::Solver{T}, rhs::Point{T}) where {T <: Real}
     rhs.x .= 0
     rhs.y .= 0
