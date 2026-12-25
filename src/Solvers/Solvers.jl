@@ -629,6 +629,7 @@ end
 # find the initial point, first preprocessing the equalities if the setup is not reused
 function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     (init_z, init_s) = initialize_cone_point(solver.model)
+    balance_cone_point!(init_z, init_s, solver.model)
 
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
@@ -655,6 +656,24 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     point.y .= init_y
     point.z .= init_z
     point.s .= init_s
+    return
+end
+
+# scale the initial z and s inversely, so that their terms in the dual and primal residuals have
+# the same size relative to c and h; the point stays central, since the gradient of a
+# logarithmically homogeneous barrier satisfies g(k s) = g(s) / k
+function balance_cone_point!(
+    init_z::Vector{T},
+    init_s::Vector{T},
+    model::Models.Model{T},
+) where {T <: Real}
+    isempty(init_s) && return
+    dual_size = norm(model.G' * init_z, Inf) / (1 + norm(model.c, Inf))
+    primal_size = norm(init_s, Inf) / (1 + norm(model.h, Inf))
+    ratio = sqrt(dual_size / primal_size)
+    (isfinite(ratio) && ratio > 0) || return
+    init_z ./= ratio
+    init_s .*= ratio
     return
 end
 
