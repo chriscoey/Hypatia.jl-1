@@ -10,7 +10,7 @@ def edit(f, reps):
     open(d + f, 'w').write(s)
 for r in sys.argv[2:]:
     a, b = r.split('=>')
-    f = 'steppers/combined.jl' if 'prev_sched' in a else 'search.jl'
+    f = 'steppers/combined.jl' if 'prev_sched' in a or 'cent =' in a else 'search.jl'
     edit(f, [(a, b)])
     print('replaced', a, 'by', b)
 s = open(d + 'search.jl').read()

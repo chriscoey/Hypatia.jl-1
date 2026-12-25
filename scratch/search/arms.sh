@@ -11,6 +11,10 @@ for v in $ARMS; do
     v10) sha=$ONE; edits=("const PATH_BOUND = 1=>const PATH_BOUND = 10");;
     v1p) sha=$ONE; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
     vm) sha=$ONE; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false" "const USE_SUM = true=>const USE_SUM = false");;
+    d0) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = 1 - alpha");;
+    d2) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = (1 - alpha) * min(one(T), sqrt(100 * alpha))");;
+    dn) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = (1 - alpha) * min(one(T), sqrt(stepper.searcher.num_factors * alpha))");;
+    dnp) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = (1 - alpha) * min(one(T), sqrt(stepper.searcher.num_factors * alpha))" "const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
     r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;
