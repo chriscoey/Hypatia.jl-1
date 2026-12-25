@@ -190,6 +190,15 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
+function rescale_data(solver::Solver{T}) where {T <: Real}
+    solver.rescale || return false
+    (A, G) = (solver.model.A, solver.model.G)
+    if !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
+        return false
+    end
+    return rescale_data(solver, A, G)
+end
+
 # sums of squares of the entries of [A; G] in each column and group of rows, and the numbers of
 # nonzeros in each column and in each group
 function group_squares(::Type{T}, A, G, group, num_groups) where {T <: Real}
