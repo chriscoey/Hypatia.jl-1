@@ -139,20 +139,20 @@ does not change. The values used are printed above the iteration log.
   - `tol_abs_opt`: absolute optimality gap tolerance; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
   - `tol_infeas`: tolerance for detecting primal or dual infeasibility, on the residual
-    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`. The
+    of the certificate relative to its objective value; default `eps(T)^p`. The
     residual relative to the largest entry of the certificate must also be at most
     `tol_feas`.
   - `tol_illposed`: tolerance for detecting that the primal or dual problem has no interior
     point, on the residual and the objective value of the certificate, both relative to its
-    largest entry; default `eps(T)^(1.5 p)`. This is only checked if the solve stops
-    without another status.
+    largest entry; default `eps(T)^(1.5 p)`. The solve stops with this status only if
+    `tau` and `kappa` are as small relative to the iterate.
   - `default_tol_power`: the power `p` in the default tolerances above; default
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
     that depend on `p`.
-  - `tol_slow::Real = 1e-3`: a step is slow if its length, the factor by which it reduces the
-    residual of the homogeneous embedding, is below this value. Three consecutive slow steps
-    stop the solve.
+  - `tol_slow::Real = 1e-3`: a step is slow if it reduces the residual of the homogeneous embedding
+    by less than this fraction, which is the length of the step. Three consecutive slow
+    steps stop the solve.
   - `near_factor`: factor, at least 1, by which the tolerances for optimality,
     infeasibility and ill-posedness are multiplied to check for near convergence (statuses
     such as `NearOptimal`) when the solve stops early because of slow progress, a limit, or
