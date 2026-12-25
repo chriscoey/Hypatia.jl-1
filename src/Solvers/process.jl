@@ -106,13 +106,12 @@ const MAX_SCALE_SWEEPS = 100
 function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     model = solver.model
     (c, b, h) = (model.c, model.b, model.h)
-    (n, p, q) = (model.n, model.p, model.q)
+    q = model.q
 
-    # rows of [A; G] that share a scale
-    group = collect(1:(p + q))
-    num_groups = p
-    for (k, cone) in enumerate(model.cones)
-        idxs = p .+ model.cone_idxs[k]
+    # the rows of G in the same group share a scale
+    group = collect(1:q)
+    num_groups = 0
+    for (idxs, cone) in zip(model.cone_idxs, model.cones)
         if cone isa Cones.Nonnegative
             group[idxs] = num_groups .+ (1:length(idxs))
             num_groups += length(idxs)
@@ -122,80 +121,79 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
         end
     end
 
-    # sums of squares, which can overflow in a type narrower than Float64, and numbers of nonzeros
+    # numbers of nonzeros and sums of squares, which can overflow in a type narrower than Float64
     S = promote_type(T, Float64)
-    (W, col_num, row_num) = group_squares(S, A, G, group, num_groups)
-    c2 = abs2.(S.(c))
-    bh2 = zeros(S, num_groups)
-    bh_num = zeros(Int, num_groups)
-    for (i, bh_i) in enumerate(Iterators.flatten((b, h)))
-        bh2[group[i]] += abs2(S(bh_i))
-        bh_num[group[i]] += !iszero(bh_i)
-    end
-    num_AG = sum(col_num)
-    num_c = count(!iszero, c2)
-    num_bh = sum(bh_num)
-    col_num .+= (!iszero).(c2)
-    row_num .+= bh_num
+    add_groups = sparse(group, 1:q, ones(S, q), num_groups, q)
+    (A2, G2) = (abs2.(S.(A)), add_groups * abs2.(S.(G)))
+    (c2, b2, h2) = (abs2.(S.(c)), abs2.(S.(b)), add_groups * abs2.(S.(h)))
+    (A_row_num, A_col_num) = count_nonzeros(A)
+    (G_row_num, G_col_num) = count_nonzeros(G)
+    num_AG = sum(A_col_num) + sum(G_col_num)
+    (num_c, num_bh) = (count(!iszero, c), count(!iszero, b) + count(!iszero, h))
+    x_num = A_col_num + G_col_num + (!iszero).(c)
+    y_num = A_row_num + (!iszero).(b)
+    z_num = add_groups * (G_row_num + (!iszero).(h))
 
     # squares of the scales
-    x = ones(S, n)
-    z = ones(S, num_groups)
+    (x, y, z) = (one.(c2), one.(b2), one.(h2))
     t = one(S)
-    Wz = W' * z
-    Wx = similar(z)
+    (x_sum, y_sum, z_sum) = (zero(x), zero(y), zero(z))
+    AG2yz = A2' * y + G2' * z
     for sweep in 1:MAX_SCALE_SWEEPS
         # overall sizes of [A; G], c and [b; h]
-        r_AG = iszero(num_AG) ? one(S) : num_AG / dot(x, Wz)
+        r_AG = iszero(num_AG) ? one(S) : num_AG / dot(x, AG2yz)
+        (x_factor, yz_factor) = (sqrt(r_AG), sqrt(r_AG))
         r_c = num_c / (t * dot(c2, x))
-        r_bh = num_bh / (t * dot(bh2, z))
+        r_bh = num_bh / (t * (dot(b2, y) + dot(h2, z)))
         if num_c > 0 && num_bh > 0
-            x .*= sqrt(r_AG * r_c / r_bh)
-            z .*= sqrt(r_AG * r_bh / r_c)
+            x_factor *= sqrt(r_c / r_bh)
+            yz_factor *= sqrt(r_bh / r_c)
             t *= sqrt(r_c * r_bh / r_AG)
-        else
-            x .*= sqrt(r_AG)
-            z .*= sqrt(r_AG)
-            num_c > 0 && (t *= r_c / sqrt(r_AG))
-            num_bh > 0 && (t *= r_bh / sqrt(r_AG))
+        elseif num_c + num_bh > 0
+            t *= (num_c > 0 ? r_c : r_bh) / sqrt(r_AG)
         end
+        x .*= x_factor
+        y .*= yz_factor
+        z .*= yz_factor
 
         # columns, then rows
-        worst = zero(S)
-        mul!(Wz, W', z)
-        for j in 1:n
-            col_num[j] > 0 || continue
-            f = col_num[j] / (x[j] * (Wz[j] + c2[j] * t))
-            x[j] *= f
-            worst = max(worst, abs(log(f)))
-        end
-        mul!(Wx, W, x)
-        for i in 1:num_groups
-            row_num[i] > 0 || continue
-            f = row_num[i] / (z[i] * (Wx[i] + bh2[i] * t))
-            z[i] *= f
-            worst = max(worst, abs(log(f)))
-        end
-        mul!(Wz, W', z)
-        worst < 0.1 && break
+        @. x_sum = yz_factor * AG2yz + c2 * t
+        change = balance!(x, x_num, x_sum)
+        mul!(y_sum, A2, x)
+        mul!(z_sum, G2, x)
+        change = max(change, balance!(y, y_num, @. y_sum += b2 * t))
+        change = max(change, balance!(z, z_num, @. z_sum += h2 * t))
+        change < 0.1 && break
+        mul!(AG2yz, A2', y)
+        mul!(AG2yz, G2', z, true, true)
     end
 
-    c_scale = solver.c_scale = T.(inv.(sqrt.(x)))
-    row_scale = T.(inv.(sqrt.(z[group])))
-    b_scale = solver.b_scale = row_scale[1:p]
-    h_scale = solver.h_scale = row_scale[(p + 1):end]
+    (c_scale, b_scale, h_scale) = map(v -> T.(inv.(sqrt.(v))), (x, y, z[group]))
+    (solver.c_scale, solver.b_scale, solver.h_scale) = (c_scale, b_scale, h_scale)
     solver.tau_scale = T(sqrt(t))
     rescale_vectors!(solver)
-
-    c_diag = Diagonal(c_scale)
-    model.A = A / c_diag
-    model.G = G / c_diag
-    b_diag = Diagonal(b_scale)
-    ldiv!(b_diag, model.A)
-    h_diag = Diagonal(h_scale)
-    ldiv!(h_diag, model.G)
-
+    model.A = ldiv!(Diagonal(b_scale), A / Diagonal(c_scale))
+    model.G = ldiv!(Diagonal(h_scale), G / Diagonal(c_scale))
     return true
+end
+
+# numbers of nonzeros in the rows and in the columns
+function count_nonzeros(M::AbstractMatrix)
+    is_nonzero = Int.((!iszero).(M))
+    return (vec(sum(is_nonzero, dims = 2)), vec(sum(is_nonzero, dims = 1)))
+end
+
+# set the square of each scale so that the nonzeros in its row have mean square 1, where row_sum is
+# the sum of their squares without this scale. Return the largest change of a logarithm
+function balance!(scale2::Vector{T}, row_num, row_sum::Vector{T}) where {T <: Real}
+    change = zero(T)
+    for (i, num) in enumerate(row_num)
+        num > 0 || continue
+        new_scale2 = num / row_sum[i]
+        change = max(change, abs(log(new_scale2 / scale2[i])))
+        scale2[i] = new_scale2
+    end
+    return change
 end
 
 # replace c, b and h by scaled copies
@@ -214,41 +212,6 @@ function rescale_data(solver::Solver{T}) where {T <: Real}
         return false
     end
     return rescale_data(solver, A, G)
-end
-
-# sums of squares of the entries of [A; G] in each column and group of rows, and the numbers of
-# nonzeros in each column and in each group
-function group_squares(::Type{T}, A, G, group, num_groups) where {T <: Real}
-    (p, n) = size(A)
-    col_num = zeros(Int, n)
-    row_num = zeros(Int, num_groups)
-    if G isa Matrix
-        W = zeros(T, num_groups, n)
-        for (M, offset) in ((A, 0), (G, p))
-            for j in 1:n, i in axes(M, 1)
-                iszero(M[i, j]) && continue
-                k = group[offset + i]
-                W[k, j] += abs2(T(M[i, j]))
-                col_num[j] += 1
-                row_num[k] += 1
-            end
-        end
-        return (W, col_num, row_num)
-    end
-    (Is, Js, Vs) = (Int[], Int[], T[])
-    for (M, offset) in ((A, 0), (G, p))
-        (I_M, J_M, V_M) = findnz(sparse(M))
-        for (i, j, v) in zip(I_M, J_M, V_M)
-            iszero(v) && continue
-            k = group[offset + i]
-            push!(Is, k)
-            push!(Js, j)
-            push!(Vs, abs2(T(v)))
-            col_num[j] += 1
-            row_num[k] += 1
-        end
-    end
-    return (sparse(Is, Js, Vs, num_groups, n), col_num, row_num)
 end
 
 # remove dependent equalities, or find a certificate that some are inconsistent
