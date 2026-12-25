@@ -12,6 +12,6 @@ one() {
   fi > rows/log-$v-$t.txt 2>&1 || echo "failed $v $t"
 }
 export -f one
-for t in $REALS; do for v in $ARMS; do echo $v $t; done; done | xargs -P $([ $SCRIPT = std ] && echo 2 || echo 4) -L 1 bash -c 'one $0 $1'
+for t in $REALS; do for v in $ARMS; do echo $v $t; done; done | xargs -P $(echo 1) -L 1 bash -c 'one $0 $1'
 grep -h '^ROW' rows/log-*.txt | cut -c1-200 | tail -n 300 || true
 for f in rows/log-*.txt; do echo "== $f"; grep -v '^ROW' $f | tail -n 3 | cut -c1-300; done
