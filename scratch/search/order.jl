@@ -7,7 +7,7 @@ println(pathof(Hypatia))
 const calls = Ref(0)
 function curve(point, st, a, c, x)
     d = (st.dir_pred, st.dir_predadj, st.dir_cent, st.dir_centadj, st.dir_cross)
-    w = (a, a^2, c, c^2, x * a * c)
+    w = (a, a^2, c, c^2 * (1 - a), x * a * c)
     return point.ztsk .+ sum(w[i] .* d[i].ztsk for i in 1:5)
 end
 function resid(model, st, v, t)
@@ -35,7 +35,7 @@ function S.search_alpha(point::S.Point{T}, model::M.Model{T}, st::S.CombinedStep
                 r = resid(model, st, curve(point, st, a, c, x), (1 - a) * t)
                 isnothing(r) && return NaN
                 # the first-order part is (1 - a - c w) times the residual at the point, where w is the weight in the centering direction
-                maximum(norm(r[k] .- (1 .- a .- c .* weight(model.cones[k], k, st, r0[k], point, t)) .* r0[k]) / norm(point.dual_views[min(k, end)]) for k in 1:length(model.cones))
+                maximum(norm(r[k] .- (1 .- a .- (c - a) .* weight(model.cones[k], k, st, r0[k], point, t)) .* r0[k]) / norm(point.dual_views[min(k, end)]) for k in 1:length(model.cones))
             end
             @printf("  %-18s errors at e = 0.2, 0.1, 0.05, 0.025: %.1e %.1e %.1e %.1e, orders %.2f %.2f %.2f\n", x == 0 ? "four directions" : "with coupling", errs..., (log2(errs[i] / errs[i + 1]) for i in 1:3)...)
         end

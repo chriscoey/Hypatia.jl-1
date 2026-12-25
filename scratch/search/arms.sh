@@ -17,6 +17,10 @@ for v in $ARMS; do
     dnp) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = (1 - alpha) * min(one(T), sqrt(stepper.searcher.num_factors * alpha))" "const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
     dx) sha=9b5bb904e7c1c5dd877e62a4f2f7bcb4a2a6d755;;
     dxp) sha=9b5bb904e7c1c5dd877e62a4f2f7bcb4a2a6d755; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
+    e5) sha=3196847b1a4c358741a076adc90cfda5b6e92f34; edits=();;
+    e4) sha=3196847b1a4c358741a076adc90cfda5b6e92f34; edits=("const USE_CENTADJ = true=>const USE_CENTADJ = false");;
+    e5p) sha=3196847b1a4c358741a076adc90cfda5b6e92f34; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
+    e4p) sha=3196847b1a4c358741a076adc90cfda5b6e92f34; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false" "const USE_CENTADJ = true=>const USE_CENTADJ = false");;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
     r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;
