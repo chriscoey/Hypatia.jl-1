@@ -651,8 +651,7 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     end
 
     point = new_point(solver)
-    point.x .= init_x
-    point.y .= init_y
+    # x and y start at zero: they only change the residuals by a constant factor of theta
     point.z .= init_z
     point.s .= init_s
     return
