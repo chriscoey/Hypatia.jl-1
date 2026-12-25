@@ -64,6 +64,24 @@ function Solvers.solve_system(s::InaccurateSystemSolver, solver::Solvers.Solver,
     return sol
 end
 
+# system solver that fails in the second iteration
+struct FailingLHSSystemSolver{T <: Real} <: Solvers.SystemSolver{T}
+    syssolver::Solvers.SystemSolver{T}
+end
+
+function Solvers.load(s::FailingLHSSystemSolver, solver::Solvers.Solver)
+    Solvers.load(s.syssolver, solver)
+    return s
+end
+
+function Solvers.update_lhs(s::FailingLHSSystemSolver, solver::Solvers.Solver)
+    return Solvers.update_lhs(s.syssolver, solver) && solver.num_iters < 1
+end
+
+function Solvers.solve_system(s::FailingLHSSystemSolver, solver::Solvers.Solver, sol, rhs)
+    return Solvers.solve_system(s.syssolver, solver, sol, rhs)
+end
+
 # system solver that cannot be loaded, to test an interrupted setup
 struct FailingSystemSolver{T <: Real} <: Solvers.QRCholSystemSolver{T} end
 
@@ -457,10 +475,20 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             (nonsingular, singular) = (matrix(4), matrix(0))
             b = [1.0, 3, 5]
             for A in (singular, nonsingular, singular, singular, nonsingular)
-                Hypatia.update_fact(cache, A)
+                @test Hypatia.update_fact(cache, A)
                 x = Hypatia.inv_prod(cache, zeros(3), A, b)
                 shift = (A === singular ? sqrt(eps()) : 0.0)
                 @test (A + shift * I) * x ≈ b
+            end
+        end
+
+        @testset "singular sparse matrix after the shift" begin
+            for (cache, shift) in (
+                (Hypatia.UMFPACKNonSymCache{Float64}(), sqrt(eps())),
+                (Hypatia.CHOLMODSymCache{Float64}(), 1e-4),
+            )
+                @test !Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [0, -shift]))
+                @test Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [1, -shift]))
             end
         end
     end
@@ -672,10 +700,61 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                 InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), spoil!)
             solver = Solvers.Solver{T}(; verbose = false, stepper = stepper(), syssolver)
             Solvers.load(solver, model())
-            @test_logs (:warn, r"NaN") Solvers.solve(solver)
+            Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.NumericalFailure
             @test Solvers.get_num_iters(solver) == 0
             @test all(isfinite, Solvers.get_x(solver))
+        end
+    end
+
+    @testset "failed factorization of the linear system, $T" for T in all_reals
+        # minimize the norm of x subject to sum(x) = 6
+        cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
+        (c, A, G) = (T[1, 0, 0, 0], T[0 1 1 1], -one(T) * I)
+        model = Hypatia.Models.Model{T}(c, A, T[6], G, zeros(T, 4), cones)
+        for stepper in (Solvers.CombinedStepper{T}(), Solvers.PredOrCentStepper{T}())
+            syssolver = FailingLHSSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}())
+            solver =
+                Solvers.Solver{T}(; verbose = false, near_factor = 1, stepper, syssolver)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.NumericalFailure
+            @test Solvers.get_num_iters(solver) == 1
+            @test all(isfinite, Solvers.get_x(solver))
+        end
+    end
+
+    @testset "singular Hessian of a cone, $T" for T in all_reals
+        # the barriers depend only on sums of some variables, and the entries of the Hessians at
+        # the initial points are powers of 4, for which the factorizations have no rounding
+        for use_dual in (false, true),
+            cone in (
+                Cones.LinMatrixIneq{T, T}(fill(Matrix{T}(I, 4, 4), 2); use_dual),
+                Cones.WSOSInterpEpiNormOne{T}(2, 4, fill(ones(T, 4, 1), 2); use_dual),
+            )
+
+            Cones.setup_data!(cone)
+            point = zeros(T, Cones.dimension(cone))
+            Cones.set_initial_point!(point, cone)
+            Cones.load_point(cone, point)
+            @test Cones.is_feas(cone)
+            @test all(isnan, Cones.inv_hess_prod!(zero(point), Cones.grad(cone), cone))
+            @test all(isnan, Cones.inv_hess(cone))
+            @test !Cones.check_numerics(cone)
+
+            # a solve ends with a status, which depends on the rounding
+            (c, A, G) = (T[1], zeros(T, 0, 1), -point[:, :])
+            model = Hypatia.Models.Model{T}(c, A, T[], G, point, Cone{T}[cone])
+            syssolvers = Solvers.SystemSolver{T}[Solvers.SymIndefDenseSystemSolver{T}()]
+            if T == Float64 && Hypatia.USE_GPL_LIBS
+                push!(syssolvers, Solvers.SymIndefSparseSystemSolver{T}())
+            end
+            for syssolver in syssolvers
+                solver = Solvers.Solver{T}(; verbose = false, syssolver)
+                Solvers.load(solver, model)
+                Solvers.solve(solver)
+                @test Solvers.get_status(solver) != Solvers.SolveCalled
+            end
         end
     end
 
@@ -1127,6 +1206,38 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         end
     end
 
+    @testset "step search, $T" for T in all_reals
+        # every step length is acceptable at the initial point if the directions are zero
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        data = (zeros(T, 1), zeros(T, 0, 1), T[], ones(T, 2, 1), ones(T, 2))
+        solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0)
+        Solvers.load(solver, Hypatia.Models.Model{T}(data..., cones))
+        Solvers.solve(solver)
+        (point, model, stepper) = (solver.point, solver.model, solver.stepper)
+        (; dir_cent, dir_centadj, dir_pred, dir_predadj, searcher) = stepper
+        for dir in (dir_cent, dir_centadj, dir_pred, dir_predadj)
+            dir.vec .= 0
+        end
+        alphas = searcher.alpha_sched
+        logs = log1p.(-alphas)
+        @test alphas[1] ≈ T(0.9999)
+        @test 0.0005 <= alphas[end] < 0.0005 / 0.75
+        @test all(logs[2:end] ./ logs[1:(end - 1)] .≈ T(0.75))
+        @test Solvers.search_alpha(point, model, stepper) == alphas[1]
+        # the search starts two values above the last step
+        searcher.prev_sched = 10
+        @test Solvers.search_alpha(point, model, stepper) == alphas[8]
+        @test searcher.prev_sched == 8
+        # a failed search does not change where the next one starts
+        point.tau[] *= -1
+        @test iszero(Solvers.search_alpha(point, model, stepper))
+        @test searcher.prev_sched == 8
+        point.tau[] *= -1
+        # a search for a centering step starts from the longest step
+        stepper.cent_only = true
+        @test Solvers.search_alpha(point, model, stepper) == alphas[1]
+    end
+
     @testset "PredOrCentStepper tests" begin
         verbose = true
         println("\nstarting PredOrCentStepper tests (with printing)")
@@ -1146,16 +1257,10 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         for inst_name in inst_minimal
             T = Float64
             stepper = Solvers.PredOrCentStepper{T}(;
-                # stepper options
                 use_adjustment = false,
                 use_curve_search = false,
                 max_cent_steps = 8,
                 pred_prox_bound = 0.0332,
-                # searcher options
-                min_prox = 0.0,
-                prox_bound = 0.2844,
-                use_max_prox = false,
-                alpha_sched = [0.9999 * 0.7^i for i in 0:22],
             )
             options = (; default_options..., verbose = verbose, stepper = stepper)
             test_instance_solver(inst_name, T, options, "other")
@@ -1165,14 +1270,10 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     @testset "CombinedStepper tests" begin
         verbose = true
         println("\nstarting CombinedStepper tests (with printing)")
-        shifts = [0, 2]
-        for inst_name in inst_minimal, shift in shifts, T in diff_reals
-            options = (;
-                default_options...,
-                verbose = verbose,
-                stepper = Solvers.CombinedStepper{T}(shift_sched = shift),
-            )
-            test_instance_solver(inst_name, T, options, "shift=$shift")
+        for inst_name in inst_minimal, T in diff_reals
+            stepper = Solvers.CombinedStepper{T}()
+            options = (; default_options..., verbose = verbose, stepper = stepper)
+            test_instance_solver(inst_name, T, options)
         end
     end
 

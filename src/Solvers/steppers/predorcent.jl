@@ -14,7 +14,6 @@ mutable struct PredOrCentStepper{T <: Real} <: Stepper{T}
     use_curve_search::Bool
     max_cent_steps::Int
     pred_prox_bound::T
-    searcher_options::Any
 
     prev_alpha::T
     cent_count::Int
@@ -34,7 +33,6 @@ mutable struct PredOrCentStepper{T <: Real} <: Stepper{T}
         use_curve_search::Bool = use_adjustment,
         max_cent_steps::Int = 4,
         pred_prox_bound::T = T(0.0332), # from Alfonso solver
-        searcher_options...,
     ) where {T <: Real}
         stepper = new{T}()
         if use_curve_search
@@ -45,7 +43,6 @@ mutable struct PredOrCentStepper{T <: Real} <: Stepper{T}
         stepper.use_curve_search = use_curve_search
         stepper.max_cent_steps = max_cent_steps
         stepper.pred_prox_bound = pred_prox_bound
-        stepper.searcher_options = searcher_options
         return stepper
     end
 end
@@ -63,7 +60,7 @@ function load(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
     end
     stepper.refinement = Refinement{T}(length(stepper.rhs.vec), solver.max_ref_steps)
 
-    stepper.searcher = StepSearcher{T}(model; stepper.searcher_options...)
+    stepper.searcher = StepSearcher{T}(model)
     stepper.unadj_only = false
     stepper.unadj_alpha = 0
 
@@ -79,7 +76,11 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
     cones = model.cones
 
     # update linear system solver factorization
-    solver.time_upsys += @elapsed update_lhs(solver.syssolver, solver)
+    solver.time_upsys += @elapsed is_factorized = update_lhs(solver.syssolver, solver)
+    if !is_factorized
+        solver.verbose && println("linear system factorization failed")
+        return false
+    end
 
     # decide whether to predict or center
     is_pred =
@@ -111,7 +112,7 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
 
             if iszero(alpha)
                 # try not using adjustment
-                @warn("very small alpha in curve search; trying without adjustment")
+                solver.verbose && println("trying without adjustment")
             else
                 # step
                 update_stepper_points(alpha, point, stepper, false)
@@ -137,7 +138,7 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
                     solver.time_search += @elapsed alpha =
                         search_alpha(point, model, stepper, sched = unadj_sched)
                     # check alpha didn't decrease more
-                    @assert stepper.searcher.prev_sched == unadj_sched
+                    @assert alpha == stepper.unadj_alpha
                 end
 
                 update_stepper_points(alpha, point, stepper, false)
@@ -154,7 +155,7 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
     end
 
     if iszero(alpha)
-        @warn("very small alpha in line search; terminating")
+        solver.verbose && println("cannot step in unadjusted direction")
         stepper.prev_alpha = alpha
         return false
     end

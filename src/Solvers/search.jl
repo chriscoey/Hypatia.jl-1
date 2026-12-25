@@ -9,105 +9,161 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 step distance search helpers for s,z
 =#
 
+# bound on the proximity of every cone: the primal and dual points are interior if it is below 1,
+# but for a proximity d near 1, a centering step is known to help only up to a length of about
+# 1 - d, which must not be shorter than the shortest step to try
+const PROX_BOUND = 0.99
+
+# the points of the combined stepper have a sum over the cones of r / (1 - r) of at most PATH_BOUND
+# times their number, where r is the squared proximity; then every r is below 1
+const PATH_BOUND = 1
+const USE_SUM = true
+const USE_WEIGHTS = true
+path_val(r::Real) = (r < 1 ? r / (1 - r) : typeof(r)(Inf))
+
 mutable struct StepSearcher{T <: Real}
-    min_prox::T
-    prox_bound::T
-    use_max_prox::Bool
     alpha_sched::Vector{T}
 
     szk::Vector{T}
     nus::Vector{T}
     nup1::T
-    cone_times::Vector{Float64}
-    cone_order::Vector{Int}
     screen_cones::Vector{Bool}
     prev_sched::Int
     prox::T
+    # squared proximities of the cones at the point, and of tau and kappa
+    proxsqrs::Vector{T}
+    taukap_proxsqr::T
+    num_factors::Int
 
-    function StepSearcher{T}(
-        model::Models.Model{T};
-        min_prox::T = T(0.01),
-        prox_bound::T = T(0.99),
-        use_max_prox::Bool = true,
-        alpha_sched::Vector{T} = default_alpha_sched(T),
-    ) where {T <: Real}
+    function StepSearcher{T}(model::Models.Model{T}) where {T <: Real}
         cones = model.cones
         searcher = new{T}()
-        searcher.min_prox = min_prox
-        searcher.prox_bound = prox_bound
-        searcher.use_max_prox = use_max_prox
-        searcher.alpha_sched = alpha_sched
+        searcher.alpha_sched = alpha_schedule(T)
         searcher.szk = zeros(T, length(cones))
         searcher.nus = T[Cones.get_nu(cone_k) for cone_k in cones]
         searcher.nup1 = T(model.nu + 1)
-        searcher.cone_times = zeros(length(cones))
-        searcher.cone_order = collect(1:length(cones))
         searcher.screen_cones = fill(false, length(cones))
-        searcher.prev_sched = 0
+        searcher.prev_sched = 1
         searcher.prox = zero(T)
+        searcher.proxsqrs = zeros(T, length(cones))
+        searcher.taukap_proxsqr = 0
+        searcher.num_factors = 1 + sum(num_factors, cones, init = 0)
         return searcher
     end
 end
 
-function default_alpha_sched(T::Type{<:Real})
-    return T[
-        0.9999,
-        0.999,
-        0.99,
-        0.97,
-        0.95,
-        0.9,
-        0.85,
-        0.8,
-        0.7,
-        0.6,
-        0.5,
-        0.3,
-        0.1,
-        0.05,
-        0.01,
-        0.005,
-        0.001,
-        0.0005,
-    ]
+# the step lengths to try, from long to short: a step reduces the residuals by a factor
+# 1 - alpha, and the logarithms of successive factors have a constant ratio
+function alpha_schedule(T::Type{<:Real})
+    (max_alpha, min_alpha, ratio) = (T(0.9999), T(1e-6), T(0.75))
+    max_log = log1p(-max_alpha)
+    num_steps = 1 + floor(Int, log(ratio, log1p(-min_alpha) / max_log))
+    return T[-expm1(ratio^i * max_log) for i in 0:(num_steps - 1)]
 end
 
-# backwards search on alphas in alpha schedule
+# return the first step length in the schedule, from index sched, for which the point is
+# acceptable, or zero if there is none
 function search_alpha(
     point::Point{T},
     model::Models.Model{T},
     stepper::Stepper{T};
-    sched::Int = start_sched(stepper, stepper.searcher),
+    sched::Int = start_sched(stepper),
 ) where {T <: Real}
     searcher = stepper.searcher
 
-    while sched <= length(searcher.alpha_sched)
-        alpha = searcher.alpha_sched[sched]
+    for i in sched:length(searcher.alpha_sched)
+        alpha = searcher.alpha_sched[i]
         # update ztsk only in stepper.temp
         update_stepper_points(alpha, point, stepper, true)
 
         # NOTE updates cone points and grad
-        if check_cone_points(model, stepper)
-            searcher.prev_sched = sched
+        if is_acceptable(model, stepper, alpha)
+            searcher.prev_sched = i
             return alpha
         end
-        sched += 1
     end
 
-    searcher.prev_sched = sched
     return zero(T)
 end
 
-# fallback starts at first alpha in schedule
-start_sched(stepper::Stepper, searcher::StepSearcher) = 1
+# index in the schedule of the first step length to try
+start_sched(stepper::Stepper) = 1
+
+is_acceptable(model::Models.Model{T}, stepper::Stepper{T}, ::T) where {T <: Real} =
+    check_cone_points(model, stepper)
+
+# the nonnegative cone is a product of half-lines
+num_factors(cone::Cones.Nonnegative) = Cones.dimension(cone)
+num_factors(::Cones.Cone) = 1
+
+function is_near_path(
+    model::Models.Model{T},
+    stepper::Stepper{T},
+    path_mu::T,
+) where {T <: Real}
+    searcher = stepper.searcher
+    cand = stepper.temp
+    (; proxsqrs, nus) = searcher
+    cones = model.cones
+    (min(cand.tau[], cand.kap[], path_mu) > 0) || return false
+    (path_mu / cand.tau[] / cand.tau[] < Inf) || return false
+    bound = (USE_SUM ? PATH_BOUND * T(searcher.num_factors) : T(Inf))
+    max_r = (USE_SUM ? one(T) : abs2(T(PROX_BOUND)))
+
+    taukap_proxsqr = abs2(cand.tau[] * cand.kap[] / path_mu - 1)
+    (taukap_proxsqr < max_r) || return false
+    total = path_val(taukap_proxsqr)
+    # cheap lower bounds of all cones first, which are then replaced one by one
+    for k in eachindex(cones)
+        szk = dot(cand.primal_views[k], cand.dual_views[k])
+        (szk > 0) || return false
+        proxsqrs[k] = nus[k] * abs2(szk / (path_mu * nus[k]) - 1)
+        # for a nonnegative cone, this bounds the sum over the rows
+        if !(cones[k] isa Cones.Nonnegative)
+            (proxsqrs[k] < max_r) || return false
+            total += path_val(proxsqrs[k])
+        end
+    end
+    (total <= bound) || return false
+
+    irtmu = inv(sqrt(path_mu))
+    for k in eachindex(cones)
+        (proxsqr_k, val_k) = cone_path_val(cones[k], k, cand, searcher, irtmu)::Tuple{T, T}
+        (proxsqr_k < max_r) || return false
+        cones[k] isa Cones.Nonnegative || (total -= path_val(proxsqrs[k]))
+        total += val_k
+        (total <= bound) || return false
+        proxsqrs[k] = proxsqr_k
+    end
+
+    searcher.taukap_proxsqr = taukap_proxsqr
+    searcher.prox = sqrt(max(taukap_proxsqr, maximum(proxsqrs, init = zero(T))))
+    return true
+end
+
+# squared proximity of the cone, the largest one for a product, and the sum of the path values
+function cone_path_val(
+    cone_k::Cones.Cone{T},
+    k::Int,
+    cand::Point{T},
+    searcher::StepSearcher{T},
+    irtmu::T,
+) where {T <: Real}
+    proxsqr_k = check_cone_prox(cone_k, k, cand, searcher, irtmu)
+    cone_k isa Cones.Nonnegative || return (proxsqr_k, path_val(proxsqr_k))
+    (proxsqr_k < 1) || return (proxsqr_k, T(Inf))
+    val_k = zero(T)
+    for (s_i, z_i) in zip(cand.primal_views[k], cand.dual_views[k])
+        val_k += path_val(abs2(s_i * z_i * irtmu^2 - 1))
+    end
+    return (proxsqr_k, val_k)
+end
 
 function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {T <: Real}
     searcher = stepper.searcher
     cand = stepper.temp
     szk = searcher.szk
     cones = model.cones
-    min_prox = searcher.min_prox
-    proxsqr_bound = abs2(searcher.prox_bound)
 
     taukap = cand.tau[] * cand.kap[]
     (min(cand.tau[], cand.kap[], taukap) > 0) || return false
@@ -120,75 +176,50 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
     # used in the directions
     (0 < mu / cand.tau[] / cand.tau[] < Inf) || return false
 
-    taukap_rel = taukap / mu
-    (taukap_rel < min_prox) && return false
-    taukap_proxsqr = abs2(taukap_rel - 1)
-    (taukap_proxsqr > proxsqr_bound) && return false
+    proxsqr_bound = abs2(T(PROX_BOUND))
+    proxsqr = abs2(taukap / mu - 1)
+    (proxsqr < proxsqr_bound) || return false
 
+    # cheap lower bounds on the proximities; for a nonnegative cone, this is a lower bound on the
+    # sum over the rows, so it is stricter than the check of the largest one below
     for k in eachindex(cones)
         nu_k = searcher.nus[k]
-        sz_rel_k = szk[k] / (mu * nu_k)
-        if (sz_rel_k < min_prox) || (nu_k * abs2(sz_rel_k - 1) > proxsqr_bound)
-            return false
-        end
-    end
-
-    # order the cones by how long it takes to check proximity condition and
-    # iterate in that order, to improve efficiency; the measured times vary, so keep
-    # the order fixed if it affects the result, through the rounding of a sum
-    cone_order = searcher.cone_order
-    if searcher.use_max_prox
-        sortperm!(cone_order, searcher.cone_times, initialized = true)
+        (nu_k * abs2(szk[k] / (mu * nu_k) - 1) < proxsqr_bound) || return false
     end
 
     irtmu = inv(sqrt(mu))
-    agg_proxsqr = taukap_proxsqr
-
-    for k in cone_order
-        start_time = time()
-        (in_prox_k, agg_proxsqr) =
-            check_cone_prox(cones[k], k, cand, searcher, irtmu, agg_proxsqr)::Tuple{Bool, T}
-        searcher.cone_times[k] = time() - start_time
-        in_prox_k || return false
+    for k in eachindex(cones)
+        proxsqr_k = check_cone_prox(cones[k], k, cand, searcher, irtmu)::T
+        (proxsqr_k < proxsqr_bound) || return false
+        proxsqr = max(proxsqr, proxsqr_k)
     end
 
-    searcher.prox = sqrt(agg_proxsqr)
+    searcher.prox = sqrt(proxsqr)
     return true
 end
 
-# load the candidate point into cone k and add its proximity to the aggregate, a
-# separate method so that the cone has a concrete type
+# load the candidate point into cone k and return its squared proximity, or infinity if the
+# point is rejected before that is computed, a separate method so that the cone has a concrete type
 function check_cone_prox(
     cone_k::Cones.Cone{T},
     k::Int,
     cand::Point{T},
     searcher::StepSearcher{T},
     irtmu::T,
-    agg_proxsqr::T,
 ) where {T <: Real}
-    use_max_prox = searcher.use_max_prox
-    proxsqr_bound = abs2(searcher.prox_bound)
-    aggfun = (use_max_prox ? max : +)
-
     Cones.load_point(cone_k, cand.primal_views[k], irtmu)
     Cones.load_dual_point(cone_k, cand.dual_views[k])
     Cones.reset_data(cone_k)
 
-    in_prox_k = false
-    if Cones.is_feas(cone_k) &&
-       Cones.is_dual_feas(cone_k) &&
-       !(
-           searcher.screen_cones[k] &&
-           aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k, irtmu)) >= proxsqr_bound
-       ) &&
-       Cones.check_numerics(cone_k)
-        proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
-        agg_proxsqr = T(aggfun(agg_proxsqr, proxsqr_k))
-        in_prox_k = (agg_proxsqr < proxsqr_bound)
-        # if the exact check factorized the Hessian, try the cheaper lower bound first
-        # at later trials
-        searcher.screen_cones[k] =
-            hasproperty(cone_k, :hess_fact_updated) && cone_k.hess_fact_updated
+    (Cones.is_feas(cone_k) && Cones.is_dual_feas(cone_k)) || return T(Inf)
+    if searcher.screen_cones[k] &&
+       Cones.proxsqr_lower_bound(cone_k, irtmu) >= abs2(T(PROX_BOUND))
+        return T(Inf)
     end
-    return (in_prox_k, agg_proxsqr)
+    Cones.check_numerics(cone_k) || return T(Inf)
+    proxsqr_k = Cones.get_proxsqr(cone_k, irtmu)
+    # if the exact check factorized the Hessian, try the cheaper lower bound first at later trials
+    searcher.screen_cones[k] =
+        hasproperty(cone_k, :hess_fact_updated) && cone_k.hess_fact_updated
+    return proxsqr_k
 end

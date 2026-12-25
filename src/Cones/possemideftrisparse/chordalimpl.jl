@@ -431,7 +431,6 @@ end
 function get_proxsqr(
     cone::PosSemidefTriSparse{PSDSparseChordal, T},
     irtmu::T,
-    ::Bool,
 ) where {T <: Real}
     g = grad(cone)
     @. cone.vec1 = irtmu * cone.dual_point + g

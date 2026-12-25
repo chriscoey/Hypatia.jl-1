@@ -39,28 +39,10 @@ default_options = (
 porc = Solvers.PredOrCentStepper{Float64}
 comb = Solvers.CombinedStepper{Float64}
 stepper_options = [
-    "basic" => porc(
-        use_adjustment = false,
-        use_curve_search = false,
-        use_max_prox = false,
-        prox_bound = 0.2844,
-    ),
-    "prox" => porc(use_adjustment = false, use_curve_search = false),
+    "basic" => porc(use_adjustment = false, use_curve_search = false),
     "toa" => porc(use_adjustment = true, use_curve_search = false),
     "curve" => porc(use_adjustment = true, use_curve_search = true),
-    "comb" => comb(shift_sched = 0),
-    "prox_val2" =>
-        porc(use_adjustment = false, use_curve_search = false, prox_bound = 0.2844),
-    "prox_val3" =>
-        porc(use_adjustment = false, use_curve_search = false, prox_bound = 0.5),
-    "prox_val4" =>
-        porc(use_adjustment = false, use_curve_search = false, prox_bound = 0.9),
-    "prox_val5" =>
-        porc(use_adjustment = false, use_curve_search = false, prox_bound = 0.9999),
-    "comb_val2" => comb(shift_sched = 0, prox_bound = 0.2844),
-    "comb_val3" => comb(shift_sched = 0, prox_bound = 0.5),
-    "comb_val4" => comb(shift_sched = 0, prox_bound = 0.9),
-    "comb_val5" => comb(shift_sched = 0, prox_bound = 0.9999),
+    "comb" => comb(),
 ]
 
 # instance sets and real types to run and corresponding time limits (seconds)

@@ -748,10 +748,10 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         solver.worst_dir_res = 0
 
         step(stepper, solver) || return NumericalFailure
-        calc_mu(solver)
+        solver.stepper isa CombinedStepper || calc_mu(solver)
 
         if min(point.tau[], point.kap[], solver.mu) <= 0
-            @warn("tau, kappa, or mu is nonpositive; terminating")
+            solver.verbose && println("tau, kappa, or mu is nonpositive")
             return NumericalFailure
         end
 
