@@ -1,12 +1,12 @@
 name: Whole design
 on:
   push:
-    branches: ['scratch/ci-all-3']
+    branches: ['scratch/ci-all-4']
 jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, SPECS: "base=2a1fd587 new=f22b7635b080a3b6747b35bd10136e3a13ec992c zer=b73ca95813229048cae71d6cd436f8f4ca7858e3"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, SPECS: "four=702811428bc87ae1e135efe6223ea55fb09748df three=36957e285f5009ff0629654fa33fd37fb236a708"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
@@ -47,7 +47,7 @@ jobs:
           - {n: 10, insts: "5 19 46 66 78 105 111 128 131 141"}
           - {n: 11, insts: "1 16 23 39 59 72 85 101 118 127"}
           - {n: 12, insts: "8 18 26 54 65 79 86 103 123 137"}
-    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", UNIT_INSTANCES: "1 3 5 8 9 12 13 14 17 18 24 25 27 28 29 30 32 33 34 35 36 37 38 41 42 44 47 48 49 50 51 52 53 54 56 57 59 60 63 64 65 66 67 70 71 72 74 76 77 78 79 82 83 86 87 88 89 90 91 93 94 96 98 99 101 103 104 106 107 109 110 111 112 113 114 115 116 117 118 119 121 122 126 127 128 129 130 131 133 134 137 138 139 140 141 142 143 144", SPECS: "base=2a1fd587 new=f22b7635b080a3b6747b35bd10136e3a13ec992c zer=b73ca95813229048cae71d6cd436f8f4ca7858e3"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.insts }}", UNIT_INSTANCES: "1 3 5 8 9 12 13 14 17 18 24 25 27 28 29 30 32 33 34 35 36 37 38 41 42 44 47 48 49 50 51 52 53 54 56 57 59 60 63 64 65 66 67 70 71 72 74 76 77 78 79 82 83 86 87 88 89 90 91 93 94 96 98 99 101 103 104 106 107 109 110 111 112 113 114 115 116 117 118 119 121 122 126 127 128 129 130 131 133 134 137 138 139 140 141 142 143 144", SPECS: "four=702811428bc87ae1e135efe6223ea55fb09748df three=36957e285f5009ff0629654fa33fd37fb236a708"}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
