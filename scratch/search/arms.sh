@@ -28,7 +28,7 @@ for v in $ARMS; do
     dw) sha=b9cd185bb771fec48dcc553694739753727f5646;;
     di) sha=3ef7a61c36084df40edd64d2f66474e58b608821;;
     de) sha=868d33df6d3619328eae493151ea8afc6cca4b4e;;
-    df) sha=ed4d5a971a9b62ba71c4f8ee5fddf8420752e221;;
+    df) sha=143d153dee20bea395d5a8c69efa483fe95fcd63;;
     ms) sha=2a1fd587c8f302ac707c5641fe82d17b61036d7d;;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
