@@ -823,6 +823,28 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test norm(G * x + s, Inf) <= 1e-6 * norm(x, Inf)
     end
 
+    @testset "dependent equalities are not ill-posed" begin
+        # minimize x₁ + x₂ subject to x₁ + 2 x₂ = 2 twice, and its dual, which has a free line. The
+        # dependence proves nothing about interior points, even if it is not removed
+        T = Float64
+        (A, b) = (T[1 2; 1e-3 2e-3], T[2, 2e-3])
+        nonneg = Cone{T}[Cones.Nonnegative{T}(2)]
+        primal = (ones(T, 2), A, b, -one(T) * I, zeros(T, 2), nonneg)
+        dual = (-b, zeros(T, 0, 2), T[], Matrix(A'), ones(T, 2), nonneg)
+        for data in (primal, dual), preprocess in (false, true), rescale in (false, true)
+            syssolver = Solvers.SymIndefDenseSystemSolver{T}()
+            solver = Solvers.Solver{T}(; verbose = false, syssolver, preprocess, rescale)
+            Solvers.load(solver, Hypatia.Models.Model{T}(data...))
+            Solvers.solve(solver)
+            @test !in(
+                Solvers.get_status(solver),
+                (Solvers.PrimalIllPosed, Solvers.DualIllPosed),
+            )
+            preprocess && @test Solvers.get_status(solver) == Solvers.Optimal
+            preprocess && @test abs(Solvers.get_primal_obj(solver)) ≈ 1
+        end
+    end
+
     @testset "certificates with BigFloat and with large data" begin
         function get_status(T, c, A, b, G, h; rescale = false)
             solver = Solvers.Solver{T}(; verbose = false, rescale)

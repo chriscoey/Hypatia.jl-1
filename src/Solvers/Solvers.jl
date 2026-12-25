@@ -766,22 +766,23 @@ end
 
 # status if the current iterate is a certificate that the primal or dual problem is ill-posed,
 # with a relaxed tolerance if near, or nothing if it is not. If A'y + G'z = 0, b'y + h'z = 0 and
-# z is nonzero, then s'z = 0 for all feasible s, so none is in the interior of the cone; if z = 0,
-# the primal equalities are dependent. In both cases, a tiny change of b and h can make the model
-# infeasible. The same holds for x and s and the dual. The comparisons are strict to exclude zero
-# vectors
+# z is nonzero, then s'z = 0 for all feasible s, so none is in the interior of the cone. The
+# residuals are relative to z, so a change of G and h by at most the tolerance makes them zero, and
+# if z is only rounding error, y shows that equalities are dependent but proves nothing about the
+# cone. The same holds for x and s and the dual, where the residuals must be small relative to x,
+# which multiplies the data, and to s, which must be nonzero. The comparisons are strict to exclude
+# zero vectors
 function illposed_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
     tol = (near ? solver.near_factor : one(T)) * solver.tol_illposed
     (; point, measures) = solver
     m = measures
 
-    yz_norm = max(norm(point.y, Inf), norm(point.z, Inf))
-    if max(m.x_norm_res_t, abs(m.dual_obj_t)) < tol * yz_norm
+    if max(m.x_norm_res_t, abs(m.dual_obj_t)) < tol * norm(point.z, Inf)
         return (near ? NearPrimalIllPosed : PrimalIllPosed)
     end
 
-    # relative to x only, since s has no data
-    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) < tol * norm(point.x, Inf)
+    xs_norm = min(norm(point.x, Inf), norm(point.s, Inf))
+    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) < tol * xs_norm
         return (near ? NearDualIllPosed : DualIllPosed)
     end
 
