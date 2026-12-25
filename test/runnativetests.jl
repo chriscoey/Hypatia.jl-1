@@ -975,7 +975,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         # these instances do not reliably reach the default tolerances
         inst_relaxed = ["doublynonnegativetri1", "hyporootdettri3"]
         for inst_name in inst_defaults
-            default_tol_relax = (inst_name in inst_relaxed ? 1000 : nothing)
+            default_tol_relax = (inst_name in inst_relaxed ? 100 : nothing)
             options = (; default_options..., default_tol_relax)
             test_instance_solver(inst_name, Float64, options)
         end

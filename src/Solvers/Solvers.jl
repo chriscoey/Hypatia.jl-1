@@ -650,11 +650,10 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
 end
 
 # the residuals of a solution are relative to 1 plus the magnitudes of c, b and h, where 1 is in
-# the units of the data before or after scaling by `tau_scale`, whichever is stricter
+# the units before scaling by `tau_scale`
 function feas_scales(solver::Solver)
     (; c, b, h) = solver.model
-    unit = min(1, solver.tau_scale)
-    return map(v -> inv(unit + norm(v, Inf)), (c, b, h))
+    return map(v -> inv(solver.tau_scale + norm(v, Inf)), (c, b, h))
 end
 
 # update the residuals and measures of the current iterate
@@ -725,7 +724,7 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
 
     # check optimality
     if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
-        unit = min(1, abs2(solver.tau_scale)) # see feas_scales
+        unit = abs2(solver.tau_scale) # an objective value of 1 before scaling
         is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt * unit)
         worst_gap = min(m.gap * tau, abs(primal_obj_t - dual_obj_t))
         max_tau_obj = max(unit * tau, min(abs(primal_obj_t), abs(dual_obj_t)))
