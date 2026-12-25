@@ -25,6 +25,8 @@ for v in $ARMS; do
     db) sha=7bd5fe40eb6867596f6ba780fc7470eaec456e9a;;
     ds) sha=702811428bc87ae1e135efe6223ea55fb09748df;;
     dc) sha=36957e285f5009ff0629654fa33fd37fb236a708;;
+    dw) sha=b9cd185bb771fec48dcc553694739753727f5646;;
+    di) sha=3ef7a61c36084df40edd64d2f66474e58b608821;;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
     r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;
