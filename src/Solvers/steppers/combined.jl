@@ -113,20 +113,25 @@ function update_stepper_points(
         @views begin
             cand = point.vec[1:end]
             dir_cent = stepper.dir_cent.vec[1:end]
-            (dir_pred, dir_predadj) = (stepper.dir_pred.vec[1:end], stepper.dir_predadj.vec[1:end])
+            (dir_pred, dir_predadj) =
+                (stepper.dir_pred.vec[1:end], stepper.dir_predadj.vec[1:end])
         end
     end
-    @. cand +=
-        alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent
+    @. cand += alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent
     return
 end
 
-# start with a slightly longer step than the last one
+# start the search with a slightly longer step than the last one
 start_sched(stepper::CombinedStepper) = max(1, stepper.searcher.prev_sched - 2)
 
 # point and target of the path to check
-is_acceptable(model::Models.Model{T}, stepper::CombinedStepper{T}, alpha::T) where {T <: Real} =
-    is_near_path(model, stepper, (1 - alpha) * stepper.path_mu)
+function is_acceptable(
+    model::Models.Model{T},
+    stepper::CombinedStepper{T},
+    alpha::T,
+) where {T <: Real}
+    return is_near_path(model, stepper, (1 - alpha) * stepper.path_mu)
+end
 
 function print_header_more(stepper::CombinedStepper, solver::Solver)
     @printf("%5s %9s", "step", "alpha")

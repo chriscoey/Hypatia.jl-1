@@ -61,8 +61,9 @@ function alpha_schedule(T::Type{<:Real})
     return T[-expm1(ratio^i * max_log) for i in 0:(num_steps - 1)]
 end
 
-# return the first step length in the schedule, from index sched, for which the point is
-# acceptable, or zero if there is none
+# return a step length in the schedule for which the point is acceptable but not for the next longer
+# one, or zero if there is none. The search goes from long to short from index sched, and if the
+# first length is acceptable, it starts again with longer ones
 function search_alpha(
     point::Point{T},
     model::Models.Model{T},
@@ -70,27 +71,32 @@ function search_alpha(
     sched::Int = start_sched(stepper),
 ) where {T <: Real}
     searcher = stepper.searcher
-
-    for i in sched:length(searcher.alpha_sched)
+    # update only ztsk, in stepper.temp, and the points and gradients of the cones
+    function is_acceptable_sched(i::Int)
         alpha = searcher.alpha_sched[i]
-        # update ztsk only in stepper.temp
         update_stepper_points(alpha, point, stepper, true)
-
-        # NOTE updates cone points and grad
-        if is_acceptable(model, stepper, alpha)
-            searcher.prev_sched = i
-            return alpha
-        end
+        return is_acceptable(model, stepper, alpha)
     end
 
-    return zero(T)
+    num_longer = 2
+    while true
+        i = findnext(is_acceptable_sched, eachindex(searcher.alpha_sched), sched)
+        isnothing(i) && return zero(T)
+        if i > sched || sched == 1
+            searcher.prev_sched = i
+            return searcher.alpha_sched[i]
+        end
+        num_longer *= 2
+        sched = max(1, sched - num_longer)
+    end
 end
 
 # index in the schedule of the first step length to try
 start_sched(stepper::Stepper) = 1
 
-is_acceptable(model::Models.Model{T}, stepper::Stepper{T}, ::T) where {T <: Real} =
-    check_cone_points(model, stepper)
+function is_acceptable(model::Models.Model{T}, stepper::Stepper{T}, ::T) where {T <: Real}
+    return check_cone_points(model, stepper)
+end
 
 # the nonnegative cone is a product of half-lines
 num_factors(cone::Cones.Nonnegative) = Cones.dimension(cone)
@@ -217,8 +223,7 @@ function check_cone_prox(
     Cones.reset_data(cone_k)
 
     (Cones.is_feas(cone_k) && Cones.is_dual_feas(cone_k)) || return T(Inf)
-    if searcher.screen_cones[k] &&
-       Cones.proxsqr_lower_bound(cone_k, irtmu) > max_proxsqr
+    if searcher.screen_cones[k] && Cones.proxsqr_lower_bound(cone_k, irtmu) > max_proxsqr
         return T(Inf)
     end
     Cones.check_numerics(cone_k) || return T(Inf)
