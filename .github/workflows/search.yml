@@ -1,7 +1,7 @@
 name: Step search
 on:
   push:
-    branches: ['scratch/ci-search-13']
+    branches: ['scratch/ci-search-14']
 jobs:
   quick:
     name: ${{ matrix.s.n }}
@@ -12,7 +12,7 @@ jobs:
       max-parallel: 12
       matrix:
         s:
-          - {n: "smalllp", f: "smalllp", a: "dw di"}
+          - {n: "smalllp", f: "smalllp", a: "dc de"}
     env:
       OPENBLAS_NUM_THREADS: 1
       JULIA_NUM_THREADS: 1
@@ -48,8 +48,8 @@ jobs:
       max-parallel: 12
       matrix:
         s:
-          - {n: "growth", f: "growth", a: "dw di"}
-          - {n: "native", f: "native", a: "dw di", t: "Float64 Float32 BigFloat"}
+          - {n: "growth", f: "growth", a: "dc de"}
+          - {n: "native", f: "native", a: "dc de", t: "Float64 Float32 BigFloat"}
     env:
       OPENBLAS_NUM_THREADS: 1
       JULIA_NUM_THREADS: 1
