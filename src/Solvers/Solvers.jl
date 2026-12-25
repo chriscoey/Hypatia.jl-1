@@ -266,7 +266,7 @@ mutable struct Solver{T <: Real}
     b_scale::Vector{T}
     c_scale::Vector{T}
     h_scale::Vector{T}
-    init_tau::T
+    tau_scale::T
 
     function Solver{T}(;
         verbose::Bool = true,
@@ -579,7 +579,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.result = Point(model)
     use_dense_model = solver.config.use_dense_model
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
-    solver.init_tau = one(T)
+    solver.tau_scale = one(T)
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_matrices!(model)
 
@@ -615,9 +615,9 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     model.h = copy(orig_model.h)
     if solver.used_rescaling
         # rescale using scalings computed during first load
-        model.c ./= solver.c_scale
-        model.b ./= solver.b_scale
-        model.h ./= solver.h_scale
+        @. model.c *= solver.tau_scale / solver.c_scale
+        @. model.b *= solver.tau_scale / solver.b_scale
+        @. model.h *= solver.tau_scale / solver.h_scale
     end
 
     setup_point(solver, false)
@@ -668,8 +668,8 @@ end
 
 function initialize_point(solver::Solver{T}) where {T <: Real}
     point = solver.point
-    point.tau[] = solver.init_tau
-    point.kap[] = inv(solver.init_tau)
+    point.tau[] = 1
+    point.kap[] = 1
 
     calc_mu(solver)
     if isnan(solver.mu) || abs(one(T) - solver.mu) > sqrt(eps(T))
@@ -802,6 +802,8 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
     dual_obj_t = -dot(model.b, point.y) - dot(model.h, point.z)
     solver.tau_residual = primal_obj_t - dual_obj_t + point.kap[]
 
+    # the measures are for the scaled data, but the objective values are for the user's
+    obj_scale = abs2(solver.tau_scale)
     measures = Measures{T}(;
         solver.mu,
         primal_obj_t,
@@ -810,8 +812,8 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
         y_norm_res_t,
         z_norm_res_t,
         tau_feas = abs(solver.tau_residual),
-        primal_obj = primal_obj_t / tau + model.obj_offset,
-        dual_obj = dual_obj_t / tau + model.obj_offset,
+        primal_obj = primal_obj_t / tau / obj_scale + model.obj_offset,
+        dual_obj = dual_obj_t / tau / obj_scale + model.obj_offset,
         gap = dot(point.z, point.s) / tau / tau,
         worst_norm_res = max(x_norm_res, y_norm_res, z_norm_res),
         x_feas = x_norm_res * x_scale,
@@ -868,7 +870,7 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
     max_res =
-        min(tol * -primal_obj_t, tol_res * max(norm(point.x, Inf), norm(point.s, Inf)))
+        min(tol * -primal_obj_t, tol_res * norm(point.x, Inf))
     is_negative = -primal_obj_t > dot_error((c, point.x))
     if is_negative && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
         return (near ? NearDualInfeasible : DualInfeasible)
@@ -899,8 +901,8 @@ function illposed_status(solver::Solver{T}; near::Bool = false) where {T <: Real
         return (near ? NearPrimalIllPosed : PrimalIllPosed)
     end
 
-    xs_norm = max(norm(point.x, Inf), norm(point.s, Inf))
-    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) < tol * xs_norm
+    # relative to x only, since s has no data
+    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) < tol * norm(point.x, Inf)
         return (near ? NearDualIllPosed : DualIllPosed)
     end
 

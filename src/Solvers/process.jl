@@ -95,7 +95,7 @@ chosen so that the nonzeros in each row of the scaled matrix have root mean squa
 squares of the scales minimize a convex function, sum over nonzeros of e^t - t where t is the
 logarithm of the square of the scaled entry, so the scaled matrix always exists and is unique.
 Hence it does not depend on the units of the columns, equalities, cones, objective or
-right-hand side. A scale for tau is the same as the initial point tau = 1 / kap = scale.
+right-hand side.
 =#
 const MAX_SCALE_SWEEPS = 100
 
@@ -179,17 +179,17 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     row_scale = inv.(sqrt.(z[group]))
     b_scale = solver.b_scale = row_scale[1:p]
     h_scale = solver.h_scale = row_scale[(p + 1):end]
-    solver.init_tau = sqrt(t)
+    tau_scale = solver.tau_scale = sqrt(t)
 
     c_diag = Diagonal(c_scale)
-    model.c = c_diag \ c
+    model.c = (c_diag \ c) * tau_scale
     model.A = A / c_diag
     model.G = G / c_diag
     b_diag = Diagonal(b_scale)
-    model.b = b_diag \ b
+    model.b = (b_diag \ b) * tau_scale
     ldiv!(b_diag, model.A)
     h_diag = Diagonal(h_scale)
-    model.h = h_diag \ h
+    model.h = (h_diag \ h) * tau_scale
     ldiv!(h_diag, model.G)
 
     return true
@@ -339,7 +339,7 @@ function update_dual_eq(solver::Solver{T}, init_s::Vector{T}) where {T <: Real}
     model.c = model.c[solver.x_keep_idxs]
     iszero(model.n) && return zeros(T, 0)
 
-    rhs_x = vcat(model.b * solver.init_tau, model.h * solver.init_tau - init_s)
+    rhs_x = vcat(model.b, model.h - init_s)
 
     if solver.init_use_indirect ||
        !isa(model.A, AbstractMatrix) ||
@@ -456,7 +456,7 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
         # not reducing
         model.b = model.b[solver.y_keep_idxs]
 
-        rhs_y = mul!(copy(model.c), model.G', init_z, -1, -solver.init_tau)
+        rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
         if solver.init_use_indirect
             # use indirect method TODO pick lsqr or lsmr
             return IterativeSolvers.lsqr(model.A', rhs_y)
@@ -476,7 +476,7 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
     @views copyto!(Rpib0, model.b[solver.y_keep_idxs])
     ldiv!(solver.Ap_fact.R', Rpib0)
     # offset = offset0 + cQ1 * (R' \ b0)
-    model.obj_offset += dot(cQ1, Rpib0)
+    model.obj_offset += dot(cQ1, Rpib0) / abs2(solver.tau_scale)
 
     model.b = zeros(T, 0)
 
@@ -516,9 +516,9 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     end
 
     # a solution is normalized by tau, but a certificate is not
-    solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t)
-    solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t)
-    scale = (is_solution ? tau : one(T))
+    solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t / solver.tau_scale)
+    solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t / solver.tau_scale)
+    scale = (is_solution ? tau * solver.tau_scale : one(T))
     @. result.s = point.s / scale
     @. result.z = point.z / scale
 
@@ -550,13 +550,13 @@ function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool
 
     # x = Q * [(R' \ b0), x]
     Ap_rank = length(Rpib0)
-    is_solution && @views copyto!(result.x[1:Ap_rank], Rpib0)
+    is_solution && @views @. result.x[1:Ap_rank] = Rpib0 / solver.tau_scale
     @views @. result.x[(Ap_rank + 1):end][solver.x_keep_idxs] = solver.point.x / scale
     lmul!(solver.Ap_fact.Q, result.x)
 
     # y = R \ (-cQ1' - GQ1' * z)
     y = GQ1' * result.z
-    is_solution && (y .+= cQ1)
+    is_solution && (y .+= cQ1 ./ solver.tau_scale)
     ldiv!(solver.Ap_fact.R, y)
     @views @. result.y[solver.y_keep_idxs] = -y
     return

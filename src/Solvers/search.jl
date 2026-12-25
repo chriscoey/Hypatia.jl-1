@@ -55,7 +55,7 @@ end
 # the step lengths to try, from long to short: a step reduces the residuals by a factor
 # 1 - alpha, and the logarithms of successive factors have a constant ratio
 function alpha_schedule(T::Type{<:Real})
-    (max_alpha, min_alpha, ratio) = (T(0.9999), T(1e-6), T(0.75))
+    (max_alpha, min_alpha, ratio) = (T(0.9999), eps(T), T(0.75))
     max_log = log1p(-max_alpha)
     num_steps = 1 + floor(Int, log(ratio, log1p(-min_alpha) / max_log))
     return T[-expm1(ratio^i * max_log) for i in 0:(num_steps - 1)]
