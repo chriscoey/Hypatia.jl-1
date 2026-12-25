@@ -861,18 +861,27 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     tol = near_factor * solver.tol_infeas
     tol_res = near_factor * solver.tol_feas
     max_res = min(tol * dual_obj_t, tol_res * max(norm(point.y, Inf), norm(point.z, Inf)))
-    if dual_obj_t > 0 && m.x_norm_res_t <= max_res
+    (; b, c, h) = solver.model
+    is_positive = dual_obj_t > dot_error((b, point.y), (h, point.z))
+    if is_positive && m.x_norm_res_t <= max_res
         return (near ? NearPrimalInfeasible : PrimalInfeasible)
     end
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
     max_res =
         min(tol * -primal_obj_t, tol_res * max(norm(point.x, Inf), norm(point.s, Inf)))
-    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
+    is_negative = -primal_obj_t > dot_error((c, point.x))
+    if is_negative && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
         return (near ? NearDualInfeasible : DualInfeasible)
     end
 
     return nothing
+end
+
+# bound on the rounding error of a sum of dot products
+function dot_error(pairs::Tuple{AbstractVector{T}, AbstractVector{T}}...) where {T <: Real}
+    num = sum(length(v) for (v, _) in pairs)
+    return num * eps(T) * sum(sum(abs(v * w) for (v, w) in zip(vs...); init = zero(T)) for vs in pairs)
 end
 
 # status if the current iterate is a certificate that the primal or dual problem is ill-posed,
