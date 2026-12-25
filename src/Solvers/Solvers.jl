@@ -140,7 +140,9 @@ does not change. The values used are printed above the iteration log.
   - `tol_abs_opt`: absolute optimality gap tolerance; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
   - `tol_infeas`: tolerance for detecting primal or dual infeasibility, on the residual
-    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`.
+    of the certificate relative to its objective value; default `eps(T)^(1.5 p)`. The
+    residual relative to the largest entry of the certificate must also be at most
+    `tol_feas`.
   - `tol_illposed`: tolerance for detecting that the primal or dual problem has no interior
     point, on the residual and the objective value of the certificate, both relative to its
     largest entry; default `eps(T)^(1.5 p)`. This is only checked if the solve stops
