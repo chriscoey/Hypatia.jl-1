@@ -37,7 +37,7 @@ nothing # hide
 ```
 
 Now we load the model, solve it and query the solution.
-The log describes the model after the equality constraints are eliminated:
+The log gives the size of the loaded model and, since the equality constraints are eliminated here, the size that is solved:
 
 ```@repl native
 solver = Solvers.Solver{T}(verbose = true);
@@ -49,7 +49,7 @@ Solvers.get_dual_obj(solver)
 Solvers.get_x(solver)
 ```
 
-The field `solver.has_result` is `true` if there is a solution or certificate for the current model, which may be inaccurate, depending on the status.
+`Solvers.has_result(solver)` is `true` if there is a solution or certificate for the current model, which may be inaccurate, depending on the status.
 Otherwise, for example after inconsistent equality constraints or after modifying the model, the objective values are `NaN`, and `get_x`, `get_y`, `get_z` and `get_s` throw an error.
 
 The status `NonfiniteData`, which is `INVALID_MODEL` in MathOptInterface, means that the data have entries that are `NaN`, infinite, or too large for the number type of the solver.

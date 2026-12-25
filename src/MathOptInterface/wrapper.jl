@@ -402,7 +402,7 @@ function MOI.get(opt::Optimizer, attr::MOI.DualObjectiveValue)
     return _sense_val(opt.obj_sense) * opt.solver.dual_obj
 end
 
-MOI.get(opt::Optimizer, ::MOI.ResultCount) = (opt.solver.has_result ? 1 : 0)
+MOI.get(opt::Optimizer, ::MOI.ResultCount) = (Solvers.has_result(opt.solver) ? 1 : 0)
 
 function MOI.get(opt::Optimizer, attr::MOI.VariablePrimal, vi::VI)
     MOI.check_result_index_bounds(opt, attr)

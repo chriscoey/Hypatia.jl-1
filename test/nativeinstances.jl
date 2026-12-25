@@ -59,7 +59,7 @@ function build_solve_check(
     status = Solvers.get_status(solver)
     primal_obj = Solvers.get_primal_obj(solver)
     dual_obj = Solvers.get_dual_obj(solver)
-    if solver.has_result
+    if Solvers.has_result(solver)
         x = Solvers.get_x(solver)
         y = Solvers.get_y(solver)
         z = Solvers.get_z(solver)
