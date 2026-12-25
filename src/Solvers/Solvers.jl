@@ -152,9 +152,10 @@ needed.
     change them by many orders of magnitude, load the changed model instead.
   - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for estimating the ranks of
     the QR factorizations used in preprocessing.
-  - `tol_inconsistent::Real = init_tol_qr`: tolerance for detecting inconsistent
-    equality constraints, on the residual of each dependent one relative to the
-    magnitude of its entry of `b` or `c` if that exceeds 1.
+  - `tol_inconsistent::Real = init_tol_qr`: dependent equality constraints are
+    consistent if the residual of each one, relative to the magnitude of its entry of `b`
+    or `c` if that exceeds 1, is at most this tolerance. Otherwise they are inconsistent
+    if there is a certificate that satisfies `tol_infeas` and `tol_feas`.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
   - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
@@ -438,12 +439,7 @@ function solve(solver::Solver{T}) where {T <: Real}
         setup_loaded(solver)
     end
 
-    if solver.status in inconsistent_statuses
-        # the equalities seem inconsistent, and the point is the certificate, with tau = 0
-        calc_mu(solver)
-        calc_measures(solver, feas_scales(solver))
-        isnothing(convergence_status(solver)) && (solver.status = NumericalFailure)
-    else
+    if !in(solver.status, inconsistent_statuses)
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
@@ -523,15 +519,8 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     model = solver.model
 
     model.obj_offset = orig_model.obj_offset
-    model.c = copy(orig_model.c)
-    model.b = copy(orig_model.b)
-    model.h = copy(orig_model.h)
-    if solver.used_rescaling
-        # rescale using scalings computed during first load
-        @. model.c *= solver.tau_scale / solver.c_scale
-        @. model.b *= solver.tau_scale / solver.b_scale
-        @. model.h *= solver.tau_scale / solver.h_scale
-    end
+    (model.c, model.b, model.h) = (orig_model.c, orig_model.b, orig_model.h)
+    solver.used_rescaling && rescale_vectors!(solver)
 
     model.c = model.c[solver.x_keep_idxs]
     model.b = model.b[solver.y_keep_idxs]
@@ -712,7 +701,10 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
         primal_obj = primal_obj_t / tau / obj_scale + model.obj_offset,
         dual_obj = dual_obj_t / tau / obj_scale + model.obj_offset,
         gap = dot(point.z, point.s) / tau / tau,
-        norm_res_t = max(tau * max(x_norm_res, y_norm_res, z_norm_res), abs(solver.tau_residual)),
+        norm_res_t = max(
+            tau * max(x_norm_res, y_norm_res, z_norm_res),
+            abs(solver.tau_residual),
+        ),
         x_feas = x_norm_res * x_scale,
         y_feas = y_norm_res * y_scale,
         z_feas = z_norm_res * z_scale,
@@ -755,8 +747,7 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     end
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
-    max_res =
-        min(tol * -primal_obj_t, tol_res * norm(point.x, Inf))
+    max_res = min(tol * -primal_obj_t, tol_res * norm(point.x, Inf))
     is_negative = -primal_obj_t > dot_error((c, point.x))
     if is_negative && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
         return (near ? NearDualInfeasible : DualInfeasible)
@@ -768,7 +759,9 @@ end
 # bound on the rounding error of a sum of dot products
 function dot_error(pairs::Tuple{AbstractVector{T}, AbstractVector{T}}...) where {T <: Real}
     num = sum(length(v) for (v, _) in pairs)
-    return num * eps(T) * sum(sum(abs(v * w) for (v, w) in zip(vs...); init = zero(T)) for vs in pairs)
+    error(v, w) = eps(T) * abs(v * w)
+    return num *
+           sum(sum(error(v, w) for (v, w) in zip(vs...); init = zero(T)) for vs in pairs)
 end
 
 # status if the current iterate is a certificate that the primal or dual problem is ill-posed,

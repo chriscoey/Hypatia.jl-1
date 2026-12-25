@@ -417,20 +417,6 @@ end
         @test MOI.get(opt, MOI.VariablePrimal(), index_map[x]) ≈ 2 rtol = 1e-6
     end
 
-    @testset "optimize again without the dense model option" begin
-        opt = Hypatia.Optimizer()
-        MOI.set(opt, MOI.Silent(), true)
-        MOI.copy_to(opt, first(lp_src()))
-        G = opt.solver.orig_model.G
-        MOI.optimize!(opt)
-        @test opt.solver.orig_model.G === G # the original model is not modified
-        @test opt.solver.model.G isa Matrix
-        MOI.set(opt, MOI.RawOptimizerAttribute("use_dense_model"), false)
-        MOI.optimize!(opt)
-        @test !(opt.solver.model.G isa Matrix)
-        @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
-    end
-
     @testset "options are checked before solving" begin
         for name in (:tol_illposed, :init_tol_qr, :tol_inconsistent)
             message = "ArgumentError: `$name` is -1.0 but must be nonnegative"

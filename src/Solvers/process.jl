@@ -80,6 +80,14 @@ function dependent_residual(
     return residual
 end
 
+# whether the current point, with tau = 0, is a certificate of infeasibility. Otherwise the residual
+# of the dependent equalities is due to rounding, or too small to prove anything
+function is_certificate(solver::Solver)
+    calc_mu(solver)
+    calc_measures(solver, feas_scales(solver))
+    return !isnothing(convergence_status(solver))
+end
+
 # largest residual, each relative to the magnitude of its own right-hand side if that exceeds 1
 function max_rel_residual(residual::Vector{T}, rhs::Vector{T}) where {T <: Real}
     return maximum(abs(r) / max(one(T), abs(v)) for (r, v) in zip(residual, rhs))
@@ -119,13 +127,14 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
         end
     end
 
-    # sums of squares and numbers of nonzeros
-    (W, col_num, row_num) = group_squares(T, A, G, group, num_groups)
-    c2 = T.(abs2.(c))
-    bh2 = zeros(T, num_groups)
+    # sums of squares, which can overflow in a type narrower than Float64, and numbers of nonzeros
+    S = promote_type(T, Float64)
+    (W, col_num, row_num) = group_squares(S, A, G, group, num_groups)
+    c2 = abs2.(S.(c))
+    bh2 = zeros(S, num_groups)
     bh_num = zeros(Int, num_groups)
     for (i, bh_i) in enumerate(Iterators.flatten((b, h)))
-        bh2[group[i]] += abs2(T(bh_i))
+        bh2[group[i]] += abs2(S(bh_i))
         bh_num[group[i]] += !iszero(bh_i)
     end
     num_AG = sum(col_num)
@@ -135,14 +144,14 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     row_num .+= bh_num
 
     # squares of the scales
-    x = ones(T, n)
-    z = ones(T, num_groups)
-    t = one(T)
+    x = ones(S, n)
+    z = ones(S, num_groups)
+    t = one(S)
     Wz = W' * z
     Wx = similar(z)
     for sweep in 1:MAX_SCALE_SWEEPS
         # overall sizes of [A; G], c and [b; h]
-        r_AG = iszero(num_AG) ? one(T) : num_AG / dot(x, Wz)
+        r_AG = iszero(num_AG) ? one(S) : num_AG / dot(x, Wz)
         r_c = num_c / (t * dot(c2, x))
         r_bh = num_bh / (t * dot(bh2, z))
         if num_c > 0 && num_bh > 0
@@ -150,13 +159,14 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
             z .*= sqrt(r_AG * r_bh / r_c)
             t *= sqrt(r_c * r_bh / r_AG)
         else
-            x .*= r_AG
-            num_c > 0 && (t *= r_c / r_AG)
-            num_bh > 0 && (t *= r_bh)
+            x .*= sqrt(r_AG)
+            z .*= sqrt(r_AG)
+            num_c > 0 && (t *= r_c / sqrt(r_AG))
+            num_bh > 0 && (t *= r_bh / sqrt(r_AG))
         end
 
         # columns, then rows
-        worst = zero(T)
+        worst = zero(S)
         mul!(Wz, W', z)
         for j in 1:n
             col_num[j] > 0 || continue
@@ -172,27 +182,34 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
             worst = max(worst, abs(log(f)))
         end
         mul!(Wz, W', z)
-        worst < T(0.1) && break
+        worst < 0.1 && break
     end
 
-    c_scale = solver.c_scale = inv.(sqrt.(x))
-    row_scale = inv.(sqrt.(z[group]))
+    c_scale = solver.c_scale = T.(inv.(sqrt.(x)))
+    row_scale = T.(inv.(sqrt.(z[group])))
     b_scale = solver.b_scale = row_scale[1:p]
     h_scale = solver.h_scale = row_scale[(p + 1):end]
-    tau_scale = solver.tau_scale = sqrt(t)
+    solver.tau_scale = T(sqrt(t))
+    rescale_vectors!(solver)
 
     c_diag = Diagonal(c_scale)
-    model.c = (c_diag \ c) * tau_scale
     model.A = A / c_diag
     model.G = G / c_diag
     b_diag = Diagonal(b_scale)
-    model.b = (b_diag \ b) * tau_scale
     ldiv!(b_diag, model.A)
     h_diag = Diagonal(h_scale)
-    model.h = (h_diag \ h) * tau_scale
     ldiv!(h_diag, model.G)
 
     return true
+end
+
+# replace c, b and h by scaled copies
+function rescale_vectors!(solver::Solver)
+    (; model, tau_scale) = solver
+    model.c = @. model.c / solver.c_scale * tau_scale
+    model.b = @. model.b / solver.b_scale * tau_scale
+    model.h = @. model.h / solver.h_scale * tau_scale
+    return
 end
 
 function rescale_data(solver::Solver{T}) where {T <: Real}
@@ -283,16 +300,15 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     else
         vcat(A, G)
     end
-    AG_fact =
-        solver.AG_fact = if issparse(AG)
-            if !use_sparse_fact
-                qr!(Matrix(AG), ColumnNorm())
-            else
-                qr(AG, tol = solver.init_tol_qr)
-            end
+    AG_fact = solver.AG_fact = if issparse(AG)
+        if !use_sparse_fact
+            qr!(Matrix(AG), ColumnNorm())
         else
-            qr!(AG, ColumnNorm())
+            qr(AG, tol = solver.init_tol_qr)
         end
+    else
+        qr!(AG, ColumnNorm())
+    end
     AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
 
     AG_rank == n && return
@@ -317,14 +333,11 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
         x = new_point(solver).x
         x .= residual ./ norm(residual, Inf)
         x[x_keep_idxs] = -(AG_fact \ vcat(A * x, G * x))
-        if solver.verbose
-            println(
-                "some dual equality constraints appear to be inconsistent " *
-                "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
-            )
+        if is_certificate(solver)
+            solver.verbose && println("some dual equality constraints are inconsistent")
+            solver.status = DualInconsistent
+            return
         end
-        solver.status = DualInconsistent
-        return
     end
     if solver.verbose
         println("$(n - AG_rank) of $n dual equality constraints are dependent")
@@ -387,14 +400,12 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
             y = new_point(solver).y
             y .= residual ./ norm(residual, Inf)
             y[y_keep_idxs] = -(Ap_fact \ (A' * y))
-            if solver.verbose
-                println(
-                    "some primal equality constraints appear to be inconsistent " *
-                    "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
-                )
+            if is_certificate(solver)
+                solver.verbose &&
+                    println("some primal equality constraints are inconsistent")
+                solver.status = PrimalInconsistent
+                return
             end
-            solver.status = PrimalInconsistent
-            return
         end
         if solver.verbose
             p = model.p
@@ -441,8 +452,10 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     end
 
     # a solution is normalized by tau, but a certificate is not
-    solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t / solver.tau_scale)
-    solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t / solver.tau_scale)
+    solver.primal_obj =
+        (is_solution ? measures.primal_obj : measures.primal_obj_t / solver.tau_scale)
+    solver.dual_obj =
+        (is_solution ? measures.dual_obj : measures.dual_obj_t / solver.tau_scale)
     scale = (is_solution ? tau * solver.tau_scale : one(T))
     @. result.s = point.s / scale
     @. result.z = point.z / scale
@@ -464,4 +477,3 @@ function postprocess(solver::Solver{T}) where {T <: Real}
 
     return
 end
-
