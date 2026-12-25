@@ -266,6 +266,7 @@ mutable struct Solver{T <: Real}
     b_scale::Vector{T}
     c_scale::Vector{T}
     h_scale::Vector{T}
+    init_tau::T
 
     function Solver{T}(;
         verbose::Bool = true,
@@ -578,6 +579,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.result = Point(model)
     use_dense_model = solver.config.use_dense_model
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
+    solver.init_tau = one(T)
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_matrices!(model, use_dense_model)
 
@@ -667,8 +669,8 @@ end
 
 function initialize_point(solver::Solver{T}) where {T <: Real}
     point = solver.point
-    point.tau[] = one(T)
-    point.kap[] = one(T)
+    point.tau[] = solver.init_tau
+    point.kap[] = inv(solver.init_tau)
 
     calc_mu(solver)
     if isnan(solver.mu) || abs(one(T) - solver.mu) > sqrt(eps(T))
@@ -962,7 +964,13 @@ function free_memory(
     return free_memory(syssolver.fact_cache)
 end
 
-_plural(n::Integer) = n == 1 ? "" : "s"
+function Base.show(io::IO, solver::Solver)
+    print(io, typeof(solver), ": ", solver.status)
+    if solver.status != NotLoaded
+        print(io, "; ", Models.describe_size(solver.orig_model))
+    end
+    return
+end
 
 # verbose helpers
 function print_header(stepper::Stepper, solver::Solver{T}) where {T}
@@ -976,13 +984,24 @@ function print_header(stepper::Stepper, solver::Solver{T}) where {T}
         typeof(solver.syssolver),
     ) config.reduce config.use_dense_model
     println()
-    @printf "Problem with %i variable%s, %i equality constraint%s and %i cone%s:" model.n _plural(
-        model.n,
-    ) model.p _plural(model.p) length(model.cones) _plural(length(model.cones))
-    println()
-    for (cone, idxs) in zip(model.cones, model.cone_idxs)
-        @printf "%i-dimensional %s cone." length(idxs) Cones.pretty_name(cone)
-        println()
+    orig_model = solver.orig_model
+    println("Problem with ", Models.describe_size(orig_model), ":")
+    lines = [
+        "$(length(idxs))-dimensional $(Cones.pretty_name(cone)) cone" for
+        (cone, idxs) in zip(orig_model.cones, orig_model.cone_idxs)
+    ]
+    counts = Dict{String, Int}()
+    for line in lines
+        counts[line] = get(counts, line, 0) + 1
+    end
+    for line in unique(lines)
+        println(line, counts[line] == 1 ? "." : " ($(counts[line]) times).")
+    end
+    if (model.n, model.p) != (orig_model.n, orig_model.p)
+        println(
+            "Solving with $(Models.counted(model.n, "variable")) and " *
+            "$(Models.counted(model.p, "equality constraint")) after preprocessing.",
+        )
     end
     println()
     @printf("%5s %12s %12s |%9s ", "iter", "p_obj", "d_obj", "abs_gap")
