@@ -422,6 +422,8 @@ const option_names = fieldnames(Solver)[1:(findfirst(==(:status), fieldnames(Sol
 function reset_status(solver::Solver, status::Status)
     solver.status = status
     solver.has_result = false
+    solver.primal_obj = NaN
+    solver.dual_obj = NaN
     solver.num_iters = 0
     solver.solve_time = 0
     return
@@ -861,13 +863,12 @@ get_status(solver::Solver) = solver.status
 get_solve_time(solver::Solver) = solver.solve_time
 get_num_iters(solver::Solver) = solver.num_iters
 
-function get_primal_obj(solver::Solver{T}) where {T <: Real}
-    return (solver.has_result ? solver.primal_obj : T(NaN))
-end
+# whether there is a solution or certificate for the current model
+has_result(solver::Solver) = solver.has_result
 
-function get_dual_obj(solver::Solver{T}) where {T <: Real}
-    return (solver.has_result ? solver.dual_obj : T(NaN))
-end
+# NaN if there is no result
+get_primal_obj(solver::Solver) = solver.primal_obj
+get_dual_obj(solver::Solver) = solver.dual_obj
 
 get_s(solver::Solver) = copy(get_result(solver).s)
 get_z(solver::Solver) = copy(get_result(solver).z)
@@ -875,7 +876,7 @@ get_x(solver::Solver) = copy(get_result(solver).x)
 get_y(solver::Solver) = copy(get_result(solver).y)
 
 function get_result(solver::Solver)
-    solver.has_result ||
+    has_result(solver) ||
         error("there is no result for the current model (status $(solver.status))")
     return solver.result
 end

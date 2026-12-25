@@ -403,7 +403,7 @@ end
         solver = Solvers.Solver{T}(verbose = false)
         function test_no_result(status)
             @test Solvers.get_status(solver) == status
-            @test !solver.has_result
+            @test !Solvers.has_result(solver)
             @test isnan(Solvers.get_primal_obj(solver))
             @test isnan(Solvers.get_dual_obj(solver))
             message = "no result for the current model (status $status)"
@@ -423,7 +423,7 @@ end
         model = Hypatia.Models.Model{T}(T[1], T[1; 1;;], T[1, 1], T[-1;;], T[0], cones)
         function solve_consistent()
             Solvers.solve(solver)
-            @test solver.has_result
+            @test Solvers.has_result(solver)
             @test Solvers.get_x(solver) ≈ T[1]
         end
         Solvers.load(solver, model)

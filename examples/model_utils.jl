@@ -77,7 +77,7 @@ function process_result(model::Models.Model{T}, solver::Solvers.Solver{T}) where
 
     primal_obj = Solvers.get_primal_obj(solver)
     dual_obj = Solvers.get_dual_obj(solver)
-    if solver.has_result
+    if Solvers.has_result(solver)
         z = Solvers.get_z(solver)
         s = Solvers.get_s(solver)
         x = Solvers.get_x(solver)
