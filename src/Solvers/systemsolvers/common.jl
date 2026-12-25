@@ -152,7 +152,7 @@ function setup_point_sub(
         @views point_sub.z = point_sub.vec[n + p .+ (1:q)]
         point_sub.z_views = [view(point_sub.z, idxs) for idxs in model.cone_idxs]
     end
-    set_point_sub_rhs(syssolver, model)
+    has_tau || set_point_sub_rhs(syssolver, model)
     return
 end
 
