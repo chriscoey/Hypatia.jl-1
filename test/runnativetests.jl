@@ -249,8 +249,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test Solvers.get_num_iters(solver) == iters
         @test Solvers.get_primal_obj(solver) == obj
 
-        # after modifying b, the start with an operator G is that of a new setup, where the
-        # preprocessing reorders the equalities
+        # after modifying b, the start with an operator G is that of a new setup
         G = LinearMaps.LinearMap(Matrix{T}(-I, 2, 2))
         cones = Cone{T}[Cones.Nonnegative{T}(2)]
         starts = map((T[1, 4], T[1, 2])) do b
@@ -260,7 +259,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            @test solver.reuse_setup && solver.y_keep_idxs == [2, 1]
+            @test solver.reuse_setup
             if b != T[1, 4]
                 Solvers.modify_b(solver, T[1, 4])
                 Solvers.solve(solver)
@@ -827,6 +826,28 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         (x, s) = (Solvers.get_x(solver), Solvers.get_s(solver))
         @test x / norm(x, Inf) ≈ T[0, 1] atol = 1e-6
         @test norm(G * x + s, Inf) <= 1e-6 * norm(x, Inf)
+    end
+
+    @testset "independent columns, $T" for T in (Float32, Float64, BigFloat)
+        is_independent = Solvers.has_independent_columns
+        A = T[1 2 0 3; 0 1 5 0]
+        G = T[3 0 1 1; 0 4 0 1; 1 1 1 0]
+        for to_matrix in (Matrix{T}, SparseMatrixCSC{T, Int})
+            (A1, G1) = (to_matrix(A), to_matrix(G))
+            @test is_independent(A1, G1)
+            @test !is_independent(G1)
+            # the units of the columns do not matter
+            D = Diagonal(T[1e12, 1, 1e-12, 1])
+            @test is_independent(A1 * D, G1 * D)
+            # a combination of the other columns, or zero
+            for last_col in (T[1 // 3, -1 // 7, 1], zeros(T, 3))
+                M = vcat(A, G)
+                M[:, 4] = M[:, 1:3] * last_col
+                @test !is_independent(to_matrix(M))
+            end
+        end
+        # linear operators are not checked
+        @test is_independent(A, LinearMaps.LinearMap(G))
     end
 
     @testset "dependent equalities are not ill-posed" begin

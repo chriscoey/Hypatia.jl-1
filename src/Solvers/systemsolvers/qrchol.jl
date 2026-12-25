@@ -7,7 +7,7 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 
 #=
 QR+Cholesky linear system solver
-requires precomputed QR factorization of A'
+uses a QR factorization of A', so requires that the rows of A are independent
 
 solves linear system in naive.jl by first eliminating s, kap, and tau via the
 method in the symindef solver, then reducing the 3x3 symmetric indefinite system
@@ -59,8 +59,8 @@ function solve_subsystem3(
     mul!(syssolver.QpbxGHbz, model.G', z, true, true)
 
     if !iszero(model.p)
-        lmul!(solver.Ap_fact.Q', syssolver.QpbxGHbz)
-        ldiv!(solver.Ap_fact.R', y)
+        lmul!(syssolver.A_Q', syssolver.QpbxGHbz)
+        ldiv!(syssolver.A_R', y)
         @views copyto!(sol.vec[1:(model.p)], y)
 
         if !isempty(syssolver.Q2div)
@@ -77,7 +77,7 @@ function solve_subsystem3(
         ldiv!(x_sub2, syssolver.fact, syssolver.Q2div)
     end
 
-    iszero(model.p) || lmul!(solver.Ap_fact.Q, x)
+    iszero(model.p) || lmul!(syssolver.A_Q, x)
 
     mul!(syssolver.Gx, model.G, x)
     for (k, cone_k) in enumerate(model.cones)
@@ -89,7 +89,7 @@ function solve_subsystem3(
     if !iszero(model.p)
         copyto!(y, syssolver.Q1pbxGHbz)
         mul!(y, syssolver.GQ1', syssolver.HGx, -1, true)
-        ldiv!(solver.Ap_fact.R, y)
+        ldiv!(syssolver.A_R, y)
     end
 
     return sol
@@ -139,6 +139,8 @@ mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     rhs_const::Point{T}
 
     use_sqrt_hess_cones::Vector{Bool}
+    A_Q::LinearAlgebra.AbstractQ{T} # QR factorization of A'
+    A_R::UpperTriangular{T, Matrix{T}}
     GQ1::AbstractMatrix{T}
     GQ2::AbstractMatrix{T}
     QpbxGHbz::Vector{T}
@@ -174,11 +176,13 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.use_sqrt_hess_cones = falses(length(cone_idxs))
 
     # products of the Hessians with a dense matrix are faster, whatever the density
-    GQ = @something(
-        solver.GQ,
-        iszero(p) ? convert(Matrix{T}, model.G) :
-        mul_G_Q(convert(Matrix{T}, model.G), solver.Ap_fact.Q),
-    )
+    GQ = convert(Matrix{T}, model.G)
+    if !iszero(p)
+        A_fact = qr!(Matrix(model.A'))
+        syssolver.A_Q = A_fact.Q
+        syssolver.A_R = UpperTriangular(A_fact.R)
+        GQ = GQ * syssolver.A_Q
+    end
 
     syssolver.GQ2 = (iszero(p) ? GQ : GQ[:, (p + 1):end])
     syssolver.HGQ2 = zeros(T, q, nmp)
@@ -200,7 +204,6 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
         syssolver.GQ1x_k = [view(syssolver.GQ1x, idxs, :) for idxs in cone_idxs]
     end
 
-    solver.GQ = nothing # free memory
     setup_point_sub(syssolver, model)
 
     return syssolver

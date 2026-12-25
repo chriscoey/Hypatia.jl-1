@@ -31,11 +31,6 @@ function LinearAlgebra.lmul!(
     return copyto!(x, lmul!(Qt.Q.Q', x[Qt.Q.prow]))
 end
 
-# G Q, where a very inefficient method is used for sparse G and sparse QR
-# see https://github.com/JuliaLang/julia/issues/31124#issuecomment-501540818
-mul_G_Q(G, Q) = G * Q
-mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
-
 # Q factor and column permutation of a pivoted QR factorization
 get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
 @static if USE_GPL_LIBS
@@ -258,66 +253,46 @@ end
 
 # remove dependent equalities, or find a certificate that some are inconsistent
 function preprocess_equalities(solver::Solver{T}) where {T <: Real}
-    if solver.syssolver isa QRCholSystemSolver{T} && !iszero(solver.model.p)
-        # this system solver needs the Q factor of A' and G Q anyway, and [A; G] has independent
-        # columns if and only if G has on the null space of A
-        solver.time_inity = @elapsed handle_primal_eq(solver)
-        solver.status == PrimalInconsistent && return
-        solver.time_initx = @elapsed has_independent = has_independent_columns(solver)
-        has_independent && return
-        solver.GQ = nothing # the columns of A and G change
-    end
-    solver.time_initx += @elapsed handle_dual_eq(solver)
+    model = solver.model
+    solver.time_initx =
+        @elapsed has_independent_columns(model.A, model.G) || handle_dual_eq(solver)
     solver.status == DualInconsistent && return
-    y_keep_idxs = solver.y_keep_idxs
-    solver.time_inity += @elapsed handle_primal_eq(solver)
-    solver.y_keep_idxs = y_keep_idxs[solver.y_keep_idxs]
+    solver.time_inity =
+        @elapsed has_independent_columns(model.A') || handle_primal_eq(solver)
     return
 end
 
+# Whether the columns of M = vcat(Ms...) are certainly independent. This is much faster than a
+# pivoted QR factorization of M, which is needed only if some columns are nearly dependent.
+# Reducing the diagonal D of M'M by a factor 1 - δ, where δ bounds the rounding errors, leaves
+# a positive definite matrix if and only if the singular values of M D^(-1/2) exceed √δ.
+function has_independent_columns(Ms::AbstractMatrix{T}...) where {T <: Real}
+    (m, n) = (sum(size(M, 1) for M in Ms), size(first(Ms), 2))
+    iszero(n) && return true
+    m < n && return false
+    MtM = Models.compact_matrix(T, sum(M' * M for M in Ms))
+    scale = 1 - (m + n) * eps(T)
+    for j in 1:n
+        MtM[j, j] *= scale
+    end
+    if issparse(MtM) && !(USE_GPL_LIBS && T <: Float64)
+        MtM = Matrix(MtM)
+    end
+    return issuccess(cholesky(Symmetric(MtM); check = false))
+end
+
+# linear operators are not preprocessed
+has_independent_columns(Ms...) = true
+
 function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     model = solver.model
-    n = model.n
-    solver.x_keep_idxs = 1:n
-    iszero(n) && return
-
-    A = model.A
-    G = model.G
-    isa(A, AbstractMatrix) && isa(G, AbstractMatrix) || return
-
-    use_sparse_fact = (USE_GPL_LIBS && T <: Float64)
-    AG = if iszero(model.p)
-        # A is empty
-        if issparse(G)
-            G
-        elseif G isa Diagonal && use_sparse_fact
-            sparse(G)
-        elseif G isa Matrix{T}
-            copy(G)
-        else
-            Matrix(G)
-        end
-    else
-        vcat(A, G)
-    end
-    AG_fact = solver.AG_fact = if issparse(AG)
-        if !use_sparse_fact
-            qr!(Matrix(AG), ColumnNorm())
-        else
-            qr(AG, tol = solver.init_tol_qr)
-        end
-    else
-        qr!(AG, ColumnNorm())
-    end
+    (; n, p, A, G) = model
+    AG_fact = pivoted_qr(vcat(A, G), solver.init_tol_qr)
     AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
-
     AG_rank == n && return
-
     (AG_fact, x_keep_idxs) = independent_qr(AG_fact, AG_rank)
-    solver.AG_fact = AG_fact
 
     # yz_sub = Q * vcat((R' \ c_sub), zeros(p + q - AG_rank))
-    p = model.p
     yz_sub = zeros(T, p + model.q)
     yz_sub1 = view(yz_sub, 1:AG_rank)
     @views copyto!(yz_sub1, model.c[x_keep_idxs])
@@ -343,7 +318,7 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
         println("$(n - AG_rank) of $n dual equality constraints are dependent")
     end
 
-    # modify model to remove/reorder some primal variables x
+    # modify model to remove some primal variables x
     model.A = A[:, x_keep_idxs]
     model.G = G[:, x_keep_idxs]
     model.c = model.c[x_keep_idxs]
@@ -352,74 +327,50 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# whether G has independent columns on the null space of A, from the QR factorization of A'
-function has_independent_columns(solver::Solver{T}) where {T <: Real}
-    (; n, p, G) = solver.model
-    GQ = solver.GQ = mul_G_Q(convert(Matrix{T}, G), solver.Ap_fact.Q)
-    n == p && return true
-    size(GQ, 1) < n - p && return false
-    return get_rank_est(qr!(GQ[:, (p + 1):end], ColumnNorm()), solver.init_tol_qr) == n - p
-end
-
 function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     model = solver.model
-    p = model.p
-    solver.y_keep_idxs = 1:p
-    A = model.A
-    (iszero(p) || !isa(A, AbstractMatrix)) && return
-
-    # factorize A'
-    Ap_fact =
-        solver.Ap_fact =
-            if issparse(A) &&
-               USE_GPL_LIBS &&
-               T <: Float64 &&
-               !isa(solver.syssolver, QRCholDenseSystemSolver{T})
-                qr(sparse(A'), tol = solver.init_tol_qr)
-            else
-                qr!(Matrix(A'), ColumnNorm())
-            end
+    (; n, p, A) = model
+    Ap_fact = pivoted_qr(A', solver.init_tol_qr)
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
-
+    Ap_rank == p && return
     (Ap_fact, y_keep_idxs) = independent_qr(Ap_fact, Ap_rank)
-    solver.Ap_fact = Ap_fact
 
-    if Ap_rank < p
-        # some dependent primal equalities, so check if they are consistent
-        # x_sub = Q * vcat((R' \ b_sub), zeros(n - Ap_rank))
-        x_sub = zeros(T, model.n)
-        @views x_sub1 = x_sub[1:Ap_rank]
-        @views copyto!(x_sub1, model.b[y_keep_idxs])
-        ldiv!(Ap_fact.R', x_sub1)
-        lmul!(Ap_fact.Q, x_sub)
-        residual = dependent_residual((A,), (x_sub,), model.b, y_keep_idxs)
-        residual_max = max_rel_residual(residual, model.b)
-        if residual_max > solver.tol_inconsistent
-            # add a combination of the independent equalities so that A'y = 0, which gives
-            # b'y = -‖residual‖² times the same factor
-            y = new_point(solver).y
-            y .= residual ./ norm(residual, Inf)
-            y[y_keep_idxs] = -(Ap_fact \ (A' * y))
-            if is_certificate(solver)
-                solver.verbose &&
-                    println("some primal equality constraints are inconsistent")
-                solver.status = PrimalInconsistent
-                return
-            end
-        end
-        if solver.verbose
-            p = model.p
-            println("$(p - Ap_rank) of $p primal equality constraints " * "are dependent")
+    # x_sub = Q * vcat((R' \ b_sub), zeros(n - Ap_rank))
+    x_sub = zeros(T, n)
+    x_sub1 = view(x_sub, 1:Ap_rank)
+    @views copyto!(x_sub1, model.b[y_keep_idxs])
+    ldiv!(Ap_fact.R', x_sub1)
+    lmul!(Ap_fact.Q, x_sub)
+
+    residual = dependent_residual((A,), (x_sub,), model.b, y_keep_idxs)
+    residual_max = max_rel_residual(residual, model.b)
+    if residual_max > solver.tol_inconsistent
+        # add a combination of the independent equalities so that A'y = 0, which gives
+        # b'y = -‖residual‖² times the same factor
+        y = new_point(solver).y
+        y .= residual ./ norm(residual, Inf)
+        y[y_keep_idxs] = -(Ap_fact \ (A' * y))
+        if is_certificate(solver)
+            solver.verbose && println("some primal equality constraints are inconsistent")
+            solver.status = PrimalInconsistent
+            return
         end
     end
+    if solver.verbose
+        println("$(p - Ap_rank) of $p primal equality constraints are dependent")
+    end
 
-    solver.y_keep_idxs = y_keep_idxs
-
-    # modify model to remove/reorder some dual variables y
+    # modify model to remove some dual variables y
     model.A = A[y_keep_idxs, :]
     model.b = model.b[y_keep_idxs]
     model.p = Ap_rank
+    solver.y_keep_idxs = y_keep_idxs
     return
+end
+
+function pivoted_qr(M::AbstractMatrix{T}, tol::T) where {T <: Real}
+    is_sparse = issparse(M) && USE_GPL_LIBS && T <: Float64
+    return is_sparse ? qr(sparse(M); tol) : qr!(convert(Matrix{T}, M), ColumnNorm())
 end
 
 # (pivoted) QR factorizations are usually rank-revealing but may be unreliable

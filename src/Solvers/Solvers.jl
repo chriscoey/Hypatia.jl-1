@@ -205,9 +205,6 @@ mutable struct Solver{T <: Real}
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
-    Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
-    AG_fact::Union{Nothing, Factorization{T}} # QR of [A; G], if needed
-    GQ::Union{Nothing, Matrix{T}} # G times the Q factor of A', if needed
 
     # current iterate
     point::Point{T}
@@ -494,8 +491,6 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_matrices!(model)
 
-    # do not keep data from an earlier setup
-    solver.Ap_fact = solver.AG_fact = solver.GQ = nothing
     solver.x_keep_idxs = 1:model.n
     solver.y_keep_idxs = 1:model.p
     solver.preprocess && preprocess_equalities(solver)
@@ -508,8 +503,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     # TODO support the others
     can_update = solver.syssolver isa Union{QRCholSystemSolver{T}, SymIndefSystemSolver{T}}
     # nor does it check removed equalities again, whose consistency depends on b or c
-    (n, p) = (length(solver.result.x), length(solver.result.y))
-    kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
+    kept_all = (model.n == orig_model.n && model.p == orig_model.p)
     solver.reuse_setup = can_update && kept_all
     return
 end
@@ -522,8 +516,6 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     (model.c, model.b, model.h) = (orig_model.c, orig_model.b, orig_model.h)
     solver.used_rescaling && rescale_vectors!(solver)
 
-    model.c = model.c[solver.x_keep_idxs]
-    model.b = model.b[solver.y_keep_idxs]
     setup_point(solver)
 
     set_point_sub_rhs(solver.syssolver, solver.model)
