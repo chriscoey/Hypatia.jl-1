@@ -74,14 +74,19 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     copyto!(dir_cent.vec, dir.vec)
     solver.time_uprhs += @elapsed update_rhs_centadj(solver, rhs, dir)
     copyto!(stepper.rhs_centadj.vec, rhs.vec)
-    solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
-    has_dir || return false
-    copyto!(dir_centadj.vec, dir.vec)
+    if USE_CENTADJ
+        solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
+        has_dir || return false
+        copyto!(dir_centadj.vec, dir.vec)
+    end
 
     # calculate affine/prediction direction and adjustment
     solver.time_uprhs += @elapsed update_rhs_pred(solver, rhs)
     solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
     has_dir || return false
+    # the prediction from the centered point, to first order: its right-hand side is the gradient
+    # term of the path condition instead of the dual point
+    dir.vec .-= dir_cent.vec
     copyto!(dir_pred.vec, dir.vec)
     solver.time_uprhs += @elapsed update_rhs_predadj(solver, rhs, dir)
     copyto!(stepper.rhs_predadj.vec, rhs.vec)
@@ -141,10 +146,9 @@ function update_stepper_points(
     stepper::CombinedStepper{T},
     ztsk_only::Bool,
 ) where {T <: Real}
-    # part of the centering direction, 1 - alpha unless the step is shorter than one over the
-    # number of cones; then it goes to zero, but more slowly than alpha, so that a short enough
-    # step is acceptable
-    cent = (1 - alpha) * min(one(T), sqrt(stepper.searcher.num_factors * alpha))
+    # the centering part is full unless the step is shorter than one over the number of cones
+    cent = min(one(T), sqrt(stepper.searcher.num_factors * alpha))
+    cent_adj = (USE_CENTADJ ? cent^2 * (1 - alpha) : zero(T))
     if ztsk_only
         cand = stepper.temp.ztsk
         copyto!(cand, point.ztsk)
@@ -161,7 +165,7 @@ function update_stepper_points(
         end
     end
     @. cand +=
-        alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent + cent^2 * dir_centadj +
+        cent * dir_cent + cent_adj * dir_centadj + alpha * dir_pred + alpha^2 * dir_predadj +
         alpha * cent * dir_cross
     return
 end
