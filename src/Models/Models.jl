@@ -12,6 +12,7 @@ module Models
 
 using DocStringExtensions
 using LinearAlgebra
+using SparseArrays
 import Hypatia.Cones
 
 """
@@ -113,14 +114,19 @@ function convert_operators!(model::Model{T}, use_dense::Bool) where {T <: Real}
     return model
 end
 
-# convert the entries of A and G matrices to type T, and the matrices to dense if use_dense
-function convert_matrices!(model::Model{T}, use_dense::Bool) where {T <: Real}
-    matrix_type = (use_dense ? Matrix{T} : AbstractMatrix{T})
-    convert_matrix(M::AbstractMatrix) = convert(matrix_type, M)
-    convert_matrix(M) = M
-    model.A = convert_matrix(model.A)
-    model.G = convert_matrix(model.G)
+# convert the entries of A and G to type T, and store each matrix in the form for which products
+# with vectors are faster: dense if more than a tenth of the entries are nonzero, else sparse
+function convert_matrices!(model::Model{T}) where {T <: Real}
+    model.A = compact_matrix(T, model.A)
+    model.G = compact_matrix(T, model.G)
     return model
+end
+
+compact_matrix(::Type, M) = M # linear operator
+
+function compact_matrix(::Type{T}, M::AbstractMatrix) where {T <: Real}
+    is_dense = (10 * count(!iszero, M) > length(M))
+    return is_dense ? convert(Matrix{T}, M) : convert(SparseMatrixCSC{T, Int}, M)
 end
 
 end

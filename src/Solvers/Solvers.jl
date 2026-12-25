@@ -581,7 +581,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
     solver.init_tau = one(T)
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
-    Models.convert_matrices!(model, use_dense_model)
+    Models.convert_matrices!(model)
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing

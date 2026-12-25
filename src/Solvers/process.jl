@@ -270,12 +270,6 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     AG_fact =
         solver.AG_fact = if issparse(AG)
             if !use_sparse_fact
-                @warn(
-                    "using dense factorization of [A; G] in preprocessing and " *
-                    "initial point finding because sparse factorization for number " *
-                    "type $T is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
                 qr!(Matrix(AG), ColumnNorm())
             else
                 qr(AG, tol = solver.init_tol_qr)
@@ -373,12 +367,6 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     Ap_fact =
         solver.Ap_fact = if issparse(A)
             if !(USE_GPL_LIBS && T <: Float64)
-                @warn(
-                    "using dense factorization of A' in preprocessing and initial " *
-                    "point finding because sparse factorization for number type $T " *
-                    "is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
                 qr!(Matrix(A'), ColumnNorm())
             else
                 qr(sparse(A'), tol = solver.init_tol_qr)
