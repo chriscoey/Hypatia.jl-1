@@ -852,16 +852,15 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
                     Solvers.update_lhs(dense, solver)
                     Solvers.update_lhs(solver.syssolver, solver)
 
-                    if sparse_type == Solvers.NaiveSparseSystemSolver
-                        @test Matrix(solver.syssolver.lhs) == dense.lhs
-                    elseif sparse_type == Solvers.NaiveElimSparseSystemSolver
-                        @test Matrix(solver.syssolver.lhs_sub) == dense.lhs_sub
-                    else
-                        # the sparse LHS has a diagonal perturbation in the x and y blocks
-                        lhs = Matrix(solver.syssolver.lhs_sub)
+                    lhs = Matrix(solver.syssolver.solver.lhs)
+                    if sparse_type == Solvers.SymIndefSparseSystemSolver
+                        # only the lower triangle is stored, with a diagonal perturbation in the
+                        # x and y blocks
                         n_p = solver.model.n + solver.model.p
                         lhs[diagind(lhs)[1:n_p]] .= 0
-                        @test lhs == tril(dense.lhs_sub.data)
+                        @test lhs == tril(dense.solver.lhs)
+                    else
+                        @test lhs == dense.solver.lhs
                     end
                 end
             end

@@ -139,8 +139,13 @@ function block_system(::TauElim, model::Models.Model{T}) where {T <: Real}
         (x, z, G'),
     ]
     cone_blocks = [
-        ConeBlock{T}(z[idxs_k], z[idxs_k], cone_k, !Cones.use_dual_barrier(cone_k), nothing)
-        for (cone_k, idxs_k) in zip(model.cones, model.cone_idxs)
+        ConeBlock{T}(
+            z[idxs_k],
+            z[idxs_k],
+            cone_k,
+            !Cones.use_dual_barrier(cone_k),
+            nothing,
+        ) for (cone_k, idxs_k) in zip(model.cones, model.cone_idxs)
     ]
     return BlockSystem{T}(n + p + q, true, blocks, cone_blocks, nothing, [x => 1, y => -1])
 end
@@ -171,7 +176,11 @@ function load(solver::DenseBlocks{T}, system::BlockSystem{T}) where {T <: Real}
     return
 end
 
-function update(solver::DenseBlocks{T}, system::BlockSystem{T}, tau_val::T) where {T <: Real}
+function update(
+    solver::DenseBlocks{T},
+    system::BlockSystem{T},
+    tau_val::T,
+) where {T <: Real}
     foreach(block -> set_block!(solver.lhs, block, cone_sign(system)), system.cone_blocks)
     isnothing(system.tau_entry) || (solver.lhs[system.tau_entry...] = tau_val)
     return
@@ -269,7 +278,11 @@ function load(solver::SparseBlocks{T}, system::BlockSystem{T}) where {T <: Real}
     return
 end
 
-function update(solver::SparseBlocks{T}, system::BlockSystem{T}, tau_val::T) where {T <: Real}
+function update(
+    solver::SparseBlocks{T},
+    system::BlockSystem{T},
+    tau_val::T,
+) where {T <: Real}
     op = (system.is_symmetric ? (-) : identity)
     for (; rows, cols, cone, use_inv) in system.cone_blocks
         H_k = (use_inv ? Cones.inv_hess : Cones.hess)(cone)
@@ -325,8 +338,9 @@ function load(solver::IndirectBlocks{T}, system::BlockSystem{T}) where {T <: Rea
     return
 end
 
-update(solver::IndirectBlocks{T}, ::BlockSystem{T}, tau_val::T) where {T <: Real} =
+function update(solver::IndirectBlocks{T}, ::BlockSystem{T}, tau_val::T) where {T <: Real}
     (solver.tau_val = tau_val; return)
+end
 
 factorize(::IndirectBlocks, ::BlockSystem) = nothing
 
@@ -355,14 +369,16 @@ mutable struct BlockSystemSolver{T <: Real, E <: Elimination, S <: BlockSolver{T
     end
 end
 
-BlockSystemSolver{T, E, S}(; options...) where {T <: Real, E, S} =
-    BlockSystemSolver{T, E, S}(E(); options...)
+function BlockSystemSolver{T, E, S}(; options...) where {T <: Real, E, S}
+    return BlockSystemSolver{T, E, S}(E(); options...)
+end
 
 function BlockSystemSolver{T, SlackElim, S}(;
     use_inv_hess::Bool = true,
     options...,
 ) where {T <: Real, S}
-    use_inv_hess || S !== SparseBlocks{T} ||
+    use_inv_hess ||
+        S !== SparseBlocks{T} ||
         throw(ArgumentError("`use_inv_hess = false` is not supported by sparse solvers"))
     return BlockSystemSolver{T, SlackElim, S}(SlackElim(use_inv_hess); options...)
 end
@@ -462,12 +478,7 @@ function setup_rhs3_k(
     return
 end
 
-function solve_subsystem3(
-    syssolver::SymIndefSystemSolver,
-    ::Solver,
-    sol::Point,
-    rhs::Point,
-)
+function solve_subsystem3(syssolver::SymIndefSystemSolver, ::Solver, sol::Point, rhs::Point)
     solve_blocks(syssolver.solver, sol.vec, rhs.vec)
     return sol
 end
