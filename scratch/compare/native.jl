@@ -12,11 +12,11 @@ Test.finish(q::Quiet) = q
 cfgs = ("default" => () -> (;), "noreduce" => () -> (; reduce = false), "norescale" => () -> (; rescale = false), "symindef" => () -> (; syssolver = S.SymIndefDenseSystemSolver{T}()))
 for (cn, cfg) in cfgs, relax in (10, 1), nm in names_
     T == BigFloat && cn != "default" && continue
-    Random.seed!(1); s = S.Solver{T}(; verbose = false, default_tol_relax = T(relax), cfg()...); q = Quiet("x")
+    Random.seed!(1); s = S.Solver{T}(; verbose = false, default_tol_relax = T(relax), cfg()...); res = Any[]
     err = try
-        redirect_stderr(devnull) do; @testset Quiet "x" begin; global q = Test.get_testset(); getfield(Main, nm)(T; solver = s); end; end; ""
+        redirect_stderr(devnull) do; @testset Quiet "x" begin; ts = Test.get_testset(); try; getfield(Main, nm)(T; solver = s); finally; append!(res, ts.res); end; end; end; ""
     catch e; string(" THROW ", typeof(e)); end
-    bad = count(x -> x isa Union{Test.Fail, Test.Error}, q.res)
+    bad = count(x -> x isa Union{Test.Fail, Test.Error}, res)
     println(io, "native $T $cn | $nm relax=$relax | $(s.status) $(s.num_iters)$err | failed=$bad | 1 1")
 end
 close(io)
