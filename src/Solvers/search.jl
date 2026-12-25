@@ -18,7 +18,7 @@ const PROX_BOUND = 0.99
 # times their number, where r is the squared proximity; then every r is below 1
 const PATH_BOUND = 1
 const USE_SUM = true
-const USE_WEIGHTS = true
+const USE_WEIGHTS = false
 const USE_CROSS = true
 const USE_CENTADJ = true
 path_val(r::Real) = (r < 1 ? r / (1 - r) : typeof(r)(Inf))
