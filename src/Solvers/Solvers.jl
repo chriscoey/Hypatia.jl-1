@@ -144,18 +144,14 @@ needed.
     such as `NearOptimal`) when the solve stops early because of slow progress, a limit, or
     a numerical failure; default `eps(T)^(-p / 2)`, for which the default `tol_feas` is
     relaxed to its square root.
-  - `preprocess::Bool = true`: remove dependent primal and dual equality
-    constraints and detect inconsistent ones before solving, if `A` and `G` are
-    matrices.
+  - `preprocess::Bool = true`: before solving, remove primal and dual equality
+    constraints that the others imply up to `tol_feas`, and detect inconsistent
+    ones, if `A` and `G` are matrices.
   - `rescale::Bool = true`: rescale the rows and columns of the model data. A solve
     after modifying `c`, `b` or `h` can keep the scaling of the loaded model, so to
     change them by many orders of magnitude, load the changed model instead.
   - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for estimating the ranks of
     the QR factorizations used in preprocessing.
-  - `tol_inconsistent::Real = init_tol_qr`: dependent equality constraints are
-    consistent if the residual of each one, relative to the magnitude of its entry of `b`
-    or `c` if that exceeds 1, is at most this tolerance. Otherwise they are inconsistent
-    if there is a certificate that satisfies `tol_infeas` and `tol_feas`.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
   - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
@@ -177,7 +173,6 @@ mutable struct Solver{T <: Real}
     preprocess::Bool
     rescale::Bool
     init_tol_qr::T
-    tol_inconsistent::T
     stepper::Stepper{T}
     syssolver::SystemSolver{T}
 
@@ -251,7 +246,6 @@ mutable struct Solver{T <: Real}
         preprocess::Bool = true,
         rescale::Bool = true,
         init_tol_qr::Real = 1000 * eps(T),
-        tol_inconsistent::Real = init_tol_qr,
         stepper::Stepper{T} = CombinedStepper{T}(),
         syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}(),
     ) where {T <: Real}
@@ -298,7 +292,6 @@ mutable struct Solver{T <: Real}
         solver.preprocess = preprocess
         solver.rescale = rescale
         solver.init_tol_qr = init_tol_qr
-        solver.tol_inconsistent = tol_inconsistent
         solver.stepper = stepper
         solver.syssolver = syssolver
         solver.status = NotLoaded
@@ -333,7 +326,6 @@ function check_options(solver::Solver{T}) where {T <: Real}
         :tol_illposed,
         :tol_slow,
         :init_tol_qr,
-        :tol_inconsistent,
     )
         tol = getfield(solver, name)
         tol >= 0 || throw(ArgumentError("`$name` is $tol but must be nonnegative"))
@@ -436,7 +428,7 @@ function solve(solver::Solver{T}) where {T <: Real}
         setup_loaded(solver)
     end
 
-    if !in(solver.status, inconsistent_statuses)
+    if solver.status == SolveCalled
         initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
@@ -641,11 +633,10 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
     return solver.mu
 end
 
-# the residuals of a solution are relative to 1 plus the magnitudes of c, b and h, where 1 is in
-# the units before scaling by `tau_scale`
+# the residuals of a solution are relative to 1 plus the magnitudes of c, b and h
 function feas_scales(solver::Solver)
     (; c, b, h) = solver.model
-    return map(v -> inv(solver.tau_scale + norm(v, Inf)), (c, b, h))
+    return map(v -> inv(1 + norm(v, Inf)), (c, b, h))
 end
 
 # update the residuals and measures of the current iterate

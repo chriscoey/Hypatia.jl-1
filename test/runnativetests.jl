@@ -551,9 +551,9 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         # a contradiction that is smaller than the tolerance relative to the largest entry of b
         A5 = sparse(T[2 0 0; 0 2 0; 1 -1 0; 1 -1 0])
         b5 = T[2.0 ^ 27, 2.0 ^ 27, 0, 1]
-        # the same contradiction next to an unrelated large entry
+        # a contradiction next to an unrelated large entry
         A4 = T[1 1 0 0; 1 1 0 0; 0 1/64 0 0; 0 0 1 0]
-        b4 = T[0, 1 / 4, 1 / 16, 2 ^ 14]
+        b4 = T[0, 16, 1 / 16, 2 ^ 14]
         M = floatmax(T)
         for (c, A, b, G, h, status) in (
             (c, A, b, T[0 0 -1], T[-4096], Solvers.PrimalInconsistent),
@@ -850,6 +850,18 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         @test is_independent(A, LinearMaps.LinearMap(G))
     end
 
+    @testset "unbounded in any units, $T" for T in all_reals
+        # minimize x subject to M x <= 1
+        for M in (exp2(T(-60)), one(T), exp2(T(60)))
+            cones = Cone{T}[Cones.Nonnegative{T}(1)]
+            model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[M;;], T[1], cones)
+            solver = Solvers.Solver{T}(; verbose = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.DualInfeasible
+        end
+    end
+
     @testset "dependent equalities are not ill-posed" begin
         # minimize x₁ + x₂ subject to x₁ + 2 x₂ = 2 twice, and its dual, which has a free line. The
         # dependence proves nothing about interior points, even if it is not removed
@@ -937,6 +949,11 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             @test Solvers.get_status(solver) == Solvers.DualInconsistent
             x = Solvers.get_x(solver)
             @test x / x[1] ≈ T[1, -500, 0]
+
+            # the second column is nearly dependent, but it matters for the solution (1 - 2²³, 2²³)
+            (A4, b4) = (T[1 1; 1 1+exp2(-43)], T[1, 1 + exp2(-20)])
+            solver = solve_model(zeros(T, 2), A4, b4, zeros(T, 1, 2), T[1]; syssolver)
+            @test Solvers.get_status(solver) == Solvers.NearPrimalInfeasible
 
             # 0.1 x₁ + 0.7 x₂ = 0.1 and 0.3 x₁ + 2.1 x₂ = 0.3 + d, where the certificate has rounding
             # errors that are not small enough relative to d

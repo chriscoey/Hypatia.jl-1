@@ -418,7 +418,7 @@ end
     end
 
     @testset "options are checked before solving" begin
-        for name in (:tol_illposed, :init_tol_qr, :tol_inconsistent)
+        for name in (:tol_illposed, :init_tol_qr)
             message = "ArgumentError: `$name` is -1.0 but must be nonnegative"
             @test_throws message Hypatia.Optimizer(; name => -1)
         end

@@ -58,36 +58,6 @@ function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
     return ldiv!(F.R, Qb[axes(F.R, 1)])
 end
 
-# residual Σₖ Mₖ xₖ - rhs of the equalities, for checking their consistency. Those in
-# indep_idxs are independent, so they are always consistent and their residual is set to zero
-function dependent_residual(
-    Ms::Tuple,
-    xs::Tuple,
-    rhs::Vector{T},
-    indep_idxs::AbstractVector{<:Integer},
-) where {T <: Real}
-    residual = zero(rhs)
-    for (M, x) in zip(Ms, xs)
-        mul!(residual, M, x, true, true)
-    end
-    residual .-= rhs
-    residual[indep_idxs] .= 0
-    return residual
-end
-
-# whether the current point, with tau = 0, is a certificate of infeasibility. Otherwise the residual
-# of the dependent equalities is due to rounding, or too small to prove anything
-function is_certificate(solver::Solver)
-    calc_mu(solver)
-    calc_measures(solver, feas_scales(solver))
-    return !isnothing(convergence_status(solver))
-end
-
-# largest residual, each relative to the magnitude of its own right-hand side if that exceeds 1
-function max_rel_residual(residual::Vector{T}, rhs::Vector{T}) where {T <: Real}
-    return maximum(abs(r) / max(one(T), abs(v)) for (r, v) in zip(residual, rhs))
-end
-
 #=
 rescale the rows and columns of the conic data and the initial tau
 
@@ -217,11 +187,84 @@ end
 # remove dependent equalities, or find a certificate that some are inconsistent
 function preprocess_equalities(solver::Solver{T}) where {T <: Real}
     model = solver.model
-    solver.time_initx =
-        @elapsed has_independent_columns(model.A, model.G) || handle_dual_eq(solver)
-    solver.status == DualInconsistent && return
-    solver.time_inity =
-        @elapsed has_independent_columns(model.A') || handle_primal_eq(solver)
+    (; c, A, b, G) = model
+
+    # both checks are for the full model
+    solver.time_initx = @elapsed begin
+        (x_idxs, x) = independent_equalities(solver, (A, G), c)
+        isnothing(x) || return check_inconsistent(solver; x)
+    end
+    solver.time_inity = @elapsed begin
+        (y_idxs, y) = independent_equalities(solver, (A',), b)
+        isnothing(y) || return check_inconsistent(solver; y)
+    end
+
+    if length(y_idxs) < model.p
+        solver.verbose && println(
+            "$(model.p - length(y_idxs)) of $(model.p) primal equality constraints are dependent",
+        )
+        (model.A, model.b, model.p) = (A[y_idxs, :], b[y_idxs], length(y_idxs))
+        solver.y_keep_idxs = y_idxs
+    end
+    if length(x_idxs) < model.n
+        solver.verbose && println(
+            "$(model.n - length(x_idxs)) of $(model.n) dual equality constraints are dependent",
+        )
+        (model.A, model.G) = (model.A[:, x_idxs], G[:, x_idxs])
+        (model.c, model.n) = (c[x_idxs], length(x_idxs))
+        solver.x_keep_idxs = x_idxs
+    end
+    return
+end
+
+# Indices of independent equalities M' v = rhs, where M = vcat(Ms...), and nothing if they imply
+# the others up to `tol_feas`, as for an optimal solution. If not, instead of nothing a vector w with
+# rhs' w < 0 and M w = 0 up to rounding errors, to prove that the equalities are inconsistent
+function independent_equalities(
+    solver::Solver{T},
+    Ms::Tuple,
+    rhs::Vector{T},
+) where {T <: Real}
+    has_independent_columns(Ms...) && return (eachindex(rhs), nothing)
+    M = vcat(Ms...)
+    fact = pivoted_qr(M, solver.init_tol_qr)
+    rank = get_rank_est(fact, solver.init_tol_qr)
+    rank == length(rhs) && return (eachindex(rhs), nothing)
+    (fact, indep_idxs) = independent_qr(fact, rank)
+
+    # the smallest solution v = Q [R' \ rhs; 0] of the independent equalities
+    v = zeros(T, size(M, 1))
+    v[1:rank] = ldiv!(fact.R', rhs[indep_idxs])
+    lmul!(fact.Q, v)
+    residual = M' * v - rhs
+    residual[indep_idxs] .= 0
+    max_residual = norm(residual, Inf)
+    max_residual <= solver.tol_feas * (1 + norm(rhs, Inf)) && return (indep_idxs, nothing)
+
+    # subtract the combination of the independent columns of M that is equal to M w, which gives
+    # rhs' w = -‖residual‖² / max_residual
+    w = residual / max_residual
+    w[indep_idxs] = -(fact \ (M * w))
+    return (indep_idxs, w)
+end
+
+# set the status given x or y from independent_equalities. If it is not a certificate, the equalities
+# depend on each other too closely to decide whether they are consistent
+function check_inconsistent(solver::Solver; x = nothing, y = nothing)
+    point = new_point(solver)
+    isnothing(x) || copyto!(point.x, x)
+    isnothing(y) || copyto!(point.y, y)
+    calc_mu(solver)
+    calc_measures(solver, feas_scales(solver))
+    status = convergence_status(solver)
+    kind = (isnothing(x) ? "primal" : "dual")
+    if isnothing(status)
+        solver.status = NumericalFailure
+        solver.verbose && println("some $kind equality constraints are nearly dependent")
+    else
+        solver.status = (isnothing(x) ? PrimalInconsistent : DualInconsistent)
+        solver.verbose && println("some $kind equality constraints are inconsistent")
+    end
     return
 end
 
@@ -248,93 +291,10 @@ end
 # linear operators are not preprocessed
 has_independent_columns(Ms...) = true
 
-function handle_dual_eq(solver::Solver{T}) where {T <: Real}
-    model = solver.model
-    (; n, p, A, G) = model
-    AG_fact = pivoted_qr(vcat(A, G), solver.init_tol_qr)
-    AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
-    AG_rank == n && return
-    (AG_fact, x_keep_idxs) = independent_qr(AG_fact, AG_rank)
-
-    # yz_sub = Q * vcat((R' \ c_sub), zeros(p + q - AG_rank))
-    yz_sub = zeros(T, p + model.q)
-    yz_sub1 = view(yz_sub, 1:AG_rank)
-    @views copyto!(yz_sub1, model.c[x_keep_idxs])
-    ldiv!(AG_fact.R', yz_sub1)
-    lmul!(AG_fact.Q, yz_sub)
-
-    @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    residual = dependent_residual((A', G'), (y_sub, z_sub), model.c, x_keep_idxs)
-    residual_max = max_rel_residual(residual, model.c)
-    if residual_max > solver.tol_inconsistent
-        # add a combination of the independent equalities so that A x = 0 and G x = 0, which
-        # gives c'x = -‖residual‖² times the same factor
-        x = new_point(solver).x
-        x .= residual ./ norm(residual, Inf)
-        x[x_keep_idxs] = -(AG_fact \ vcat(A * x, G * x))
-        if is_certificate(solver)
-            solver.verbose && println("some dual equality constraints are inconsistent")
-            solver.status = DualInconsistent
-            return
-        end
-    end
-    if solver.verbose
-        println("$(n - AG_rank) of $n dual equality constraints are dependent")
-    end
-
-    # modify model to remove some primal variables x
-    model.A = A[:, x_keep_idxs]
-    model.G = G[:, x_keep_idxs]
-    model.c = model.c[x_keep_idxs]
-    model.n = AG_rank
-    solver.x_keep_idxs = x_keep_idxs
-    return
-end
-
-function handle_primal_eq(solver::Solver{T}) where {T <: Real}
-    model = solver.model
-    (; n, p, A) = model
-    Ap_fact = pivoted_qr(A', solver.init_tol_qr)
-    Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
-    Ap_rank == p && return
-    (Ap_fact, y_keep_idxs) = independent_qr(Ap_fact, Ap_rank)
-
-    # x_sub = Q * vcat((R' \ b_sub), zeros(n - Ap_rank))
-    x_sub = zeros(T, n)
-    x_sub1 = view(x_sub, 1:Ap_rank)
-    @views copyto!(x_sub1, model.b[y_keep_idxs])
-    ldiv!(Ap_fact.R', x_sub1)
-    lmul!(Ap_fact.Q, x_sub)
-
-    residual = dependent_residual((A,), (x_sub,), model.b, y_keep_idxs)
-    residual_max = max_rel_residual(residual, model.b)
-    if residual_max > solver.tol_inconsistent
-        # add a combination of the independent equalities so that A'y = 0, which gives
-        # b'y = -‖residual‖² times the same factor
-        y = new_point(solver).y
-        y .= residual ./ norm(residual, Inf)
-        y[y_keep_idxs] = -(Ap_fact \ (A' * y))
-        if is_certificate(solver)
-            solver.verbose && println("some primal equality constraints are inconsistent")
-            solver.status = PrimalInconsistent
-            return
-        end
-    end
-    if solver.verbose
-        println("$(p - Ap_rank) of $p primal equality constraints are dependent")
-    end
-
-    # modify model to remove some dual variables y
-    model.A = A[y_keep_idxs, :]
-    model.b = model.b[y_keep_idxs]
-    model.p = Ap_rank
-    solver.y_keep_idxs = y_keep_idxs
-    return
-end
-
+# pivoted QR factorization, sparse if M is sparse and there is one for its type
 function pivoted_qr(M::AbstractMatrix{T}, tol::T) where {T <: Real}
     is_sparse = issparse(M) && USE_GPL_LIBS && T <: Float64
-    return is_sparse ? qr(sparse(M); tol) : qr!(convert(Matrix{T}, M), ColumnNorm())
+    return is_sparse ? qr(sparse(M); tol) : qr(convert(Matrix{T}, M), ColumnNorm())
 end
 
 # (pivoted) QR factorizations are usually rank-revealing but may be unreliable
