@@ -15,6 +15,8 @@ for v in $ARMS; do
     d2) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = (1 - alpha) * min(one(T), sqrt(100 * alpha))");;
     dn) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = (1 - alpha) * min(one(T), sqrt(stepper.searcher.num_factors * alpha))");;
     dnp) sha=$ONE; edits=("    cent = (1 - alpha) * sqrt(alpha)=>    cent = (1 - alpha) * min(one(T), sqrt(stepper.searcher.num_factors * alpha))" "const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
+    dx) sha=9b5bb904e7c1c5dd877e62a4f2f7bcb4a2a6d755;;
+    dxp) sha=9b5bb904e7c1c5dd877e62a4f2f7bcb4a2a6d755; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
     r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;
