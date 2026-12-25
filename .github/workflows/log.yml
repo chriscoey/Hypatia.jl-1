@@ -1,0 +1,33 @@
+name: Iteration logs
+on:
+  push:
+    branches: ['scratch/ci-log-1']
+jobs:
+  solve:
+    name: instances ${{ matrix.s.i }} ${{ matrix.s.v }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        s:
+          - {n: 80-final, i: "80", v: "c47a906b9327ee4eca0ccc0a0616bb099f5a15f7"}
+          - {n: 80-before, i: "80", v: "54e97b791f50cd91c19aa063bc1c44b4cf2fe1f8"}
+          - {n: small-final, i: "67 109 119 123", v: "c47a906b9327ee4eca0ccc0a0616bb099f5a15f7"}
+          - {n: small-master, i: "67 109 119 123", v: "2a1fd587c8f302ac707c5641fe82d17b61036d7d"}
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "${{ matrix.s.i }}"}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: environment
+        run: |
+          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt
+          git worktree add -q -f --detach /tmp/src ${{ matrix.s.v }}; cp -r examples /tmp/env
+          julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path="/tmp/src"))' > rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+      - name: solve
+        run: julia --project=/tmp/env scratch/standard/log.jl 2>&1 | tee rows/log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ matrix.s.n }}", path: rows}
