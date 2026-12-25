@@ -864,7 +864,8 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     end
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
-    max_res = min(tol * -primal_obj_t, tol_res * max(norm(point.x, Inf), norm(point.s, Inf)))
+    max_res =
+        min(tol * -primal_obj_t, tol_res * max(norm(point.x, Inf), norm(point.s, Inf)))
     if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
         return (near ? NearDualInfeasible : DualInfeasible)
     end
