@@ -1,0 +1,17 @@
+name: Accuracy near the boundary
+on:
+  push:
+    branches: ['scratch/ci-unit-4']
+jobs:
+  boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+      - run: set -o pipefail; julia --project=. scratch/unit_boundary.jl 2>&1 | tee boundary.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: boundary, path: boundary.txt}

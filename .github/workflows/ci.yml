@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [scratch/ci-unit-2]
+    branches: [scratch/ci-unit-4]
   pull_request:
     types: [opened, synchronize, reopened]
 # needed to allow julia-actions/cache to delete old caches that it has created
