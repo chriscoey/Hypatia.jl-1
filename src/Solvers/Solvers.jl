@@ -441,7 +441,7 @@ function solve(solver::Solver{T}) where {T <: Real}
     if solver.status in inconsistent_statuses
         # the equalities seem inconsistent, and the point is the certificate, with tau = 0
         calc_mu(solver)
-        calc_measures(solver, feas_scales(solver.model))
+        calc_measures(solver, feas_scales(solver))
         isnothing(convergence_status(solver)) && (solver.status = NumericalFailure)
     else
         initialize_point(solver)
@@ -613,7 +613,7 @@ end
 # return the status
 function run_iterations(solver::Solver{T}) where {T <: Real}
     (; model, stepper, point) = solver
-    scales = feas_scales(model)
+    scales = feas_scales(solver)
     num_slow = 0 # consecutive slow iterations
 
     while true
@@ -660,9 +660,12 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
     return solver.mu
 end
 
-# the residuals of a solution are relative to the magnitudes of c, b and h
-function feas_scales(model::Models.Model)
-    return map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
+# the residuals of a solution are relative to 1 plus the magnitudes of c, b and h, where 1 is in
+# the units of the data before or after scaling by `tau_scale`, whichever is stricter
+function feas_scales(solver::Solver)
+    (; c, b, h) = solver.model
+    unit = min(1, solver.tau_scale)
+    return map(v -> inv(unit + norm(v, Inf)), (c, b, h))
 end
 
 # update the residuals and measures of the current iterate
@@ -730,9 +733,10 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
 
     # check optimality
     if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
-        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt)
+        unit = min(1, abs2(solver.tau_scale)) # see feas_scales
+        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt * unit)
         worst_gap = min(m.gap * tau, abs(primal_obj_t - dual_obj_t))
-        max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
+        max_tau_obj = max(unit * tau, min(abs(primal_obj_t), abs(dual_obj_t)))
         is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
         if is_abs_opt || is_rel_opt
             return (near ? NearOptimal : Optimal)
