@@ -128,9 +128,12 @@ function is_near_path(
 
     irtmu = inv(sqrt(path_mu))
     for k in eachindex(cones)
-        (proxsqr_k, val_k) = cone_path_val(cones[k], k, cand, searcher, irtmu)::Tuple{T, T}
-        (proxsqr_k < max_r) || return false
         cones[k] isa Cones.Nonnegative || (total -= path_val(proxsqrs[k]))
+        # the largest squared proximity that the values of the other cones leave for this one
+        max_r_k = (USE_SUM ? (bound - total) / (1 + bound - total) : max_r)
+        (proxsqr_k, val_k) =
+            cone_path_val(cones[k], k, cand, searcher, irtmu, max_r_k)::Tuple{T, T}
+        (proxsqr_k < max_r) || return false
         total += val_k
         (total <= bound) || return false
         proxsqrs[k] = proxsqr_k
@@ -148,8 +151,9 @@ function cone_path_val(
     cand::Point{T},
     searcher::StepSearcher{T},
     irtmu::T,
+    max_proxsqr::T,
 ) where {T <: Real}
-    proxsqr_k = check_cone_prox(cone_k, k, cand, searcher, irtmu)
+    proxsqr_k = check_cone_prox(cone_k, k, cand, searcher, irtmu, max_proxsqr)
     cone_k isa Cones.Nonnegative || return (proxsqr_k, path_val(proxsqr_k))
     (proxsqr_k < 1) || return (proxsqr_k, T(Inf))
     val_k = zero(T)
@@ -189,7 +193,7 @@ function check_cone_points(model::Models.Model{T}, stepper::Stepper{T};) where {
 
     irtmu = inv(sqrt(mu))
     for k in eachindex(cones)
-        proxsqr_k = check_cone_prox(cones[k], k, cand, searcher, irtmu)::T
+        proxsqr_k = check_cone_prox(cones[k], k, cand, searcher, irtmu, proxsqr_bound)::T
         (proxsqr_k < proxsqr_bound) || return false
         proxsqr = max(proxsqr, proxsqr_k)
     end
@@ -206,6 +210,7 @@ function check_cone_prox(
     cand::Point{T},
     searcher::StepSearcher{T},
     irtmu::T,
+    max_proxsqr::T,
 ) where {T <: Real}
     Cones.load_point(cone_k, cand.primal_views[k], irtmu)
     Cones.load_dual_point(cone_k, cand.dual_views[k])
@@ -213,7 +218,7 @@ function check_cone_prox(
 
     (Cones.is_feas(cone_k) && Cones.is_dual_feas(cone_k)) || return T(Inf)
     if searcher.screen_cones[k] &&
-       Cones.proxsqr_lower_bound(cone_k, irtmu) >= abs2(T(PROX_BOUND))
+       Cones.proxsqr_lower_bound(cone_k, irtmu) > max_proxsqr
         return T(Inf)
     end
     Cones.check_numerics(cone_k) || return T(Inf)
