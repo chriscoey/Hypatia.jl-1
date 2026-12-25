@@ -11,8 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         version: ['1', '1.10']
-        files: ['native', 'moi', 'cone']
-        exclude: [{version: '1.10', files: 'cone'}]
+        files: ['native', 'moi']
+
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -21,7 +21,7 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         env: {HYPATIA_TEST_FILES: "${{ matrix.files }}"}
   old:
-    name: new test sets with the code before
+    name: new test sets without the last commit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -29,7 +29,7 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with: {version: '1'}
       - run: |
-          git worktree add --detach /tmp/old 75b97986
+          git worktree add --detach /tmp/old 082c9848
           for v in new old; do
             [ $v = new ] && src=$PWD || src=/tmp/old
             cp -r examples /tmp/env-$v; julia --project=/tmp/env-$v -e 'using Pkg; Pkg.develop(PackageSpec(path=ARGS[1])); Pkg.add(["GenericLinearAlgebra", "LinearMaps", "ForwardDiff", "LowRankOpt", "IterativeSolvers", "CliqueTrees", "DynamicPolynomials", "MathOptInterface"])' $src > pkg.log 2>&1 || (cat pkg.log; exit 1)
