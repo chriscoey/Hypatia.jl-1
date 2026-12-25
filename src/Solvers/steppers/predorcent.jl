@@ -125,19 +125,16 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
             stepper.unadj_only = true
             solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
             stepper.unadj_alpha = alpha
-            unadj_sched = stepper.searcher.prev_sched
 
             if !iszero(alpha)
                 stepper.unadj_only = false
                 solver.time_search += @elapsed alpha = search_alpha(point, model, stepper)
 
                 if iszero(alpha)
-                    # use unadjusted direction: start at alpha found
-                    # during unadjusted direction search
+                    # use unadjusted direction, for which the search finds the same alpha again
                     stepper.unadj_only = true
-                    solver.time_search += @elapsed alpha =
-                        search_alpha(point, model, stepper, sched = unadj_sched)
-                    # check alpha didn't decrease more
+                    solver.time_search +=
+                        @elapsed alpha = search_alpha(point, model, stepper)
                     @assert alpha == stepper.unadj_alpha
                 end
 

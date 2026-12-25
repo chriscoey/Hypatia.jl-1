@@ -62,13 +62,12 @@ function alpha_schedule(T::Type{<:Real})
 end
 
 # return a step length in the schedule for which the point is acceptable but not for the next longer
-# one, or zero if there is none. The search goes from long to short from index sched, and if the
-# first length is acceptable, it starts again with longer ones
+# one, or zero if there is none. The search goes from long to short lengths, and if the first one is
+# acceptable, it starts again with longer ones
 function search_alpha(
     point::Point{T},
     model::Models.Model{T},
-    stepper::Stepper{T};
-    sched::Int = start_sched(stepper),
+    stepper::Stepper{T},
 ) where {T <: Real}
     searcher = stepper.searcher
     # update only ztsk, in stepper.temp, and the points and gradients of the cones
@@ -78,6 +77,7 @@ function search_alpha(
         return is_acceptable(model, stepper, alpha)
     end
 
+    sched = start_sched(stepper)
     num_longer = 2
     while true
         i = findnext(is_acceptable_sched, eachindex(searcher.alpha_sched), sched)

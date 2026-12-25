@@ -461,8 +461,8 @@ function solve(solver::Solver{T}) where {T <: Real}
     if solver.verbose
         reason = (stop_status == solver.status ? "" : " (stopped by $stop_status)")
         println(
-            "\nstatus is $(solver.status) after $(solver.num_iters) iterations and " *
-            "$(trunc(solver.solve_time, digits=3)) seconds$reason\n",
+            "\nstatus is $(solver.status) after $(Models.counted(solver.num_iters, "iteration")) " *
+            "and $(trunc(solver.solve_time, digits=3)) seconds$reason\n",
         )
     end
 

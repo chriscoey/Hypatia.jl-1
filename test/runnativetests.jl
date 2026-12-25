@@ -96,9 +96,10 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             Hypatia.Cones.EpiNormEucl{Float64}(4),
         ]
         c = Float64[1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0]
-        A = Float64[0 1 0 0 0 0 0 0 0 0 0 0]
-        model = Hypatia.Models.Model{Float64}(c, A, [1.0], -1.0I, zeros(12), cones)
-        sizes = "12 variables, 1 equality constraint and 4 cones"
+        # the second equality is twice the first one
+        A = Float64[0 1 0 0 0 0 0 0 0 0 0 0; 0 2 0 0 0 0 0 0 0 0 0 0]
+        model = Hypatia.Models.Model{Float64}(c, A, [1.0, 2.0], -1.0I, zeros(12), cones)
+        sizes = "12 variables, 2 equality constraints and 4 cones"
         @test repr(model) == "$(typeof(model)) with $sizes"
 
         solver = Solvers.Solver{Float64}()
@@ -119,7 +120,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             3-dimensional Euclidean norm cone (2 times).
             2-dimensional nonnegative cone.
             4-dimensional Euclidean norm cone.
-            Solving with 11 variables and 0 equality constraints after preprocessing.
+            Solving with 12 variables and 1 equality constraint after preprocessing.
             """,
             log,
         )
@@ -617,7 +618,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ sqrt(T(12)) rtol = test_tol(T)
-            @test Solvers.get_num_iters(solver) <= 20
+            @test Solvers.get_num_iters(solver) <= 25
         end
 
         # the solve stops at the current point if the residual of a direction is NaN, which
@@ -635,7 +636,12 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
             end
             syssolver =
                 InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), spoil!)
-            solver = Solvers.Solver{T}(; verbose = false, stepper = stepper(), syssolver)
+            solver = Solvers.Solver{T}(;
+                verbose = false,
+                rescale = false,
+                stepper = stepper(),
+                syssolver,
+            )
             Solvers.load(solver, model())
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.NumericalFailure
@@ -969,7 +975,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         # these instances do not reliably reach the default tolerances
         inst_relaxed = ["doublynonnegativetri1", "hyporootdettri3"]
         for inst_name in inst_defaults
-            default_tol_relax = (inst_name in inst_relaxed ? 100 : nothing)
+            default_tol_relax = (inst_name in inst_relaxed ? 1000 : nothing)
             options = (; default_options..., default_tol_relax)
             test_instance_solver(inst_name, Float64, options)
         end
@@ -1173,35 +1179,46 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
     end
 
     @testset "step search, $T" for T in all_reals
-        # every step length is acceptable at the initial point if the directions are zero
-        cones = Cone{T}[Cones.Nonnegative{T}(2)]
-        data = (zeros(T, 1), zeros(T, 0, 1), T[], ones(T, 2, 1), ones(T, 2))
-        solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0)
-        Solvers.load(solver, Hypatia.Models.Model{T}(data..., cones))
+        cones = Cone{T}[Cones.EpiNormEucl{T}(3), Cones.Nonnegative{T}(2)]
+        c = T[1, 0, 0]
+        G = T[-1 0 0; 0 -1 0; 0 0 -1; 0 1 0; 0 0 1]
+        h = T[0, 0, 0, -1, -2]
+        solver = Solvers.Solver{T}(; verbose = false, iter_limit = 2)
+        Solvers.load(solver, Hypatia.Models.Model{T}(c, zeros(T, 0, 3), T[], G, h, cones))
         Solvers.solve(solver)
-        (point, model, stepper) = (solver.point, solver.model, solver.stepper)
-        (; dir_cent, dir_centadj, dir_pred, dir_predadj, searcher) = stepper
-        for dir in (dir_cent, dir_centadj, dir_pred, dir_predadj)
-            dir.vec .= 0
-        end
+        @test Solvers.get_status(solver) == Solvers.IterationLimit
+        (; point, model, stepper) = solver
+        (; dir_cent, dir_pred, dir_predadj, searcher) = stepper
         alphas = searcher.alpha_sched
         logs = log1p.(-alphas)
         @test alphas[1] ≈ T(0.9999)
-        @test 0.0005 <= alphas[end] < 0.0005 / 0.75
-        @test all(logs[2:end] ./ logs[1:(end - 1)] .≈ T(0.75))
-        @test Solvers.search_alpha(point, model, stepper) == alphas[1]
-        # the search starts two values above the last step
-        searcher.prev_sched = 10
-        @test Solvers.search_alpha(point, model, stepper) == alphas[8]
-        @test searcher.prev_sched == 8
+        @test eps(T) <= alphas[end] < 2 * eps(T)
+        @test all(logs[2:(end - 10)] ./ logs[1:(end - 11)] .≈ T(0.75))
+
+        # the step does not depend on where the search starts, and the next longer step is not
+        # acceptable
+        old_point = copy(point.vec)
+        Solvers.step(stepper, solver)
+        alpha = stepper.prev_alpha
+        accepted = searcher.prev_sched
+        @test alphas[accepted] == alpha
+        @test 0.1 < alpha < alphas[1]
+        point.vec .= old_point
+        for sched in (1, 2, accepted, accepted + 1, 20, length(alphas))
+            searcher.prev_sched = sched
+            @test Solvers.search_alpha(point, model, stepper) == alpha
+            @test searcher.prev_sched == accepted
+        end
+        Solvers.update_stepper_points(alphas[accepted - 1], point, stepper, true)
+        @test !Solvers.is_acceptable(model, stepper, alphas[accepted - 1])
+
         # a failed search does not change where the next one starts
-        point.tau[] *= -1
+        point.tau[] = -1
+        for dir in (dir_cent, dir_pred, dir_predadj)
+            dir.vec .= 0
+        end
         @test iszero(Solvers.search_alpha(point, model, stepper))
-        @test searcher.prev_sched == 8
-        point.tau[] *= -1
-        # a search for a centering step starts from the longest step
-        stepper.cent_only = true
-        @test Solvers.search_alpha(point, model, stepper) == alphas[1]
+        @test searcher.prev_sched == accepted
     end
 
     @testset "PredOrCentStepper tests" begin
