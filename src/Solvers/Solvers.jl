@@ -527,7 +527,7 @@ function solve(solver::Solver{T}) where {T <: Real}
     if solver.status in inconsistent_statuses
         # the equalities seem inconsistent, and the point is the certificate, with tau = 0
         calc_mu(solver)
-        calc_measures(solver, feas_scales(solver.model))
+        calc_measures(solver)
         isnothing(convergence_status(solver)) && (solver.status = NumericalFailure)
     else
         initialize_point(solver)
@@ -721,12 +721,11 @@ end
 # return the status
 function run_iterations(solver::Solver{T}) where {T <: Real}
     (; model, stepper, point) = solver
-    scales = feas_scales(model)
     prev = nothing
     num_slow = 0 # consecutive slow iterations
 
     while true
-        curr = calc_measures(solver, scales)
+        curr = calc_measures(solver)
         solver.verbose && print_iteration(stepper, solver)
 
         status = convergence_status(solver)
@@ -766,15 +765,10 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
     return solver.mu
 end
 
-# the residuals of a solution are relative to the magnitudes of c, b and h
-function feas_scales(model::Models.Model)
-    return map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
-end
 
 # update the residuals and measures of the current iterate
-function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real}
+function calc_measures(solver::Solver{T}) where {T <: Real}
     (; model, point, x_residual, y_residual, z_residual) = solver
-    (x_scale, y_scale, z_scale) = scales
     tau = point.tau[]
 
     # x_residual = -A'*y - G'*z - c*tau
@@ -815,9 +809,9 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
         dual_obj = dual_obj_t / tau + model.obj_offset,
         gap = dot(point.z, point.s) / tau / tau,
         worst_norm_res = max(x_norm_res, y_norm_res, z_norm_res),
-        x_feas = x_norm_res * x_scale,
-        y_feas = y_norm_res * y_scale,
-        z_feas = z_norm_res * z_scale,
+        x_feas = x_norm_res * solver.init_tau, # in the units of the scaled embedding
+        y_feas = y_norm_res * solver.init_tau, # in the units of the scaled embedding
+        z_feas = z_norm_res * solver.init_tau, # in the units of the scaled embedding
     )
     solver.measures = measures
     return measures
@@ -856,19 +850,18 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
-    # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0, where the residual is also
-    # small relative to y and z, since the objective can be large only because b or h is
+    # check primal infeasibility: A'y + G'z = 0 and b'y + h'z < 0, where the objective is not
+    # negligible relative to y and z; in the units of the scaled embedding, tau has a scale too
     tol = near_factor * solver.tol_infeas
-    tol_res = near_factor * solver.tol_feas
-    max_res = min(tol * dual_obj_t, tol_res * max(norm(point.y, Inf), norm(point.z, Inf)))
-    if dual_obj_t > 0 && m.x_norm_res_t <= max_res
+    obj = solver.init_tau * dual_obj_t
+    if obj > tol * max(norm(point.y, Inf), norm(point.z, Inf)) && m.x_norm_res_t <= tol * obj
         return (near ? NearPrimalInfeasible : PrimalInfeasible)
     end
 
     # check dual infeasibility: A x = 0, G x + s = 0 and c'x < 0
-    max_res =
-        min(tol * -primal_obj_t, tol_res * max(norm(point.x, Inf), norm(point.s, Inf)))
-    if primal_obj_t < 0 && max(m.y_norm_res_t, m.z_norm_res_t) <= max_res
+    obj = -solver.init_tau * primal_obj_t
+    if obj > tol * max(norm(point.x, Inf), norm(point.s, Inf)) &&
+       max(m.y_norm_res_t, m.z_norm_res_t) <= tol * obj
         return (near ? NearDualInfeasible : DualInfeasible)
     end
 
@@ -887,12 +880,12 @@ function illposed_status(solver::Solver{T}; near::Bool = false) where {T <: Real
     m = measures
 
     yz_norm = max(norm(point.y, Inf), norm(point.z, Inf))
-    if max(m.x_norm_res_t, abs(m.dual_obj_t)) < tol * yz_norm
+    if max(m.x_norm_res_t, solver.init_tau * abs(m.dual_obj_t)) < tol * yz_norm
         return (near ? NearPrimalIllPosed : PrimalIllPosed)
     end
 
     xs_norm = max(norm(point.x, Inf), norm(point.s, Inf))
-    if max(m.y_norm_res_t, m.z_norm_res_t, abs(m.primal_obj_t)) < tol * xs_norm
+    if max(m.y_norm_res_t, m.z_norm_res_t, solver.init_tau * abs(m.primal_obj_t)) < tol * xs_norm
         return (near ? NearDualIllPosed : DualIllPosed)
     end
 
