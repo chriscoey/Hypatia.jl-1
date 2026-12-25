@@ -46,7 +46,7 @@ for i in parse.(Int, split(ENV["UNIT_INSTANCES"]))
     isnothing(MODEL[]) && (println("# $i no model"); continue)
     for (width, seed) in ((0, 1), (1, 1), (1, 2), (2, 1), (2, 2))
         try
-            solver = S.Solver{T}(; verbose = false, time_limit = 60)
+            solver = S.Solver{T}(; verbose = false, time_limit = 60, reduce = get(ENV, "NOREDUCE", "") != "true")
             S.load(solver, in_units(MODEL[], width, Xoshiro(1000 * i + seed)))
             S.solve(solver)
             @printf("%d,%d,%d,%s,%d,%.3f\n", i, width, seed, solver.status, solver.num_iters, solver.solve_time)
