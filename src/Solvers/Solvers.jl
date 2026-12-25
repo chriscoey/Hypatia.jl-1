@@ -150,10 +150,9 @@ does not change. The values used are printed above the iteration log.
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
     that depend on `p`.
-  - `tol_slow::Real = 1e-3`: an iteration is slow if the quantity that still has to
-    fall decreases by less than this value, relative to itself: the residual of the
-    homogeneous embedding or, once `tol_feas` is satisfied, the complementarity gap `mu`.
-    Three consecutive slow iterations stop the solve.
+  - `tol_slow::Real = 1e-3`: a step is slow if its length, the factor by which it reduces the
+    residual of the homogeneous embedding, is below this value. Three consecutive slow steps
+    stop the solve.
   - `near_factor`: factor, at least 1, by which the tolerances for optimality,
     infeasibility and ill-posedness are multiplied to check for near convergence (statuses
     such as `NearOptimal`) when the solve stops early because of slow progress, a limit, or
@@ -737,7 +736,6 @@ end
 function run_iterations(solver::Solver{T}) where {T <: Real}
     (; model, stepper, point) = solver
     scales = feas_scales(model)
-    prev = nothing
     num_slow = 0 # consecutive slow iterations
 
     while true
@@ -756,16 +754,13 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         time() - solver.solve_time >= solver.time_limit && return TimeLimit
 
         if expect_improvement(stepper)
-            # the initial iterate counts as slow
-            is_slow = isnothing(prev) || !(improvement(solver, prev, curr) >= solver.tol_slow)
-            num_slow = (is_slow ? num_slow + 1 : 0)
+            # a step of length alpha reduces the residual and the target by the factor 1 - alpha
+            num_slow = (stepper.prev_alpha < solver.tol_slow ? num_slow + 1 : 0)
             num_slow == 3 && return SlowProgress
         end
-        prev = curr
 
         # the direction is added to the point, so undo the division of the residuals by tau
-        solver.res_norm_cutoff =
-            T(1e-4) * curr.norm_res_t
+        solver.res_norm_cutoff = T(1e-4) * curr.norm_res_t
         solver.worst_dir_res = 0
 
         step(stepper, solver) || return NumericalFailure
@@ -843,14 +838,6 @@ function calc_measures(solver::Solver{T}, scales::NTuple{3, T}) where {T <: Real
     )
     solver.measures = measures
     return measures
-end
-
-# relative decrease of the quantity that still has to fall: the residual of the embedding if the
-# iterate is not feasible yet, else the target of the path. No status can be proved without it
-function improvement(solver::Solver{T}, prev::Measures{T}, curr::Measures{T}) where {T <: Real}
-    is_feasible = (max(curr.x_feas, curr.y_feas, curr.z_feas) <= solver.tol_feas)
-    (prev_val, curr_val) = is_feasible ? (prev.mu, curr.mu) : (prev.norm_res_t, curr.norm_res_t)
-    return (prev_val - curr_val) / prev_val
 end
 
 # status if the current iterate is an optimal solution or a certificate of infeasibility,
