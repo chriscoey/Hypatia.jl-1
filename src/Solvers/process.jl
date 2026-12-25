@@ -94,8 +94,9 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     # numbers of nonzeros and sums of squares, which can overflow in a type narrower than Float64
     S = promote_type(T, Float64)
     add_groups = sparse(group, 1:q, ones(S, q), num_groups, q)
-    (A2, G2) = (abs2.(S.(A)), add_groups * abs2.(S.(G)))
-    (c2, b2, h2) = (abs2.(S.(c)), abs2.(S.(b)), add_groups * abs2.(S.(h)))
+    squares(v) = abs2.(convert(AbstractArray{S}, v))
+    (A2, G2) = (squares(A), add_groups * squares(G))
+    (c2, b2, h2) = (squares(c), squares(b), add_groups * squares(h))
     (A_row_num, A_col_num) = count_nonzeros(A)
     (G_row_num, G_col_num) = count_nonzeros(G)
     num_AG = sum(A_col_num) + sum(G_col_num)
@@ -149,8 +150,7 @@ end
 
 # numbers of nonzeros in the rows and in the columns
 function count_nonzeros(M::AbstractMatrix)
-    is_nonzero = Int.((!iszero).(M))
-    return (vec(sum(is_nonzero, dims = 2)), vec(sum(is_nonzero, dims = 1)))
+    return (vec(sum(!iszero, M, dims = 2)), vec(sum(!iszero, M, dims = 1)))
 end
 
 # set the square of each scale so that the nonzeros in its row have mean square 1, where row_sum is
