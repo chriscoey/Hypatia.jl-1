@@ -703,7 +703,11 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
     Cones.load_point.(model.cones, point.primal_views)
     Cones.load_dual_point.(model.cones, point.dual_views)
     # the initial cone points were scaled after the oracles were called
-    Cones.reset_data.(model.cones)
+    for cone in model.cones
+        Cones.reset_data(cone)
+        @assert Cones.is_feas(cone)
+        Cones.grad(cone)
+    end
     return
 end
 
