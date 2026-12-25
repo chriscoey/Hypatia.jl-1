@@ -873,7 +873,7 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
         dense(use_inv_hess) = Solvers.NaiveElimDenseSystemSolver{T}(; use_inv_hess)
         options = (; default_options..., reduce = false)
         syssolver = dense(false)
-        @test !syssolver.use_inv_hess
+        @test !syssolver.elim.use_inv_hess
         test_instance_solver(
             "epinormeucl1",
             T,
@@ -919,10 +919,9 @@ Solvers.load(::FailingSystemSolver, ::Solvers.Solver) = error("load failed")
 
         if Hypatia.USE_GPL_LIBS
             # Sparse elimination supports only the inverse form.
-            fallback = @test_logs (:warn, r"NaiveElimSparseSystemSolver") begin
+            @test_throws "`use_inv_hess = false`" begin
                 Solvers.NaiveElimSparseSystemSolver{T}(use_inv_hess = false)
             end
-            @test fallback.use_inv_hess
         end
     end
 
