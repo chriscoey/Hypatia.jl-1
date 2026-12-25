@@ -174,7 +174,7 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     row_scale = inv.(sqrt.(z[group]))
     b_scale = solver.b_scale = row_scale[1:p]
     h_scale = solver.h_scale = row_scale[(p + 1):end]
-    solver.init_tau = sqrt(t)
+    # tau starts at 1, to separate the effect of the scales
 
     c_diag = Diagonal(c_scale)
     model.c = c_diag \ c
