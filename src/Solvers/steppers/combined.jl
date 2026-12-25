@@ -15,7 +15,6 @@ mutable struct CombinedStepper{T <: Real} <: Stepper{T}
     dir::Point{T}
     temp::Point{T}
     dir_cent::Point{T}
-    dir_centadj::Point{T}
     dir_pred::Point{T}
     dir_predadj::Point{T}
     refinement::Refinement{T}
@@ -36,7 +35,6 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     stepper.temp = Point(model)
     stepper.dir_cent = Point(model, ztsk_only = true)
     stepper.dir_pred = Point(model, ztsk_only = true)
-    stepper.dir_centadj = Point(model, ztsk_only = true)
     stepper.dir_predadj = Point(model, ztsk_only = true)
     stepper.refinement = Refinement{T}(length(stepper.rhs.vec), solver.max_ref_steps)
 
@@ -50,7 +48,6 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     rhs = stepper.rhs
     dir = stepper.dir
     dir_cent = stepper.dir_cent
-    dir_centadj = stepper.dir_centadj
     dir_pred = stepper.dir_pred
     dir_predadj = stepper.dir_predadj
 
@@ -61,15 +58,11 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
         return false
     end
 
-    # calculate centering direction and adjustment
+    # calculate centering direction
     solver.time_uprhs += @elapsed update_rhs_cent(solver, rhs, stepper.searcher)
     solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
     has_dir || return false
     copyto!(dir_cent.vec, dir.vec)
-    solver.time_uprhs += @elapsed update_rhs_centadj(solver, rhs, dir)
-    solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
-    has_dir || return false
-    copyto!(dir_centadj.vec, dir.vec)
 
     # calculate affine/prediction direction and adjustment
     solver.time_uprhs += @elapsed update_rhs_pred(solver, rhs)
@@ -113,18 +106,18 @@ function update_stepper_points(
     if ztsk_only
         cand = stepper.temp.ztsk
         copyto!(cand, point.ztsk)
-        (dir_cent, dir_centadj) = (stepper.dir_cent.ztsk, stepper.dir_centadj.ztsk)
+        dir_cent = stepper.dir_cent.ztsk
         (dir_pred, dir_predadj) = (stepper.dir_pred.ztsk, stepper.dir_predadj.ztsk)
     else
         # views of the whole vectors have the same type as the ztsk views
         @views begin
             cand = point.vec[1:end]
-            (dir_cent, dir_centadj) = (stepper.dir_cent.vec[1:end], stepper.dir_centadj.vec[1:end])
+            dir_cent = stepper.dir_cent.vec[1:end]
             (dir_pred, dir_predadj) = (stepper.dir_pred.vec[1:end], stepper.dir_predadj.vec[1:end])
         end
     end
     @. cand +=
-        alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent + cent^2 * dir_centadj
+        alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent
     return
 end
 
