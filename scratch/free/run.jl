@@ -16,7 +16,7 @@ struct Captured <: Exception end
 const CAPTURE = Ref(false)
 const MODEL = Ref{Any}(nothing)
 function S.check_options(solver::S.Solver)
-    if CAPTURE[]
+    if CAPTURE[] && isdefined(solver, :orig_model) # also called by the constructor
         MODEL[] = solver.orig_model
         throw(Captured())
     end

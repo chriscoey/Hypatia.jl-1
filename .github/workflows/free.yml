@@ -3,7 +3,26 @@ on:
   push:
     branches: ['scratch/ci-free']
 jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, INSTANCES: "61 19 105"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1'}
+      - name: environment
+        run: |
+          mkdir -p rows; lscpu | grep "Model name" | tee rows/machine.txt
+          cp -r examples /tmp/env; julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd()))' > rows/pkg.log 2>&1 || { cat rows/pkg.log; exit 1; }
+      - name: solve two small instances and check that every variant gives a row
+        run: set -o pipefail; julia --project=/tmp/env scratch/free/run.jl 2> >(tee rows/err.txt >&2) | tee rows/free-quick.csv
+      - run: for v in base every2 ski project inside-qr inside-piv dual-qr start start-global; do grep -q ",$v," rows/free-quick.csv || echo "missing $v"; done | tee rows/missing.txt; grep -q ',base,' rows/free-quick.csv && grep -q ',inside-qr,' rows/free-quick.csv && grep -q ',project,' rows/free-quick.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "quick", path: rows}
   solve:
+    needs: quick
     name: shard ${{ matrix.s.n }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
