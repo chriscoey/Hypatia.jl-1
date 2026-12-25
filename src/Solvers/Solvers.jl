@@ -629,7 +629,7 @@ end
 # find the initial point, first preprocessing the equalities if the setup is not reused
 function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     (init_z, init_s) = initialize_cone_point(solver.model)
-    balance_cone_point!(init_z, init_s, solver.model)
+    size_cone_point!(init_z, init_s, solver.model)
 
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
@@ -659,21 +659,27 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     return
 end
 
-# scale the initial z and s inversely, so that their terms in the dual and primal residuals have
-# the same size relative to c and h; the point stays central, since the gradient of a
-# logarithmically homogeneous barrier satisfies g(k s) = g(s) / k
-function balance_cone_point!(
+# sizes of the initial s and z: (0, 0) for the rule, otherwise fixed values, for experiments
+const START_SIZES = Ref((0.0, 0.0))
+const USED_SIZES = Ref((0.0, 0.0))
+
+# scale the initial s and z so that their terms in the primal and dual residuals are as large as
+# h and c; the point is central for any two positive sizes, with their product as the target,
+# since the gradient of a logarithmically homogeneous barrier satisfies g(k s) = g(s) / k
+function size_cone_point!(
     init_z::Vector{T},
     init_s::Vector{T},
     model::Models.Model{T},
 ) where {T <: Real}
     isempty(init_s) && return
-    dual_size = norm(model.G' * init_z, Inf) / (1 + norm(model.c, Inf))
-    primal_size = norm(init_s, Inf) / (1 + norm(model.h, Inf))
-    ratio = sqrt(dual_size / primal_size)
-    (isfinite(ratio) && ratio > 0) || return
-    init_z ./= ratio
-    init_s .*= ratio
+    s_size = (1 + norm(model.h, Inf)) / norm(init_s, Inf)
+    z_size = (1 + norm(model.c, Inf)) / norm(model.G' * init_z, Inf)
+    (isfinite(z_size) && z_size > 0) || (z_size = one(T))
+    (START_SIZES[][1] > 0) && (s_size = T(START_SIZES[][1]))
+    (START_SIZES[][2] > 0) && (z_size = T(START_SIZES[][2]))
+    USED_SIZES[] = (s_size, z_size)
+    init_z .*= z_size
+    init_s .*= s_size
     return
 end
 
@@ -689,18 +695,21 @@ end
 function initialize_point(solver::Solver{T}) where {T <: Real}
     point = solver.point
     point.tau[] = solver.init_tau
-    point.kap[] = inv(solver.init_tau)
+    # the target of the path is s'z / nu, one for the initial points of the cones before scaling
+    nu = solver.model.nu
+    init_mu = (iszero(nu) ? one(T) : dot(point.z, point.s) / nu)
+    point.kap[] = init_mu / solver.init_tau
 
     calc_mu(solver)
-    if isnan(solver.mu) || abs(one(T) - solver.mu) > sqrt(eps(T))
+    if isnan(solver.mu) || abs(init_mu - solver.mu) > sqrt(eps(T)) * init_mu
         @warn(
-            "initial mu is $(solver.mu) but should be 1 (this could " *
+            "initial mu is $(solver.mu) but should be $init_mu (this could " *
             "indicate a problem with cone barrier oracles)"
         )
     end
 
     model = solver.model
-    Cones.load_point.(model.cones, point.primal_views)
+    Cones.load_point.(model.cones, point.primal_views, inv(sqrt(solver.mu)))
     Cones.load_dual_point.(model.cones, point.dual_views)
     # the initial cone points were scaled after the oracles were called
     for cone in model.cones
