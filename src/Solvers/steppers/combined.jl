@@ -18,6 +18,9 @@ mutable struct CombinedStepper{T <: Real} <: Stepper{T}
     dir_centadj::Point{T}
     dir_pred::Point{T}
     dir_predadj::Point{T}
+    dir_cross::Point{T}
+    rhs_centadj::Point{T}
+    rhs_predadj::Point{T}
     refinement::Refinement{T}
 
     searcher::StepSearcher{T}
@@ -38,6 +41,9 @@ function load(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     stepper.dir_pred = Point(model, ztsk_only = true)
     stepper.dir_centadj = Point(model, ztsk_only = true)
     stepper.dir_predadj = Point(model, ztsk_only = true)
+    stepper.dir_cross = Point(model, ztsk_only = true)
+    stepper.rhs_centadj = Point(model)
+    stepper.rhs_predadj = Point(model)
     stepper.refinement = Refinement{T}(length(stepper.rhs.vec), solver.max_ref_steps)
 
     stepper.searcher = StepSearcher{T}(model)
@@ -67,6 +73,7 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     has_dir || return false
     copyto!(dir_cent.vec, dir.vec)
     solver.time_uprhs += @elapsed update_rhs_centadj(solver, rhs, dir)
+    copyto!(stepper.rhs_centadj.vec, rhs.vec)
     solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
     has_dir || return false
     copyto!(dir_centadj.vec, dir.vec)
@@ -77,9 +84,18 @@ function step(stepper::CombinedStepper{T}, solver::Solver{T}) where {T <: Real}
     has_dir || return false
     copyto!(dir_pred.vec, dir.vec)
     solver.time_uprhs += @elapsed update_rhs_predadj(solver, rhs, dir)
+    copyto!(stepper.rhs_predadj.vec, rhs.vec)
     solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
     has_dir || return false
     copyto!(dir_predadj.vec, dir.vec)
+
+    # calculate the second-order term that couples the prediction and centering directions
+    if USE_CROSS
+        solver.time_uprhs += @elapsed update_rhs_cross(solver, rhs, stepper)
+        solver.time_getdir += @elapsed has_dir = get_directions(stepper, solver)
+        has_dir || return false
+        copyto!(stepper.dir_cross.vec, dir.vec)
+    end
 
     # search along one curve, which tends to a centering step as the step length goes to zero
     stepper.path_mu = solver.mu
@@ -100,6 +116,25 @@ end
 
 expect_improvement(stepper::CombinedStepper) = true
 
+# right-hand side of the second-order term in alpha * cent, from the adjustment of the sum of the
+# prediction and centering directions, since the adjustments are quadratic in the direction
+function update_rhs_cross(solver::Solver{T}, rhs::Point{T}, stepper::CombinedStepper{T}) where {T}
+    sum_dir = stepper.temp
+    @. sum_dir.ztsk = stepper.dir_pred.ztsk + stepper.dir_cent.ztsk
+    update_rhs_predadj(solver, rhs, sum_dir)
+    for k in eachindex(rhs.s_views)
+        parts = (rhs.s_views[k], stepper.rhs_predadj.s_views[k], stepper.rhs_centadj.s_views[k])
+        if any(iszero, parts)
+            # an adjustment was skipped
+            rhs.s_views[k] .= 0
+        else
+            @. rhs.s_views[k] -= parts[2] + parts[3]
+        end
+    end
+    rhs.kap[] -= stepper.rhs_predadj.kap[] + stepper.rhs_centadj.kap[]
+    return rhs
+end
+
 function update_stepper_points(
     alpha::T,
     point::Point{T},
@@ -115,16 +150,19 @@ function update_stepper_points(
         copyto!(cand, point.ztsk)
         (dir_cent, dir_centadj) = (stepper.dir_cent.ztsk, stepper.dir_centadj.ztsk)
         (dir_pred, dir_predadj) = (stepper.dir_pred.ztsk, stepper.dir_predadj.ztsk)
+        dir_cross = stepper.dir_cross.ztsk
     else
         # views of the whole vectors have the same type as the ztsk views
         @views begin
             cand = point.vec[1:end]
             (dir_cent, dir_centadj) = (stepper.dir_cent.vec[1:end], stepper.dir_centadj.vec[1:end])
             (dir_pred, dir_predadj) = (stepper.dir_pred.vec[1:end], stepper.dir_predadj.vec[1:end])
+            dir_cross = stepper.dir_cross.vec[1:end]
         end
     end
     @. cand +=
-        alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent + cent^2 * dir_centadj
+        alpha * dir_pred + alpha^2 * dir_predadj + cent * dir_cent + cent^2 * dir_centadj +
+        alpha * cent * dir_cross
     return
 end
 
