@@ -256,6 +256,7 @@ mutable struct Solver{T <: Real}
     b_scale::Vector{T}
     c_scale::Vector{T}
     h_scale::Vector{T}
+    init_tau::T
 
     function Solver{T}(;
         verbose::Bool = true,
@@ -563,6 +564,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.result = Point(model)
     use_dense_model = solver.config.use_dense_model
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
+    solver.init_tau = one(T)
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_matrices!(model, use_dense_model)
 
@@ -646,8 +648,8 @@ end
 
 function initialize_point(solver::Solver{T}) where {T <: Real}
     point = solver.point
-    point.tau[] = one(T)
-    point.kap[] = one(T)
+    point.tau[] = solver.init_tau
+    point.kap[] = inv(solver.init_tau)
 
     calc_mu(solver)
     if isnan(solver.mu) || abs(one(T) - solver.mu) > sqrt(eps(T))

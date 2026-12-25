@@ -80,57 +80,101 @@ function max_rel_residual(
     return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
 end
 
-# rescale the rows and columns of the conic data to get an equivalent conic problem
-function rescale_data(solver::Solver{T}) where {T <: Real}
-    solver.rescale || return false
-    (A, G) = (solver.model.A, solver.model.G)
-    if !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
-        return false
-    end
-    return rescale_data(solver, A, G)
-end
+#=
+rescale the rows and columns of the conic data and the initial tau
+
+The homogeneous embedding has the symmetric scaling problem
+    [0 A' G' c; A 0 0 b; G 0 0 h; c' b' h' 0],
+with one positive scale for each column, equality, cone (or inequality) and for tau. They are
+chosen so that the nonzeros in each row of the scaled matrix have root mean square 1. The
+squares of the scales minimize a convex function, sum over nonzeros of e^t - t where t is the
+logarithm of the square of the scaled entry, so the scaled matrix always exists and is unique.
+Hence it does not depend on the units of the columns, equalities, cones, objective or
+right-hand side. A scale for tau is the same as the initial point tau = 1 / kap = scale.
+=#
+const MAX_SCALE_SWEEPS = 100
 
 # separate method so that A and G have concrete types
 function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     model = solver.model
     (c, b, h) = (model.c, model.b, model.h)
+    (n, p, q) = (model.n, model.p, model.q)
 
-    minval = sqrt(eps(T))
-    maxabsmin(v::AbstractVecOrMat) = mapreduce(abs, max, v; init = minval)
-    # absolute maxima of the columns (dims = 1) or rows (dims = 2), at least minval;
-    # O(nnz + rows + columns) time for a SparseMatrixCSC
-    # float first since abs(typemin(Int)) is negative
-    absfloat(x) = abs(float(x))
-    maxabsmin(v::Diagonal, ::Int, ::Int) = max.(absfloat.(v.diag), minval)
-    function maxabsmin(v::AbstractMatrix, dims::Int, len::Int)
-        # keep any wider entry type until the square root
-        R = promote_type(T, eltype(v))
-        r = fill!(Matrix{R}(undef, dims == 1 ? (1, len) : (len, 1)), minval)
-        return vec(maximum!(absfloat, r, v; init = false))
-    end
-    A_cols = maxabsmin(A, 1, model.n)
-    A_rows = maxabsmin(A, 2, model.p)
-    G_cols = maxabsmin(G, 1, model.n)
-    G_rows = maxabsmin(G, 2, model.q)
-
-    @inbounds solver.c_scale =
-        c_scale = T[sqrt(max(abs(c[j]), A_cols[j], G_cols[j])) for j in eachindex(c)]
-    @inbounds solver.b_scale =
-        b_scale = T[sqrt(max(abs(b[i]), A_rows[i])) for i in eachindex(b)]
-
-    h_scale = solver.h_scale = ones(T, model.q)
+    # rows of [A; G] that share a scale
+    group = collect(1:(p + q))
+    num_groups = p
     for (k, cone) in enumerate(model.cones)
-        idxs = model.cone_idxs[k]
+        idxs = p .+ model.cone_idxs[k]
         if cone isa Cones.Nonnegative
-            for i in idxs
-                @inbounds h_scale[i] = sqrt(max(abs(h[i]), G_rows[i]))
-            end
+            group[idxs] = num_groups .+ (1:length(idxs))
+            num_groups += length(idxs)
         else
-            # TODO store single scale value only?
-            @inbounds @views h_scale[idxs] .=
-                sqrt(max(maxabsmin(h[idxs]), maxabsmin(G_rows[idxs])))
+            num_groups += 1
+            group[idxs] .= num_groups
         end
     end
+
+    # sums of squares and numbers of nonzeros
+    (W, col_num, row_num) = group_squares(T, A, G, group, num_groups)
+    c2 = T.(abs2.(c))
+    bh2 = zeros(T, num_groups)
+    bh_num = zeros(Int, num_groups)
+    for (i, bh_i) in enumerate(Iterators.flatten((b, h)))
+        bh2[group[i]] += abs2(T(bh_i))
+        bh_num[group[i]] += !iszero(bh_i)
+    end
+    num_AG = sum(col_num)
+    num_c = count(!iszero, c2)
+    num_bh = sum(bh_num)
+    col_num .+= (!iszero).(c2)
+    row_num .+= bh_num
+
+    # squares of the scales
+    x = ones(T, n)
+    z = ones(T, num_groups)
+    t = one(T)
+    Wz = W' * z
+    Wx = similar(z)
+    for sweep in 1:MAX_SCALE_SWEEPS
+        # overall sizes of [A; G], c and [b; h]
+        r_AG = iszero(num_AG) ? one(T) : num_AG / dot(x, Wz)
+        r_c = num_c / (t * dot(c2, x))
+        r_bh = num_bh / (t * dot(bh2, z))
+        if num_c > 0 && num_bh > 0
+            x .*= sqrt(r_AG * r_c / r_bh)
+            z .*= sqrt(r_AG * r_bh / r_c)
+            t *= sqrt(r_c * r_bh / r_AG)
+        else
+            x .*= r_AG
+            num_c > 0 && (t *= r_c / r_AG)
+            num_bh > 0 && (t *= r_bh)
+        end
+
+        # columns, then rows
+        worst = zero(T)
+        mul!(Wz, W', z)
+        for j in 1:n
+            col_num[j] > 0 || continue
+            f = col_num[j] / (x[j] * (Wz[j] + c2[j] * t))
+            x[j] *= f
+            worst = max(worst, abs(log(f)))
+        end
+        mul!(Wx, W, x)
+        for i in 1:num_groups
+            row_num[i] > 0 || continue
+            f = row_num[i] / (z[i] * (Wx[i] + bh2[i] * t))
+            z[i] *= f
+            worst = max(worst, abs(log(f)))
+        end
+        mul!(Wz, W', z)
+        worst < T(0.1) && break
+    end
+
+    c_scale = solver.c_scale = inv.(sqrt.(x))
+    row_scale = inv.(sqrt.(z[group]))
+    b_scale = solver.b_scale = row_scale[1:p]
+    h_scale = solver.h_scale = row_scale[(p + 1):end]
+    solver.init_tau = sqrt(t)
 
     c_diag = Diagonal(c_scale)
     model.c = c_diag \ c
@@ -144,6 +188,41 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     ldiv!(h_diag, model.G)
 
     return true
+end
+
+# sums of squares of the entries of [A; G] in each column and group of rows, and the numbers of
+# nonzeros in each column and in each group
+function group_squares(::Type{T}, A, G, group, num_groups) where {T <: Real}
+    (p, n) = size(A)
+    col_num = zeros(Int, n)
+    row_num = zeros(Int, num_groups)
+    if G isa Matrix
+        W = zeros(T, num_groups, n)
+        for (M, offset) in ((A, 0), (G, p))
+            for j in 1:n, i in axes(M, 1)
+                iszero(M[i, j]) && continue
+                k = group[offset + i]
+                W[k, j] += abs2(T(M[i, j]))
+                col_num[j] += 1
+                row_num[k] += 1
+            end
+        end
+        return (W, col_num, row_num)
+    end
+    (Is, Js, Vs) = (Int[], Int[], T[])
+    for (M, offset) in ((A, 0), (G, p))
+        (I_M, J_M, V_M) = findnz(sparse(M))
+        for (i, j, v) in zip(I_M, J_M, V_M)
+            iszero(v) && continue
+            k = group[offset + i]
+            push!(Is, k)
+            push!(Js, j)
+            push!(Vs, abs2(T(v)))
+            col_num[j] += 1
+            row_num[k] += 1
+        end
+    end
+    return (sparse(Is, Js, Vs, num_groups, n), col_num, row_num)
 end
 
 function handle_dual_eq(solver::Solver{T}) where {T <: Real}
@@ -246,7 +325,7 @@ function update_dual_eq(solver::Solver{T}, init_s::Vector{T}) where {T <: Real}
     model.c = model.c[solver.x_keep_idxs]
     iszero(model.n) && return zeros(T, 0)
 
-    rhs_x = vcat(model.b, model.h - init_s)
+    rhs_x = vcat(model.b * solver.init_tau, model.h * solver.init_tau - init_s)
 
     if solver.init_use_indirect ||
        !isa(model.A, AbstractMatrix) ||
@@ -363,7 +442,7 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
         # not reducing
         model.b = model.b[solver.y_keep_idxs]
 
-        rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
+        rhs_y = mul!(copy(model.c), model.G', init_z, -1, -solver.init_tau)
         if solver.init_use_indirect
             # use indirect method TODO pick lsqr or lsmr
             return IterativeSolvers.lsqr(model.A', rhs_y)
