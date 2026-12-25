@@ -1,7 +1,7 @@
 name: Step search
 on:
   push:
-    branches: ['scratch/ci-search-10']
+    branches: ['scratch/ci-search-11']
 jobs:
   quick:
     name: ${{ matrix.s.n }}
@@ -12,8 +12,7 @@ jobs:
       max-parallel: 12
       matrix:
         s:
-          - {n: "order", f: "order", a: "e5"}
-          - {n: "smalllp", f: "smalllp", a: "dn e5 e4 e5p e4p"}
+          - {n: "smalllp", f: "smalllp", a: "dn da db"}
     env:
       OPENBLAS_NUM_THREADS: 1
       JULIA_NUM_THREADS: 1
@@ -49,15 +48,8 @@ jobs:
       max-parallel: 12
       matrix:
         s:
-          - {n: "growth", f: "growth", a: "dn e5 e4 e5p e4p"}
-          - {n: "native", f: "native", a: "dn e5 e4 e5p e4p", t: "Float64 Float32"}
-          - {n: "hard", f: "std", a: "dn e5 e4 e5p e4p", i: "109 119 120 124 40 95", k: "0 1 2"}
-          - {n: "std-0", f: "std", a: "dn e5 e4 e5p e4p", i: "1 10 16 23 29 36 44 51 57 64 71 78 87 93 101 107 115 123 130 136 142", k: "0"}
-          - {n: "std-1", f: "std", a: "dn e5 e4 e5p e4p", i: "2 11 17 24 30 37 45 52 59 65 72 79 88 94 102 110 116 125 131 137 143", k: "0"}
-          - {n: "std-2", f: "std", a: "dn e5 e4 e5p e4p", i: "3 12 18 25 32 38 47 53 60 66 73 82 89 96 103 111 117 126 132 138 144", k: "0"}
-          - {n: "std-3", f: "std", a: "dn e5 e4 e5p e4p", i: "5 13 19 26 33 41 48 54 61 67 74 83 90 97 104 112 118 127 133 139 145", k: "0"}
-          - {n: "std-4", f: "std", a: "dn e5 e4 e5p e4p", i: "8 14 20 27 34 42 49 55 62 69 76 85 91 98 105 113 121 128 134 140", k: "0"}
-          - {n: "std-5", f: "std", a: "dn e5 e4 e5p e4p", i: "9 15 22 28 35 43 50 56 63 70 77 86 92 99 106 114 122 129 135 141", k: "0"}
+          - {n: "growth", f: "growth", a: "dn da db"}
+          - {n: "native", f: "native", a: "dn da db", t: "Float64 Float32"}
     env:
       OPENBLAS_NUM_THREADS: 1
       JULIA_NUM_THREADS: 1

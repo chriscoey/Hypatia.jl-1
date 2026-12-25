@@ -21,6 +21,8 @@ for v in $ARMS; do
     e4) sha=3196847b1a4c358741a076adc90cfda5b6e92f34; edits=("const USE_CENTADJ = true=>const USE_CENTADJ = false");;
     e5p) sha=3196847b1a4c358741a076adc90cfda5b6e92f34; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
     e4p) sha=3196847b1a4c358741a076adc90cfda5b6e92f34; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false" "const USE_CENTADJ = true=>const USE_CENTADJ = false");;
+    da) sha=6c367dc61214b33eeaf3b2eda4193471a9ed0905;;
+    db) sha=7bd5fe40eb6867596f6ba780fc7470eaec456e9a;;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
     r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;
