@@ -19,6 +19,7 @@ const PROX_BOUND = 0.99
 const PATH_BOUND = 1
 const USE_SUM = true
 const USE_WEIGHTS = true
+const USE_CROSS = true
 path_val(r::Real) = (r < 1 ? r / (1 - r) : typeof(r)(Inf))
 
 mutable struct StepSearcher{T <: Real}
