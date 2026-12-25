@@ -6,6 +6,11 @@ for v in $ARMS; do
   sha=$FULL; edits=()
   case $v in
     base) sha=$BASE;; seq) sha=$SEQ;; full) ;;
+    v1) sha=$ONE;;
+    v3) sha=$ONE; edits=("const PATH_BOUND = 1=>const PATH_BOUND = 3");;
+    v10) sha=$ONE; edits=("const PATH_BOUND = 1=>const PATH_BOUND = 10");;
+    v1p) sha=$ONE; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false");;
+    vm) sha=$ONE; edits=("const USE_WEIGHTS = true=>const USE_WEIGHTS = false" "const USE_SUM = true=>const USE_SUM = false");;
     row) edits=("(proxsqr_k < 1)=>(proxsqr_k < abs2(T(0.99)))" "    (proxsqr < 1) ||=>    (proxsqr < abs2(T(0.99))) ||");;
     n1) edits=("prev_sched - 2=>prev_sched - 1");; n3) edits=("prev_sched - 2=>prev_sched - 3");;
     r60) edits=("T(0.75)=>T(0.6)");; r85) edits=("T(0.75)=>T(0.85)");;

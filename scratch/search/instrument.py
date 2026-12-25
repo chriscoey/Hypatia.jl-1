@@ -5,7 +5,7 @@ d = sys.argv[1] + '/src/Solvers/'
 def edit(f, reps):
     s = open(d + f).read()
     for a, b in reps:
-        assert s.count(a) == 1, (f, s.count(a), a)
+        assert s.count(a) >= 1, (f, s.count(a), a)
         s = s.replace(a, b)
     open(d + f, 'w').write(s)
 for r in sys.argv[2:]:
@@ -23,5 +23,6 @@ edit('search.jl', [
     ('    Cones.load_point(cone_k, cand.primal_views[k], irtmu)\n', '    STUDY.checks[] += 1\n    Cones.load_point(cone_k, cand.primal_views[k], irtmu)\n'),
     ('Cones.check_numerics(cone_k)', '(STUDY.exact[] += 1; Cones.check_numerics(cone_k))'),
 ])
+kind = 'stepper.unadj_only, stepper.cent_only' if 'cent_only' in open(d + 'steppers/combined.jl').read() else 'false, false'
 edit('steppers/combined.jl', [('    update_stepper_points(alpha, point, stepper, false)\n',
-    '    push!(STUDY.steps, (Float64(alpha), stepper.unadj_only, stepper.cent_only))\n    update_stepper_points(alpha, point, stepper, false)\n')])
+    '    push!(STUDY.steps, (Float64(alpha), ' + kind + '))\n    update_stepper_points(alpha, point, stepper, false)\n')])
