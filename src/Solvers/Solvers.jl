@@ -237,6 +237,7 @@ mutable struct Solver{T <: Real}
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
     Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
     AG_fact::Union{Nothing, Factorization{T}} # QR of [A; G], if needed
+    GQ::Union{Nothing, Matrix{T}} # G times the Q factor of A', if needed
     reduction::Union{Nothing, Reduction{T}} # only if equalities were eliminated
 
     # current iterate
@@ -583,7 +584,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     Models.convert_matrices!(model)
 
     # do not keep data from an earlier setup
-    solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
+    solver.Ap_fact = solver.AG_fact = solver.GQ = solver.reduction = nothing
     solver.x_keep_idxs = 1:model.n
     solver.y_keep_idxs = 1:model.p
     setup_point(solver, true)
@@ -639,6 +640,21 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
         is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
         solver.status == DualInconsistent && return
         init_x = update_dual_eq(solver, init_s)
+    elseif is_loaded && solver.config.use_dense_model && !iszero(solver.model.p)
+        # a dense linear solver needs the Q factor of A' and G Q anyway, and [A; G] has independent
+        # columns if and only if G has on the null space of A
+        solver.time_inity = @elapsed handle_primal_eq(solver)
+        solver.status == PrimalInconsistent && return
+        solver.time_initx = @elapsed if !has_independent_columns(solver)
+            solver.GQ = nothing # the columns of A and G change
+            handle_dual_eq(solver)
+            solver.status == DualInconsistent && return
+            y_keep_idxs = solver.y_keep_idxs
+            handle_primal_eq(solver)
+            solver.y_keep_idxs = y_keep_idxs[solver.y_keep_idxs]
+        end
+        init_x = update_dual_eq(solver, init_s)
+        init_y = update_primal_eq(solver, init_z)
     else
         is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
         solver.status == DualInconsistent && return

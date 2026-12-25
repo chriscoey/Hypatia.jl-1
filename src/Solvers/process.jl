@@ -353,7 +353,17 @@ function update_dual_eq(solver::Solver{T}, init_s::Vector{T}) where {T <: Real}
         return IterativeSolvers.lsqr(AG, rhs_x)
     end
 
-    return solver.AG_fact \ rhs_x
+    return zeros(T, model.n) # x starts at zero
+end
+
+# whether G has independent columns on the null space of A, from the QR factorization of A'
+function has_independent_columns(solver::Solver{T}) where {T <: Real}
+    (; n, p, G) = solver.model
+    solver.x_keep_idxs = 1:n
+    GQ = solver.GQ = mul_G_Q(convert(Matrix{T}, G), solver.Ap_fact.Q)
+    n == p && return true
+    size(GQ, 1) < n - p && return false
+    return get_rank_est(qr!(GQ[:, (p + 1):end], ColumnNorm()), solver.init_tol_qr) == n - p
 end
 
 function handle_primal_eq(solver::Solver{T}) where {T <: Real}
@@ -366,7 +376,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     A = model.A
     Ap_fact =
         solver.Ap_fact = if issparse(A)
-            if !(USE_GPL_LIBS && T <: Float64)
+            if !(USE_GPL_LIBS && T <: Float64) || solver.config.use_dense_model
                 qr!(Matrix(A'), ColumnNorm())
             else
                 qr(sparse(A'), tol = solver.init_tol_qr)
@@ -461,7 +471,7 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
             # use indirect method TODO pick lsqr or lsmr
             return IterativeSolvers.lsqr(model.A', rhs_y)
         end
-        return solver.Ap_fact \ rhs_y
+        return zeros(T, model.p) # y starts at zero
     end
 
     # reduce

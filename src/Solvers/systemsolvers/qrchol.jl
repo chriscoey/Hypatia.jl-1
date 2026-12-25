@@ -174,8 +174,11 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.use_sqrt_hess_cones = falses(length(cone_idxs))
 
     # products of the Hessians with a dense matrix are faster, whatever the density
-    GQ = convert(Matrix{T}, model.G)
-    iszero(p) || (GQ = mul_G_Q(GQ, solver.Ap_fact.Q))
+    GQ = @something(
+        solver.GQ,
+        iszero(p) ? convert(Matrix{T}, model.G) :
+        mul_G_Q(convert(Matrix{T}, model.G), solver.Ap_fact.Q),
+    )
 
     syssolver.GQ2 = (iszero(p) ? GQ : GQ[:, (p + 1):end])
     syssolver.HGQ2 = zeros(T, q, nmp)
@@ -197,6 +200,7 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
         syssolver.GQ1x_k = [view(syssolver.GQ1x, idxs, :) for idxs in cone_idxs]
     end
 
+    solver.GQ = nothing # free memory
     setup_point_sub(syssolver, model)
 
     return syssolver
