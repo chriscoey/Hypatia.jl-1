@@ -106,9 +106,10 @@ function update_stepper_points(
     stepper::CombinedStepper{T},
     ztsk_only::Bool,
 ) where {T <: Real}
-    # part of the centering direction: near 1 - alpha for long steps, and going to zero more
-    # slowly than alpha for short ones
-    cent = (1 - alpha) * sqrt(alpha)
+    # part of the centering direction, 1 - alpha unless the step is shorter than one over the
+    # number of cones; then it goes to zero, but more slowly than alpha, so that a short enough
+    # step is acceptable
+    cent = (1 - alpha) * min(one(T), sqrt(stepper.searcher.num_factors * alpha))
     if ztsk_only
         cand = stepper.temp.ztsk
         copyto!(cand, point.ztsk)
