@@ -312,7 +312,7 @@ mutable struct Solver{T <: Real}
             tol_feas = default_tol_loose
         end
         if isnothing(tol_infeas)
-            tol_infeas = default_tol_tight
+            tol_infeas = default_tol_loose
         end
         if isnothing(tol_illposed)
             tol_illposed = default_tol_tight
