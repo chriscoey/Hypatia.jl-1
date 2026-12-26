@@ -31,11 +31,6 @@ function LinearAlgebra.lmul!(
     return copyto!(x, lmul!(Qt.Q.Q', x[Qt.Q.prow]))
 end
 
-# G Q, where a very inefficient method is used for sparse G and sparse QR
-# see https://github.com/JuliaLang/julia/issues/31124#issuecomment-501540818
-mul_G_Q(G, Q) = G * Q
-mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
-
 # Q factor and column permutation of a pivoted QR factorization
 get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
 @static if USE_GPL_LIBS
@@ -146,6 +141,12 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
+# whether sparse data get a sparse QR factorization in the setup; QRChol system solvers work with
+# dense matrices anyway, and eliminating the equalities needs the product of G with all of Q
+function can_use_sparse_qr(solver::Solver{T}) where {T <: Real}
+    return USE_GPL_LIBS && T <: Float64 && !eliminates_equalities(solver.syssolver)
+end
+
 function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     model = solver.model
     n = model.n
@@ -159,37 +160,16 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     end
 
     # direct method
-    use_sparse_fact = (USE_GPL_LIBS && T <: Float64)
     AG = if iszero(model.p)
-        # A is empty
-        if issparse(G)
-            G
-        elseif G isa Diagonal && use_sparse_fact
-            sparse(G)
-        elseif G isa Matrix{T}
-            copy(G)
-        else
-            Matrix(G)
-        end
+        G isa Diagonal ? sparse(G) : copy(G)
     else
         vcat(A, G)
     end
-    AG_fact =
-        solver.AG_fact = if issparse(AG)
-            if !use_sparse_fact
-                @warn(
-                    "using dense factorization of [A; G] in preprocessing and " *
-                    "initial point finding because sparse factorization for number " *
-                    "type $T is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(AG), ColumnNorm())
-            else
-                qr(AG, tol = solver.init_tol_qr)
-            end
-        else
-            qr!(AG, ColumnNorm())
-        end
+    AG_fact = solver.AG_fact = if issparse(AG) && can_use_sparse_qr(solver)
+        qr(AG, tol = solver.init_tol_qr)
+    else
+        qr!(convert(Matrix{T}, AG), ColumnNorm())
+    end
     AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
 
     if !solver.preprocess || (AG_rank == n)
@@ -269,24 +249,14 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     solver.y_keep_idxs = 1:p
     (iszero(p) || solver.init_use_indirect) && return
 
-    # factorize A'
+    # factorize A', which is a vector if A is the adjoint of one
     A = model.A
-    Ap_fact =
-        solver.Ap_fact = if issparse(A)
-            if !(USE_GPL_LIBS && T <: Float64)
-                @warn(
-                    "using dense factorization of A' in preprocessing and initial " *
-                    "point finding because sparse factorization for number type $T " *
-                    "is not supported by SparseArrays (or GPL libs are absent)",
-                    maxlog = 1
-                )
-                qr!(Matrix(A'), ColumnNorm())
-            else
-                qr(sparse(A'), tol = solver.init_tol_qr)
-            end
-        else
-            qr!(Matrix(A'), ColumnNorm())
-        end
+    Ap = reshape(A', Val(2))
+    Ap_fact = solver.Ap_fact = if issparse(A) && can_use_sparse_qr(solver)
+        qr(sparse(Ap), tol = solver.init_tol_qr)
+    else
+        qr!(Matrix{T}(Ap), ColumnNorm())
+    end
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
     if !solver.preprocess
@@ -330,19 +300,18 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     solver.y_keep_idxs = y_keep_idxs
 
-    if !solver.config.reduce
-        # not reducing
+    if !eliminates_equalities(solver.syssolver)
         # modify model to remove/reorder some dual variables y
         model.A = A[y_keep_idxs, :]
         model.p = Ap_rank
         return
     end
 
-    # reduce
+    # eliminate the equalities
     model.n -= Ap_rank
 
     # [GQ1 GQ2] = G0 * Q
-    GQ = mul_G_Q(convert(Matrix{T}, model.G), Ap_fact.Q)
+    GQ = convert(Matrix{T}, model.G) * Ap_fact.Q
     solver.reduction = Reduction{T}(GQ[:, 1:Ap_rank], zeros(T, Ap_rank), zeros(T, Ap_rank))
     # G = GQ2
     model.G = GQ[:, (Ap_rank + 1):end]
@@ -353,14 +322,14 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# update data for b, c, h from primal equality preprocessing/reduction
+# update data for b, c, h from the preprocessing or elimination of the primal equalities
 # and return initial y as least squares solution to A'y = -c - G'z
 function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real}
     model = solver.model
     isempty(model.b) && return zeros(T, 0) # model.p may already be zero
 
     if isnothing(solver.reduction)
-        # not reducing
+        # the equalities are kept
         model.b = model.b[solver.y_keep_idxs]
 
         rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
@@ -371,7 +340,7 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
         return solver.Ap_fact \ rhs_y
     end
 
-    # reduce
+    # the equalities are eliminated
     # [cQ1 cQ2] = c0' * Q
     # c = cQ2
     (; GQ1, cQ1, Rpib0) = solver.reduction
