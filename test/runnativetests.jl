@@ -1040,6 +1040,77 @@ end
         end
     end
 
+    @testset "choice of the system solver, $T" for T in all_reals
+        # minimize the sum of x subject to x ≥ 1, and with one constraint on the sum
+        n = 100
+        G = sparse(-one(T) * I, n, n)
+        cones = Cone{T}[Cones.Nonnegative{T}(n)]
+        function used_syssolver(A, G; options...)
+            model = Hypatia.Models.Model{T}(
+                ones(T, n),
+                A,
+                sum(A, dims = 2)[:],
+                G,
+                -ones(T, n),
+                cones,
+            )
+            solver = Solvers.Solver{T}(; default_options..., options...)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ n rtol = sqrt(sqrt(eps(T)))
+            return solver.used_syssolver
+        end
+        has_sparse = (T == Float64 && Hypatia.USE_GPL_LIBS)
+        S = (
+            if has_sparse
+                Solvers.SymIndefSparseSystemSolver
+            else
+                Solvers.QRCholDenseSystemSolver
+            end
+        )
+        for A in (spzeros(T, 0, n), sparse(ones(T, 1, n)))
+            @test used_syssolver(A, G) isa S{T}
+            # the type of the data does not matter
+            G16 = SparseMatrixCSC{T, Int16}(G)
+            for G2 in (Matrix(G), G16, Symmetric(G), G'), A2 in (Matrix(A), A)
+                @test used_syssolver(A2, G2) isa S{T}
+                @test used_syssolver(A2, G2; rescale = false) isa S{T}
+            end
+            syssolver = Solvers.QRCholDenseSystemSolver{T}()
+            @test used_syssolver(A, G; syssolver) === syssolver
+        end
+        # the inverse Hessian is dense only in the first column and row
+        cones = Cone{T}[Cones.EpiRelEntropy{T}(n + 1)]
+        G = sparse(2:(n + 1), 1:n, -one(T), n + 1, n)
+        model = Hypatia.Models.Model{T}(
+            ones(T, n),
+            zeros(T, 0, n),
+            T[],
+            G,
+            ones(T, n + 1),
+            cones,
+        )
+        @test Solvers.choose_syssolver(model) isa S{T}
+        # a dense constraint matrix
+        cones = Cone{T}[Cones.Nonnegative{T}(n)]
+        G = T[-(i == j) - cos(i * j) / 2n for i in 1:n, j in 1:n]
+        @test Solvers.choose_syssolver(
+            Hypatia.Models.Model{T}(ones(T, n), zeros(T, 0, n), T[], G, -ones(T, n), cones),
+        ) isa Solvers.QRCholDenseSystemSolver{T}
+    end
+
+    if Hypatia.USE_GPL_LIBS
+        @testset "operations of a sparse factorization" begin
+            cache = Hypatia.SparseSymCache{Float64}()
+            (n, k) = (20, 5)
+            @test Hypatia.fact_ops(cache, sparse(tril(ones(n, n)))) == sum(abs2, 1:n)
+            # no fill if the dense column is eliminated last
+            arrow = sparse([1:n; fill(k, n)], [1:n; 1:n], 1.0)
+            @test Hypatia.fact_ops(cache, sparse(tril(arrow + arrow'))) == 4 * (n - 1) + 1
+        end
+    end
+
     @testset "elimination with use_inv_hess = false" begin
         T = Float64
         dense(use_inv_hess) = Solvers.NaiveElimDenseSystemSolver{T}(; use_inv_hess)

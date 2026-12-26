@@ -79,6 +79,7 @@ end
 
 include("blocks.jl")
 include("qrchol.jl")
+include("choice.jl")
 
 # reduce to 4x4 subsystem
 function solve_system(
