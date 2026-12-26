@@ -98,15 +98,25 @@ function solve_system(
     tau = sol.tau[]
 
     # lift to get s and kap
-    # s = -G*x + h*tau - zrhs
-    @. sol.s = model.h * tau - rhs.z
-    mul!(sol.s, model.G, sol.x, -1, true)
+    solve_s(syssolver, model, sol, rhs)
 
     # kap = -mu/taubar^2*tau + kaprhs
     taubar = solver.point.tau[]
     sol.kap[] = -solver.mu / taubar / taubar * tau + rhs.kap[]
 
     return sol
+end
+
+# s = -G*x + h*tau - zrhs
+function solve_s(
+    ::Union{SystemSolver{T}, PrimalProjection{T}},
+    model::Models.Model{T},
+    sol::Point{T},
+    rhs::Point{T},
+) where {T <: Real}
+    @. sol.s = model.h * sol.tau[] - rhs.z
+    mul!(sol.s, model.G, sol.x, -1, true)
+    return
 end
 
 # reduce to 3x3 subsystem
@@ -140,6 +150,20 @@ function solve_subsystem4(
     sol.tau[] = sol_tau
 
     return sol
+end
+
+# per-cone part of the subsystem 3 right-hand side
+function setup_rhs3_k(
+    ::Union{SymIndefSystemSolver{T}, DualProjection{T}},
+    cone_k::Cones.Cone{T},
+    k::Int,
+    rhs::Point{T},
+    ::Point{T},
+    rhs_sub::Point{T},
+) where {T <: Real}
+    setup_rhs_z_k(rhs_sub, rhs, k, cone_k, true)
+    rhs_sub.z_views[k] .*= -1
+    return
 end
 
 function setup_point_sub(

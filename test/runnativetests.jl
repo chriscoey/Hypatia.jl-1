@@ -1008,6 +1008,59 @@ end
         end
     end
 
+    @testset "projections of QRChol, $T" for T in all_reals
+        # the direction for a right-hand side solves the full system, for either projection
+        function test_direction(G, cones, use_dual_projection)
+            (q, n) = size(G)
+            test_rand(k) = T[cospi(T(i^2) / 7 + T(i) / 5) for i in 1:k]
+            model = Hypatia.Models.Model{T}(
+                test_rand(n),
+                zeros(T, 0, n),
+                T[],
+                G,
+                test_rand(q),
+                cones,
+            )
+            syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_projection)
+            solver = Solvers.Solver{T}(; default_options..., syssolver, iter_limit = 2)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            use_dual = something(use_dual_projection, n > q - n)
+            @test size(syssolver.projection.hess.lhs, 1) == (use_dual ? q - n : n)
+            rhs = Solvers.Point(solver.model)
+            rhs.vec .= test_rand(length(rhs.vec))
+            dir = solver.stepper.dir
+            fill!(dir.vec, NaN)
+            @test Solvers.update_lhs(syssolver, solver)
+            Solvers.solve_system(syssolver, solver, dir, rhs)
+            # the entries of the direction are large for a small mu
+            res = Solvers.apply_lhs(solver.stepper, solver).vec - rhs.vec
+            @test norm(res) <= 1000 * eps(T) * norm(dir.vec)
+        end
+
+        cones = Cone{T}[
+            Cones.Nonnegative{T}(3),
+            Cones.EpiNormInf{T, T}(4, use_dual = true),
+            Cones.EpiRelEntropy{T}(5),
+            Cones.EpiRelEntropy{T}(5, use_dual = true),
+            Cones.PosSemidefTri{T, T}(6),
+            Cones.HypoPerLog{T}(4, use_dual = true),
+            # a cone with an explicit Hessian
+            Cones.LinMatrixIneq{T, T}([Matrix{T}(I, 2, 2), T[1 0; 0 -1], T[0 1; 1 0]]),
+        ]
+        q = sum(Cones.dimension, cones)
+        for n in (0, 5, div(q, 2), div(q, 2) + 1, q - 1, q)
+            G = T[3 * (i == j) + cospi(T(i * j) / 7 + T(i) / 5) for i in 1:q, j in 1:n]
+            for use_dual_projection in (nothing, false, true)
+                test_direction(G, cones, use_dual_projection)
+            end
+        end
+        # well-conditioned, but the factors from an LU factorization with row pivoting are not
+        n = 60
+        G = T[i == j ? 1 : (i > j ? -T(1) / 2 : 0) for i in 1:(n + 1), j in 1:n]
+        test_direction(G, Cone{T}[Cones.Nonnegative{T}(n + 1)], nothing)
+    end
+
     @testset "choice of the system solver, $T" for T in all_reals
         # minimize the sum of x subject to x ≥ 1, and with one constraint on the sum
         n = 100
