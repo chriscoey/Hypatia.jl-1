@@ -81,6 +81,9 @@ include("blocks.jl")
 include("qrchol.jl")
 include("choice.jl")
 
+# whether s is found from the equations of the cones instead of G*x + s = h*tau - zrhs
+recovers_s_from_cones(::SystemSolver) = false
+
 # reduce to 4x4 subsystem
 function solve_system(
     syssolver::Union{
@@ -98,15 +101,33 @@ function solve_system(
     tau = sol.tau[]
 
     # lift to get s and kap
-    # s = -G*x + h*tau - zrhs
-    @. sol.s = model.h * tau - rhs.z
-    mul!(sol.s, model.G, sol.x, -1, true)
+    if recovers_s_from_cones(syssolver)
+        for (k, cone_k) in enumerate(model.cones)
+            recover_s_k(cone_k, sol.s_views[k], sol.z_views[k], rhs.s_views[k])
+        end
+    else
+        # s = -G*x + h*tau - zrhs
+        @. sol.s = model.h * tau - rhs.z
+        mul!(sol.s, model.G, sol.x, -1, true)
+    end
 
     # kap = -mu/taubar^2*tau + kaprhs
     taubar = solver.point.tau[]
     sol.kap[] = -solver.mu / taubar / taubar * tau + rhs.kap[]
 
     return sol
+end
+
+# (pr bar) s_k = (mu*H_k)\(srhs_k - z_k)
+# (du bar) s_k = srhs_k - mu*H_k*z_k
+function recover_s_k(cone_k::Cones.Cone, s_k, z_k, srhs_k)
+    if Cones.use_dual_barrier(cone_k)
+        Cones.hess_prod!(s_k, z_k, cone_k)
+        s_k .= srhs_k .- s_k
+    else
+        Cones.inv_hess_prod!(s_k, srhs_k .- z_k, cone_k)
+    end
+    return
 end
 
 # reduce to 3x3 subsystem

@@ -8,8 +8,8 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 #=
 automatic choice of the system solver
 
-at each iteration, QRCholDense forms and factorizes a dense matrix of dimension m = n - p, with about
-q m² + m³ / 3 operations, and SymIndefSparse factorizes a sparse matrix, with about Σⱼ lⱼ² operations if
+at each iteration, QRCholDense forms and factorizes a dense matrix of dimension m, the smaller one of
+n - p and q - (n - p), with about q m² + m³ / 3 operations, and SymIndefSparse factorizes a sparse matrix, with about Σⱼ lⱼ² operations if
 column j of the factor has lⱼ entries. We use the sparse solver if it needs fewer operations by a factor
 of sparse_op_cost, since an operation of the sparse factorization takes longer. The factor is from
 experiments, and results do not depend much on it. The numbers of operations depend only on the
@@ -22,7 +22,7 @@ function choose_syssolver(model::Models.Model{T}) where {T <: Real}
     dense = QRCholDenseSystemSolver{T}()
     (USE_GPL_LIBS && T <: Float64) || return dense
     (; n, p, q) = model
-    m = float(max(n - p, 0))
+    m = float(max(min(n - p, q - (n - p)), 0))
     max_ops = (q * m^2 + m^3 / 3) / sparse_op_cost
 
     # the factor has at least as many entries as the matrix, and Σⱼ lⱼ² ≥ (Σⱼ lⱼ)² / (n + p + q), so

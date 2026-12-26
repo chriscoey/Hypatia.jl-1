@@ -1008,20 +1008,54 @@ end
         end
     end
 
-    @testset "choice of the system solver, $T" for T in all_reals
-        # minimize the sum of x subject to x ≥ 1, and with one constraint on the sum
-        n = 100
-        G = sparse(-one(T) * I, n, n)
-        cones = Cone{T}[Cones.Nonnegative{T}(n)]
-        function used_syssolver(A, G; options...)
+    @testset "projections of QRChol, $T" for T in all_reals
+        cones = Cone{T}[
+            Cones.Nonnegative{T}(3),
+            Cones.EpiNormInf{T, T}(4, use_dual = true),
+            Cones.EpiRelEntropy{T}(5),
+            Cones.PosSemidefTri{T, T}(6),
+            Cones.HypoPerLog{T}(4, use_dual = true),
+        ]
+        q = sum(Cones.dimension, cones)
+        test_rand(dims...) =
+            T[cospi(T(i * j) / 7 + T(i) / 5) for i in 1:dims[1], j in 1:dims[2]]
+        for n in (0, 5, 11, 12, q - 1, q)
             model = Hypatia.Models.Model{T}(
-                ones(T, n),
-                A,
-                sum(A, dims = 2)[:],
-                G,
-                -ones(T, n),
+                test_rand(n, 1)[:],
+                zeros(T, 0, n),
+                T[],
+                test_rand(q, n) + 3 * T[i == j for i in 1:q, j in 1:n],
+                test_rand(q, 1)[:],
                 cones,
             )
+            syssolver = Solvers.QRCholDenseSystemSolver{T}()
+            solver = Solvers.Solver{T}(; default_options..., syssolver, iter_limit = 2)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            is_primal = (n <= q - n)
+            @test syssolver.projection isa
+                  (is_primal ? Solvers.PrimalProjection : Solvers.DualProjection)
+            @test size(syssolver.projection.hess.lhs, 1) == min(n, q - n)
+            # the direction solves the full system
+            rhs = Solvers.Point(solver.model)
+            rhs.vec .= test_rand(length(rhs.vec), 1)[:]
+            dir = solver.stepper.dir
+            fill!(dir.vec, NaN)
+            @test Solvers.update_lhs(syssolver, solver)
+            Solvers.solve_system(syssolver, solver, dir, rhs)
+            @test Solvers.apply_lhs(solver.stepper, solver).vec ≈ rhs.vec rtol =
+                sqrt(eps(T))
+        end
+    end
+
+    @testset "choice of the system solver, $T" for T in all_reals
+        # minimize the sum of x subject to 1 ≤ x ≤ 3, and with one constraint on the sum
+        n = 100
+        G = [sparse(-one(T) * I, n, n); sparse(one(T) * I, n, n)]
+        h = T[fill(-1, n); fill(3, n)]
+        cones = Cone{T}[Cones.Nonnegative{T}(2n)]
+        function used_syssolver(A, G; options...)
+            model = Hypatia.Models.Model{T}(ones(T, n), A, sum(A, dims = 2)[:], G, h, cones)
             solver = Solvers.Solver{T}(; default_options..., options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
@@ -1041,7 +1075,7 @@ end
             @test used_syssolver(A, G) isa S{T}
             # the type of the data does not matter
             G16 = SparseMatrixCSC{T, Int16}(G)
-            for G2 in (Matrix(G), G16, Symmetric(G), G'), A2 in (Matrix(A), A)
+            for G2 in (Matrix(G), G16, sparse(G')'), A2 in (Matrix(A), A)
                 @test used_syssolver(A2, G2) isa S{T}
                 @test used_syssolver(A2, G2; rescale = false) isa S{T}
             end
@@ -1049,22 +1083,29 @@ end
             @test used_syssolver(A, G; syssolver) === syssolver
         end
         # the inverse Hessian is dense only in the first column and row
-        cones = Cone{T}[Cones.EpiRelEntropy{T}(n + 1)]
-        G = sparse(2:(n + 1), 1:n, -one(T), n + 1, n)
+        cones = Cone{T}[Cones.EpiRelEntropy{T}(n + 1), Cones.Nonnegative{T}(n)]
+        G = sparse([2:(n + 1); (n + 2):(2n + 1)], [1:n; 1:n], -one(T), 2n + 1, n)
         model = Hypatia.Models.Model{T}(
             ones(T, n),
             zeros(T, 0, n),
             T[],
             G,
-            ones(T, n + 1),
+            ones(T, 2n + 1),
             cones,
         )
         @test Solvers.choose_syssolver(model) isa S{T}
         # a dense constraint matrix
-        cones = Cone{T}[Cones.Nonnegative{T}(n)]
-        G = T[-(i == j) - cos(i * j) / 2n for i in 1:n, j in 1:n]
+        cones = Cone{T}[Cones.Nonnegative{T}(2n)]
+        G = T[-(i == j) - cos(i * j) / 2n for i in 1:(2n), j in 1:n]
         @test Solvers.choose_syssolver(
-            Hypatia.Models.Model{T}(ones(T, n), zeros(T, 0, n), T[], G, -ones(T, n), cones),
+            Hypatia.Models.Model{T}(
+                ones(T, n),
+                zeros(T, 0, n),
+                T[],
+                G,
+                -ones(T, 2n),
+                cones,
+            ),
         ) isa Solvers.QRCholDenseSystemSolver{T}
     end
 
