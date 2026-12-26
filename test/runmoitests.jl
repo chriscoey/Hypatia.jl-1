@@ -11,6 +11,7 @@ run MOI tests
 
 using Test
 using LinearAlgebra
+using SparseArrays
 import MathOptInterface as MOI
 import LowRankOpt as LRO
 import Hypatia
@@ -417,18 +418,34 @@ end
         @test MOI.get(opt, MOI.VariablePrimal(), index_map[x]) ≈ 2 rtol = 1e-6
     end
 
-    @testset "optimize again without the dense model option" begin
+    @testset "the loaded model is not modified" begin
         opt = Hypatia.Optimizer()
         MOI.set(opt, MOI.Silent(), true)
         MOI.copy_to(opt, first(lp_src()))
         G = opt.solver.orig_model.G
         MOI.optimize!(opt)
-        @test opt.solver.orig_model.G === G # the original model is not modified
-        @test opt.solver.model.G isa Matrix
-        MOI.set(opt, MOI.RawOptimizerAttribute("use_dense_model"), false)
-        MOI.optimize!(opt)
-        @test !(opt.solver.model.G isa Matrix)
+        @test opt.solver.orig_model.G === G
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+    end
+
+    @testset "the data are stored in the form that takes less memory" begin
+        # a nonzero takes 16 bytes and a column 8 in the sparse form, and an entry 8 in the dense
+        for (nz, is_sparse) in ((48, true), (49, false))
+            src = MOI.Utilities.Model{Float64}()
+            x = MOI.add_variable(src)
+            terms = [MOI.VectorAffineTerm(i, MOI.ScalarAffineTerm(1.0, x)) for i in 1:nz]
+            for set in (MOI.Zeros(100), MOI.Nonnegatives(100))
+                rhs = [Float64(-(i <= nz)) for i in 1:100]
+                MOI.add_constraint(src, MOI.VectorAffineFunction(terms, rhs), set)
+            end
+            opt = Hypatia.Optimizer(verbose = false)
+            MOI.copy_to(opt, src)
+            (; A, G) = opt.solver.orig_model
+            @test size(A) == size(G) == (100, 1)
+            @test issparse(A) == issparse(G) == is_sparse
+            MOI.optimize!(opt)
+            @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+        end
     end
 
     @testset "options are checked before solving" begin
@@ -440,7 +457,7 @@ end
         MOI.copy_to(opt, first(lp_src()))
         MOI.set(opt, MOI.RawOptimizerAttribute("preprocess"), false)
         @test_throws "ArgumentError: the default `syssolver`" MOI.optimize!(opt)
-        # the default of `reduce`, which requires `preprocess`, changes with the system solver
+        # not all system solvers require `preprocess`
         syssolver = Hypatia.Solvers.NaiveDenseSystemSolver{Float64}()
         MOI.set(opt, MOI.RawOptimizerAttribute("syssolver"), syssolver)
         MOI.set(opt, MOI.Silent(), true)
