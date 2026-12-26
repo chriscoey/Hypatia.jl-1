@@ -37,7 +37,7 @@ nothing # hide
 ```
 
 Now we load the model, solve it and query the solution.
-The log gives the size of the loaded model and, since the equality constraints are eliminated here, the size that is solved:
+The log gives the size of the loaded model and, since the default system solver eliminates the equality constraints, the size that is solved:
 
 ```@repl native
 solver = Solvers.Solver{T}(verbose = true);

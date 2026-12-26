@@ -25,6 +25,9 @@ default_options = (
 all_reals = [Float32, Float64, BigFloat]
 diff_reals = [Float64, BigFloat]
 
+# a system solver for which the setup eliminates the primal equalities, and one that keeps them
+setup_syssolvers = (Solvers.QRCholDenseSystemSolver, Solvers.SymIndefDenseSystemSolver)
+
 function test_instance_solver(
     inst_name::String,
     T::Type{<:Real},
@@ -268,6 +271,22 @@ end
             Solvers.eliminates_equalities(syssolver) || @test solver.model.G === G
         end
 
+        # a multiple of I without equalities gets a sparse factorization
+        if Hypatia.USE_GPL_LIBS
+            cones = Cone{T}[Cones.Nonnegative{T}(2)]
+            syssolver = Solvers.SymIndefSparseSystemSolver{T}()
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
+            G = -one(T) * I
+            Solvers.load(
+                solver,
+                Hypatia.Models.Model{T}(T[1, 2], zeros(T, 0, 2), T[], G, T[-1, -1], cones),
+            )
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ 3
+            @test solver.AG_fact isa SparseArrays.SPQR.QRSparse
+        end
+
         # the default system solver eliminates the equalities, and the others keep them, also if
         # the system solver is changed before the model is loaded again
         solver = Solvers.Solver{T}(verbose = false)
@@ -385,11 +404,13 @@ end
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         (A, b, c) = (T[2401 0], T[2401], T[2.0 ^ 28, 0])
         model = Hypatia.Models.Model{T}(c, A, b, zeros(T, 1, 2), T[1], cones)
-        solver = Solvers.Solver{T}(verbose = false)
-        Solvers.load(solver, model)
-        Solvers.solve(solver)
-        @test Solvers.get_status(solver) == Solvers.Optimal
-        @test Solvers.get_primal_obj(solver) ≈ 2.0^28
+        for syssolver in setup_syssolvers
+            solver = Solvers.Solver{T}(; verbose = false, syssolver = syssolver{T}())
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ 2.0^28
+        end
     end
 
     @testset "consistency check with nearly parallel equalities" begin
@@ -399,9 +420,11 @@ end
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         A = T[1 1 0; 1 1+1e-8 0; 0 0 1; 0 0 1]
         for (b_last, primal_status, dual_status) in (
-            (1, Solvers.Optimal, Solvers.Optimal),
-            (2, Solvers.PrimalInconsistent, Solvers.DualInconsistent),
-        )
+                (1, Solvers.Optimal, Solvers.Optimal),
+                (2, Solvers.PrimalInconsistent, Solvers.DualInconsistent),
+            ),
+            syssolver in setup_syssolvers
+
             b = T[1, 2, 1, b_last]
             for (c, A, b, status) in (
                 (zeros(T, 3), A, b, primal_status),
@@ -409,7 +432,7 @@ end
             )
                 G = zeros(T, 1, length(c))
                 model = Hypatia.Models.Model{T}(c, A, b, G, T[1], cones)
-                solver = Solvers.Solver{T}(; verbose = false)
+                solver = Solvers.Solver{T}(; verbose = false, syssolver = syssolver{T}())
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
                 @test Solvers.get_status(solver) == status
@@ -463,10 +486,10 @@ end
     @testset "equalities without variables" begin
         T = Float64
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
-        for A in (zeros(T, 2, 0), spzeros(T, 2, 0))
+        for A in (zeros(T, 2, 0), spzeros(T, 2, 0)), syssolver in setup_syssolvers
             model =
                 Hypatia.Models.Model{T}(T[], A, zeros(T, 2), zeros(T, 1, 0), T[1], cones)
-            solver = Solvers.Solver{T}(verbose = false)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver = syssolver{T}())
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
@@ -616,12 +639,14 @@ end
         unbounded = (T[16, 0, 1], T[1 0 0; 0 M M], T[256, 0])
         infeasible = (T[256, 0], T[1 0; 0 M; 0 M], T[16, 0, 1])
         for ((c, A, b), status) in (
-            (unbounded, Solvers.DualInconsistent),
-            (infeasible, Solvers.PrimalInconsistent),
-        )
+                (unbounded, Solvers.DualInconsistent),
+                (infeasible, Solvers.PrimalInconsistent),
+            ),
+            syssolver in setup_syssolvers
+
             G = zeros(T, 1, length(c))
             model = Hypatia.Models.Model{T}(c, A, b, G, T[1], cones)
-            solver = Solvers.Solver{T}(; verbose = false)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver = syssolver{T}())
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status
@@ -638,22 +663,25 @@ end
         b4 = T[0, 1 / 2048, 1 / 16, 4]
         M = floatmax(T)
         for (c, A, b, G, h, status) in (
-            (c, A, b, T[0 0 -1], T[-4096], Solvers.PrimalInconsistent),
-            (T[0, 0, 1], A5, b5, T[0 0 -1], T[0], Solvers.PrimalInconsistent),
-            (T[0, 0, 0, 1], A4, b4, T[0 0 0 -1], T[0], Solvers.PrimalInconsistent),
-            (b, zeros(T, 0, 3), T[], Matrix(A'), ones(T, 3), Solvers.DualInconsistent),
-            (
-                T[1],
-                ones(T, 2, 1),
-                T[3 * (M / 4), 5 * (M / 8)],
-                T[0;;],
-                T[1],
-                Solvers.PrimalInconsistent,
+                (c, A, b, T[0 0 -1], T[-4096], Solvers.PrimalInconsistent),
+                (T[0, 0, 1], A5, b5, T[0 0 -1], T[0], Solvers.PrimalInconsistent),
+                (T[0, 0, 0, 1], A4, b4, T[0 0 0 -1], T[0], Solvers.PrimalInconsistent),
+                (b, zeros(T, 0, 3), T[], Matrix(A'), ones(T, 3), Solvers.DualInconsistent),
+                (
+                    T[1],
+                    ones(T, 2, 1),
+                    T[3 * (M / 4), 5 * (M / 8)],
+                    T[0;;],
+                    T[1],
+                    Solvers.PrimalInconsistent,
+                ),
             ),
-        )
+            syssolver in setup_syssolvers
+
             cones = Cone{T}[Cones.Nonnegative{T}(length(h))]
             model = Hypatia.Models.Model{T}(c, A, b, G, h, cones)
-            solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+            syssolver = syssolver{T}()
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status
@@ -784,13 +812,15 @@ end
     @testset "progress if the residuals are proportional to tau $T" for T in all_reals
         # x₁ = -1, x ≥ 0 is infeasible, and minimizing -x₂ with x₁ = 1, x₂ ≥ 0 is unbounded
         for (c, b, G, status) in (
-            (T[0, 0], T[-1], T[-1 0; 0 -1], Solvers.PrimalInfeasible),
-            (T[0, -1], T[1], T[0 -1], Solvers.DualInfeasible),
-        )
+                (T[0, 0], T[-1], T[-1 0; 0 -1], Solvers.PrimalInfeasible),
+                (T[0, -1], T[1], T[0 -1], Solvers.DualInfeasible),
+            ),
+            syssolver in setup_syssolvers
+
             q = size(G, 1)
             cones = Cone{T}[Cones.Nonnegative{T}(q)]
             model = Hypatia.Models.Model{T}(c, T[1 0], b, G, zeros(T, q), cones)
-            solver = Solvers.Solver{T}(verbose = false)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver = syssolver{T}())
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status

@@ -138,7 +138,7 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.lhs_sub_fact = zero(syssolver.lhs_sub)
 
     syssolver.use_sqrt_hess_cones = falses(length(cone_idxs))
-    # products of the Hessians with a dense matrix are faster, whatever the density
+    # dense, since products of the Hessians with views of a sparse matrix are slow
     G = convert(Matrix{T}, model.G)
     syssolver.HG = zeros(T, q, n)
     syssolver.xGz = zeros(T, n)

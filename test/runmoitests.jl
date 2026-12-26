@@ -429,8 +429,11 @@ end
     end
 
     @testset "the data are stored in the form that takes less memory" begin
-        # a nonzero takes 16 bytes and a column 8 in the sparse form, and an entry 8 in the dense
-        for (nz, is_sparse) in ((48, true), (49, false))
+        # in bytes, the sparse form takes 8 + w for a nonzero and 2 w for the column pointers of
+        # one column, and the dense form 8 for an entry; both take the same with same_nz nonzeros
+        w = sizeof(Int)
+        same_nz = div(8 * 100 - 2 * w, 8 + w)
+        for (nz, is_sparse) in ((same_nz - 1, true), (same_nz, false))
             src = MOI.Utilities.Model{Float64}()
             x = MOI.add_variable(src)
             terms = [MOI.VectorAffineTerm(i, MOI.ScalarAffineTerm(1.0, x)) for i in 1:nz]

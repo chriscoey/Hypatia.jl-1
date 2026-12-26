@@ -146,9 +146,8 @@ needed.
     after modifying `c`, `b` or `h` can keep the scaling of the loaded model, so to
     change them by many orders of magnitude, load the changed model instead.
   - `init_use_indirect::Bool = false`: use iterative methods instead of QR
-    factorizations to find the initial point; requires `preprocess = false`, and is
-    required if `A` is a linear operator that `syssolver` keeps, which only
-    `SymIndefIndirectSystemSolver` does.
+    factorizations to find the initial point; requires `preprocess = false`. A linear
+    operator `A` with a `SymIndefIndirectSystemSolver` requires this option.
   - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for estimating the ranks of
     the QR factorizations used in preprocessing and finding the initial point.
   - `tol_inconsistent::Real = init_tol_qr`: tolerance for detecting inconsistent
@@ -157,8 +156,10 @@ needed.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
   - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
-    solver for the search directions; the `QRChol` system solvers require
-    `preprocess`.
+    solver for the search directions. The default and any other `QRChol` system solver
+    eliminates the primal equality constraints during preprocessing, which requires
+    `preprocess`, and works with dense matrices. The others keep the equality
+    constraints and use `A` and `G` in the form in which they are loaded.
 """
 mutable struct Solver{T <: Real}
     # options (all fields before `status`), set by the constructor keyword arguments
@@ -317,9 +318,9 @@ end
 
 # check that the options are consistent; they can be changed after construction
 function check_options(solver::Solver{T}) where {T <: Real}
-    is_qrchol = eliminates_equalities(solver.syssolver)
+    needs_preprocess = eliminates_equalities(solver.syssolver)
 
-    if solver.init_use_indirect && (solver.preprocess || is_qrchol)
+    if solver.init_use_indirect && (solver.preprocess || needs_preprocess)
         throw(
             ArgumentError(
                 "`init_use_indirect = true` requires `preprocess = false` and a " *
@@ -328,7 +329,8 @@ function check_options(solver::Solver{T}) where {T <: Real}
             ),
         )
     end
-    if is_qrchol && !solver.preprocess # TODO only need primal eq preprocessing or reduction
+    # TODO only need primal eq preprocessing
+    if needs_preprocess && !solver.preprocess
         throw(
             ArgumentError(
                 "the default `syssolver` and the other `QRChol` system solvers require " *
@@ -366,7 +368,8 @@ function check_operators(solver::Solver)
         throw(
             ArgumentError(
                 "a linear operator `A` with a `SymIndefIndirectSystemSolver` requires " *
-                "`init_use_indirect = true` and `preprocess = false`",
+                "`init_use_indirect = true` and `preprocess = false`; otherwise use " *
+                "the matrix `Matrix(A)`",
             ),
         )
     end

@@ -160,7 +160,11 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     end
 
     # direct method
-    AG = (iszero(model.p) ? copy(G) : vcat(A, G))
+    AG = if iszero(model.p)
+        G isa Diagonal ? sparse(G) : copy(G)
+    else
+        vcat(A, G)
+    end
     AG_fact = solver.AG_fact = if issparse(AG) && can_use_sparse_qr(solver)
         qr(AG, tol = solver.init_tol_qr)
     else
@@ -250,7 +254,8 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     Ap_fact = solver.Ap_fact = if issparse(A) && can_use_sparse_qr(solver)
         qr(sparse(A'), tol = solver.init_tol_qr)
     else
-        qr!(Matrix(convert(Matrix{T}, A)'), ColumnNorm()) # A may be the adjoint of a vector
+        # A' is a vector if A is the adjoint of one
+        qr!(convert(Matrix{T}, permutedims(A)), ColumnNorm())
     end
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
@@ -317,14 +322,14 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# update data for b, c, h from primal equality preprocessing/reduction
+# update data for b, c, h from the preprocessing or elimination of the primal equalities
 # and return initial y as least squares solution to A'y = -c - G'z
 function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real}
     model = solver.model
     isempty(model.b) && return zeros(T, 0) # model.p may already be zero
 
     if isnothing(solver.reduction)
-        # not reducing
+        # the equalities are kept
         model.b = model.b[solver.y_keep_idxs]
 
         rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
@@ -335,7 +340,7 @@ function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real
         return solver.Ap_fact \ rhs_y
     end
 
-    # reduce
+    # the equalities are eliminated
     # [cQ1 cQ2] = c0' * Q
     # c = cQ2
     (; GQ1, cQ1, Rpib0) = solver.reduction
