@@ -286,10 +286,11 @@ function add_pattern!(
     else
         is_symmetric ? Cones.hess_nz_idxs_col_tril : Cones.hess_nz_idxs_col
     end
-    for (j, col) in enumerate(block.cols), i in nz_idxs(cone, j)
-        push!(Is, block.rows[i])
-        push!(Js, col)
-        push!(Vs, one(T))
+    for (j, col) in enumerate(block.cols)
+        rows = view(block.rows, nz_idxs(cone, j))
+        append!(Is, rows)
+        append!(Js, Iterators.repeated(col, length(rows)))
+        append!(Vs, Iterators.repeated(one(T), length(rows)))
     end
     return
 end
