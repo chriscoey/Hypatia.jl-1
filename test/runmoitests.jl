@@ -11,6 +11,7 @@ run MOI tests
 
 using Test
 using LinearAlgebra
+using SparseArrays
 import MathOptInterface as MOI
 import LowRankOpt as LRO
 import Hypatia
@@ -425,6 +426,26 @@ end
         MOI.optimize!(opt)
         @test opt.solver.orig_model.G === G
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+    end
+
+    @testset "the data are stored in the form that takes less memory" begin
+        # a nonzero takes 16 bytes and a column 8 in the sparse form, and an entry 8 in the dense
+        for (nz, is_sparse) in ((48, true), (49, false))
+            src = MOI.Utilities.Model{Float64}()
+            x = MOI.add_variable(src)
+            terms = [MOI.VectorAffineTerm(i, MOI.ScalarAffineTerm(1.0, x)) for i in 1:nz]
+            for set in (MOI.Zeros(100), MOI.Nonnegatives(100))
+                rhs = [Float64(-(i <= nz)) for i in 1:100]
+                MOI.add_constraint(src, MOI.VectorAffineFunction(terms, rhs), set)
+            end
+            opt = Hypatia.Optimizer(verbose = false)
+            MOI.copy_to(opt, src)
+            (; A, G) = opt.solver.orig_model
+            @test size(A) == size(G) == (100, 1)
+            @test issparse(A) == issparse(G) == is_sparse
+            MOI.optimize!(opt)
+            @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+        end
     end
 
     @testset "options are checked before solving" begin

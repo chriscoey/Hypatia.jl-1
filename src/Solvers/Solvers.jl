@@ -317,7 +317,7 @@ end
 
 # check that the options are consistent; they can be changed after construction
 function check_options(solver::Solver{T}) where {T <: Real}
-    is_qrchol = solver.syssolver isa QRCholSystemSolver{T}
+    is_qrchol = eliminates_equalities(solver.syssolver)
 
     if solver.init_use_indirect && (solver.preprocess || is_qrchol)
         throw(
@@ -359,20 +359,10 @@ function check_options(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# QRChol system solvers need a model without equalities, which are eliminated in the setup
-function eliminates_equalities(solver::Solver{T}) where {T <: Real}
-    return solver.syssolver isa QRCholSystemSolver{T}
-end
-
-# whether linear operators in the data are kept, or else converted to matrices
-function keeps_operators(solver::Solver{T}) where {T <: Real}
-    return solver.syssolver isa SymIndefIndirectSystemSolver{T}
-end
-
 # check that the options for the setup can be used with a linear operator `A` that is kept
 function check_operators(solver::Solver)
     is_operator = !isa(solver.orig_model.A, Union{AbstractMatrix, UniformScaling})
-    if is_operator && keeps_operators(solver) && !solver.init_use_indirect
+    if is_operator && keeps_operators(solver.syssolver) && !solver.init_use_indirect
         throw(
             ArgumentError(
                 "a linear operator `A` with a `SymIndefIndirectSystemSolver` requires " *
@@ -525,9 +515,9 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
             obj_offset = orig_model.obj_offset,
         )
     solver.result = Point(model)
-    Models.convert_operators!(model, keeps_operators(solver)) # only matrices are rescaled
+    Models.convert_operators!(model, keeps_operators(solver.syssolver)) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
-    Models.convert_matrices!(model)
+    Models.convert_entries!(model)
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
@@ -547,7 +537,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     can_update = solver.syssolver isa Union{QRCholSystemSolver{T}, SymIndefSystemSolver{T}}
     # nor does it check removed equalities again, whose consistency depends on b or c
     (n, p) = (length(solver.result.x), length(solver.result.y))
-    eliminates_equalities(solver) && (n -= p)
+    eliminates_equalities(solver.syssolver) && (n -= p)
     kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
     solver.reuse_setup = can_update && kept_all
     return
@@ -580,7 +570,7 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
 
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
-    if eliminates_equalities(solver) || !isa(solver.model.G, AbstractMatrix)
+    if eliminates_equalities(solver.syssolver) || !isa(solver.model.G, AbstractMatrix)
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
         solver.status == PrimalInconsistent && return
         init_y = update_primal_eq(solver, init_z)
@@ -863,6 +853,12 @@ include("refinement.jl")
 include("steppers/common.jl")
 
 include("systemsolvers/common.jl")
+
+# whether the setup eliminates the primal equalities, for system solvers that need an empty A
+eliminates_equalities(::SystemSolver) = false
+
+# whether linear operators in the data are kept, or else converted to dense matrices
+keeps_operators(::SystemSolver) = false
 
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing

@@ -18,6 +18,8 @@ TODO iterative refinement for 3x3 solution
 
 abstract type QRCholSystemSolver{T <: Real} <: SystemSolver{T} end
 
+eliminates_equalities(::QRCholSystemSolver) = true
+
 # per-cone part of the subsystem 3 right-hand side, separate so the cone has a concrete type
 function setup_rhs3_k(
     ::QRCholSystemSolver{T},

@@ -12,7 +12,6 @@ module Models
 
 using DocStringExtensions
 using LinearAlgebra
-using SparseArrays
 import Hypatia.Cones
 
 """
@@ -115,27 +114,13 @@ function convert_operators!(model::Model{T}, keep_operators::Bool) where {T <: R
     return model
 end
 
-# convert the entries of A and G to type T, and store each matrix in the form that takes less
-# memory, dense or sparse
-function convert_matrices!(model::Model{T}) where {T <: Real}
-    model.A = compact_matrix(T, model.A)
-    model.G = compact_matrix(T, model.G)
+# convert the entries of the matrices A and G to type T, keeping the types of the matrices
+function convert_entries!(model::Model{T}) where {T <: Real}
+    convert_matrix(M::AbstractMatrix) = convert(AbstractMatrix{T}, M)
+    convert_matrix(M) = M
+    model.A = convert_matrix(model.A)
+    model.G = convert_matrix(model.G)
     return model
-end
-
-compact_matrix(::Type, M) = M # linear operator
-
-function compact_matrix(::Type{T}, M::AbstractMatrix) where {T <: Real}
-    if issparse(M) || M isa Diagonal
-        M = convert(SparseMatrixCSC, M)
-        num_nz = nnz(M)
-    else
-        num_nz = count(!iszero, M)
-    end
-    (size_val, size_idx) = (Base.elsize(Matrix{T}), sizeof(Int))
-    sparse_size = num_nz * (size_val + size_idx) + (size(M, 2) + 1) * size_idx
-    is_sparse = (sparse_size < length(M) * size_val)
-    return is_sparse ? convert(SparseMatrixCSC{T, Int}, M) : convert(Matrix{T}, M)
 end
 
 end

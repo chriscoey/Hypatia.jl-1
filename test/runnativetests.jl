@@ -67,6 +67,10 @@ struct FailingLHSSystemSolver{T <: Real} <: Solvers.SystemSolver{T}
     syssolver::Solvers.SystemSolver{T}
 end
 
+function Solvers.eliminates_equalities(s::FailingLHSSystemSolver)
+    return Solvers.eliminates_equalities(s.syssolver)
+end
+
 function Solvers.load(s::FailingLHSSystemSolver, solver::Solvers.Solver)
     Solvers.load(s.syssolver, solver)
     return s
@@ -239,33 +243,27 @@ end
 
     @testset "setup defaults and repeated setup" begin
         T = Float64
-        # A and G are stored in the form that takes less memory, whatever the user gave: 16 bytes
-        # for each nonzero and 8 for the start of each column and the end, or 8 for each entry
-        for (nz, is_sparse) in ((48, true), (49, false)),
-            type in (Matrix, sparse),
+        # A and G keep the types that the user gave, also structured ones
+        G0 = -Matrix{T}(I, 3, 3)
+        for (A, G) in (
+                (T[1 1 1], G0),
+                (sparse(T[1 1 1]), sparse(G0)),
+                (T[1, 1, 1]', UpperHessenberg(T[-1 0 0; 0 -1 0; 0 0 -1])),
+                (T[1 1 1], Diagonal(-ones(T, 3))),
+            ),
             syssolver in
             (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
 
-            # minimize x subject to x >= 1 and, unless A is empty, x = 1
-            M = zeros(T, 100, 1)
-            M[1:nz] .= 1
-            has_eq = syssolver isa Solvers.SymIndefDenseSystemSolver
-            (A, b) = (has_eq ? (type(M), vec(M)) : (zeros(T, 0, 1), T[]))
-            h = 1 .- 2 * vec(M)
-            cones = Cone{T}[Cones.Nonnegative{T}(100)]
-            model = Hypatia.Models.Model{T}(T[1], A, b, type(-M), h, cones)
-            solver = Solvers.Solver{T}(; verbose = false, syssolver)
+            # minimize x₁ + 2 x₂ + 3 x₃ subject to sum(x) = 1 and x >= 0
+            cones = Cone{T}[Cones.Nonnegative{T}(3)]
+            model = Hypatia.Models.Model{T}(T[1, 2, 3], A, T[1], G, zeros(T, 3), cones)
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ 1
-            @test issparse(solver.model.G) == is_sparse
-            @test !has_eq || issparse(solver.model.A) == is_sparse
+            Solvers.eliminates_equalities(syssolver) || @test solver.model.G === G
         end
-        # finding the form of a diagonal matrix does not take a time proportional to its entries
-        n = 10^6
-        G = Hypatia.Models.compact_matrix(T, Diagonal(ones(Int, n)))
-        @test G isa SparseMatrixCSC{T, Int} && G == sparse(one(T) * I, n, n)
 
         # the default system solver eliminates the equalities, and the others keep them, also if
         # the system solver is changed before the model is loaded again
@@ -631,24 +629,16 @@ end
     end
 
     @testset "dependent dual equalities, types of G" begin
-        # minimize sum(x₂) subject to x₂ ≥ 0, where x₁ is free with zero cost, large enough
-        # that G is stored as a sparse matrix
+        # minimize x₂ subject to x₂ ≥ 0, where x₁ is free with zero cost
         T = Float64
-        G0 = kron(T[0 -1], Matrix{T}(I, 4, 4))
-        for G in (G0, sparse(G0), copy(G0')', sparse(G0')'),
-            syssolver in
-            (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
-
-            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
-            cones = Cone{T}[Cones.Nonnegative{T}(4)]
-            c = repeat(T[0, 1], inner = 4)
-            model = Hypatia.Models.Model{T}(c, zeros(T, 0, 8), T[], G, zeros(T, 4), cones)
+        for G in (T[0 -1], sparse(T[0 -1]), T[0, -1]')
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+            cones = Cone{T}[Cones.Nonnegative{T}(1)]
+            model = Hypatia.Models.Model{T}(T[0, 1], zeros(T, 0, 2), T[], G, T[0], cones)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ 0 atol = 1e-6
-            @test solver.x_keep_idxs ⊆ 5:8
-            @test solver.model.G isa SparseMatrixCSC{T, Int}
         end
     end
 
@@ -709,8 +699,12 @@ end
         cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
         (c, A, G) = (T[1, 0, 0, 0], T[0 1 1 1], -one(T) * I)
         model = Hypatia.Models.Model{T}(c, A, T[6], G, zeros(T, 4), cones)
-        for stepper in (Solvers.CombinedStepper{T}(), Solvers.PredOrCentStepper{T}())
-            syssolver = FailingLHSSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}())
+        for stepper in (Solvers.CombinedStepper{T}, Solvers.PredOrCentStepper{T}),
+            inner in
+            (Solvers.QRCholDenseSystemSolver{T}, Solvers.SymIndefDenseSystemSolver{T})
+
+            syssolver = FailingLHSSystemSolver{T}(inner())
+            stepper = stepper()
             solver =
                 Solvers.Solver{T}(; verbose = false, near_factor = 1, stepper, syssolver)
             Solvers.load(solver, model)
@@ -786,25 +780,18 @@ end
         @test Solvers.get_primal_obj(solver) ≈ 1
     end
 
-    @testset "types of A and G without rescaling" begin
-        # minimize sum(x₂) subject to x₂ ≥ 0, and x₁ = 1 unless A is empty, large enough that A
-        # and G are stored as sparse matrices
+    @testset "QRChol without rescaling, types of A and G" begin
+        # minimize x₂ subject to x₂ ≥ 0, and x₁ = 1 unless A is empty
         T = Float64
-        (A0, G0) = (kron(M, Matrix{T}(I, 4, 4)) for M in (T[1 0], T[0 -1]))
-        As = [A0, sparse(A0), SparseMatrixCSC{T, Int32}(sparse(A0)), zeros(T, 0, 8)]
-        Gs = [G0, sparse(G0), sparse(G0')', -one(T) * I]
-        for A in As,
-            G in Gs,
-            syssolver in
-            (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
-
-            q = (G isa UniformScaling ? 8 : 4)
-            iszero(size(A, 1)) && q == 4 && continue
+        As = [T[1 0], sparse(T[1 0]), sparse(Int32[1], Int32[1], T[1], 1, 2)]
+        Gs = [T[0 -1], sparse(T[0 -1]), T[0, -1]', -one(T) * I]
+        for A in vcat(As, [zeros(T, 0, 2)]), G in Gs
+            q = (G isa UniformScaling ? 2 : 1)
+            iszero(size(A, 1)) && q == 1 && continue
             b = ones(T, size(A, 1))
             cones = Cone{T}[Cones.Nonnegative{T}(q)]
-            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
-            c = repeat(T[0, 1], inner = 4)
-            model = Hypatia.Models.Model{T}(c, A, b, G, zeros(T, q), cones)
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+            model = Hypatia.Models.Model{T}(T[0, 1], A, b, G, zeros(T, q), cones)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
