@@ -144,7 +144,7 @@ end
 # whether sparse data get a sparse QR factorization in the setup; QRChol system solvers work with
 # dense matrices anyway, and eliminating the equalities needs the product of G with all of Q
 function can_use_sparse_qr(solver::Solver{T}) where {T <: Real}
-    return USE_GPL_LIBS && T <: Float64 && !eliminates_equalities(solver.syssolver)
+    return USE_GPL_LIBS && T <: Float64 && !eliminates_equalities(solver.used_syssolver)
 end
 
 function handle_dual_eq(solver::Solver{T}) where {T <: Real}
@@ -295,7 +295,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     solver.y_keep_idxs = y_keep_idxs
 
-    if !eliminates_equalities(solver.syssolver)
+    if !eliminates_equalities(solver.used_syssolver)
         # modify model to remove/reorder some dual variables y
         model.A = A[y_keep_idxs, :]
         model.p = Ap_rank

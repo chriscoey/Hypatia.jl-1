@@ -30,6 +30,7 @@ diag_min(::SparseSymCache{Float64}) = sqrt(eps())
 # sparse cache interface, also implemented by the HSL and Pardiso extensions
 function int_type end
 function update_fact end # returns whether the factorization succeeded
+function fact_ops end # only for the default symmetric cache
 function inv_prod end
 function free_memory end
 
@@ -122,6 +123,19 @@ symmetric
     )
         x .= cache.cholmod \ b # TODO try to make this in-place
         return x
+    end
+
+    # number of operations of the factorization, which a symbolic analysis finds without doing it
+    function fact_ops(
+        ::CHOLMODSymCache{Float64},
+        A::SparseMatrixCSC{Float64, SparseArraysInt},
+    )
+        fact = SparseArrays.CHOLMOD.symbolic(SparseArrays.CHOLMOD.Sparse(Symmetric(A, :L)))
+        GC.@preserve fact begin
+            data = unsafe_load(SparseArrays.CHOLMOD.typedpointer(fact))
+            # numbers of nonzeros in the columns of the factor
+            return sum(abs2 ∘ float, unsafe_wrap(Array, data.ColCount, data.n); init = 0.0)
+        end
     end
 
     # default to CHOLMOD
