@@ -401,7 +401,7 @@ function resolve_options(solver::Solver{T}) where {T <: Real}
     is_operator(M) = !isa(M, Union{AbstractMatrix, UniformScaling})
     (A_op, G_op) = (is_operator(solver.orig_model.A), is_operator(solver.orig_model.G))
     can_use_operators =
-        syssolver isa SymIndefIndirectSystemSolver{T} &&
+        syssolver isa BlockSystemSolver{T, <:Elimination, IndirectBlocks{T}} &&
         !reduce &&
         (solver.init_use_indirect || !A_op)
     if (A_op || G_op) && !use_dense_model && !can_use_operators
@@ -902,15 +902,6 @@ include("systemsolvers/common.jl")
 
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing
-function free_memory(
-    syssolver::Union{
-        NaiveSparseSystemSolver,
-        NaiveElimSparseSystemSolver,
-        SymIndefSparseSystemSolver,
-    },
-)
-    return free_memory(syssolver.fact_cache)
-end
 
 function Base.show(io::IO, solver::Solver)
     print(io, typeof(solver), ": ", solver.status)
