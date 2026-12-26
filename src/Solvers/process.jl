@@ -141,8 +141,8 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     return true
 end
 
-# whether sparse data get a sparse QR factorization in the setup; a dense one is faster if the
-# equalities are eliminated, which needs all of G Q
+# whether sparse data get a sparse QR factorization in the setup; QRChol system solvers work with
+# dense matrices anyway, and eliminating the equalities needs the product of G with all of Q
 function can_use_sparse_qr(solver::Solver{T}) where {T <: Real}
     return USE_GPL_LIBS && T <: Float64 && !eliminates_equalities(solver)
 end
@@ -160,11 +160,11 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     end
 
     # direct method
-    AG = (iszero(model.p) ? G : vcat(A, G))
+    AG = (iszero(model.p) ? copy(G) : vcat(A, G))
     AG_fact = solver.AG_fact = if issparse(AG) && can_use_sparse_qr(solver)
         qr(AG, tol = solver.init_tol_qr)
     else
-        qr!(Matrix(AG), ColumnNorm())
+        qr!(convert(Matrix{T}, AG), ColumnNorm())
     end
     AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
 

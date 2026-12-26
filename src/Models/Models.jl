@@ -23,7 +23,8 @@ Conic model corresponding to Hypatia's primal general conic form.
     $(FUNCTIONNAME){T}(c, A, b, G, h, cones; obj_offset = zero(T))
 
 `A` and `G` can be matrices, `UniformScaling`s such as `-I`, or linear operators such
-as those from LinearMaps.jl. The default system solver converts both to dense matrices.
+as those from LinearMaps.jl. All system solvers except `SymIndefIndirectSystemSolver`
+convert operators to dense matrices.
 """
 mutable struct Model{T <: Real}
     n::Int
@@ -100,15 +101,15 @@ function Base.show(io::IO, model::Model)
 end
 
 # convert UniformScaling A and G to diagonal matrices, which have a size, and other linear
-# operators to dense matrices if use_dense
-function convert_operators!(model::Model{T}, use_dense::Bool) where {T <: Real}
+# operators to dense matrices unless keep_operators
+function convert_operators!(model::Model{T}, keep_operators::Bool) where {T <: Real}
     function to_matrix(M::UniformScaling{S}, num_rows::Int) where {S}
         @assert num_rows == model.n
         # keep a wider type than T, since rescaling may make the entries representable
         return Diagonal(fill(promote_type(T, S)(M.λ), num_rows))
     end
     to_matrix(M::AbstractMatrix, ::Int) = M
-    to_matrix(M, ::Int) = (use_dense ? Matrix(M) : M)
+    to_matrix(M, ::Int) = (keep_operators ? M : Matrix(M))
     model.A = to_matrix(model.A, model.p)
     model.G = to_matrix(model.G, model.q)
     return model
@@ -125,8 +126,15 @@ end
 compact_matrix(::Type, M) = M # linear operator
 
 function compact_matrix(::Type{T}, M::AbstractMatrix) where {T <: Real}
-    sparse_size = count(!iszero, M) * (sizeof(T) + sizeof(Int))
-    is_sparse = (sparse_size < length(M) * sizeof(T))
+    if issparse(M) || M isa Diagonal
+        M = convert(SparseMatrixCSC, M)
+        num_nz = nnz(M)
+    else
+        num_nz = count(!iszero, M)
+    end
+    (size_val, size_idx) = (Base.elsize(Matrix{T}), sizeof(Int))
+    sparse_size = num_nz * (size_val + size_idx) + (size(M, 2) + 1) * size_idx
+    is_sparse = (sparse_size < length(M) * size_val)
     return is_sparse ? convert(SparseMatrixCSC{T, Int}, M) : convert(Matrix{T}, M)
 end
 

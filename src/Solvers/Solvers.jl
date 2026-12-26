@@ -146,7 +146,9 @@ needed.
     after modifying `c`, `b` or `h` can keep the scaling of the loaded model, so to
     change them by many orders of magnitude, load the changed model instead.
   - `init_use_indirect::Bool = false`: use iterative methods instead of QR
-    factorizations to find the initial point; requires `preprocess = false`.
+    factorizations to find the initial point; requires `preprocess = false`, and is
+    required if `A` is a linear operator that `syssolver` keeps, which only
+    `SymIndefIndirectSystemSolver` does.
   - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for estimating the ranks of
     the QR factorizations used in preprocessing and finding the initial point.
   - `tol_inconsistent::Real = init_tol_qr`: tolerance for detecting inconsistent
@@ -364,9 +366,13 @@ end
 
 # whether linear operators in the data are kept, or else converted to matrices
 function keeps_operators(solver::Solver{T}) where {T <: Real}
-    solver.syssolver isa SymIndefIndirectSystemSolver{T} || return false
-    A = solver.orig_model.A
-    if !isa(A, Union{AbstractMatrix, UniformScaling}) && !solver.init_use_indirect
+    return solver.syssolver isa SymIndefIndirectSystemSolver{T}
+end
+
+# check that the options for the setup can be used with a linear operator `A` that is kept
+function check_operators(solver::Solver)
+    is_operator = !isa(solver.orig_model.A, Union{AbstractMatrix, UniformScaling})
+    if is_operator && keeps_operators(solver) && !solver.init_use_indirect
         throw(
             ArgumentError(
                 "a linear operator `A` with a `SymIndefIndirectSystemSolver` requires " *
@@ -374,7 +380,7 @@ function keeps_operators(solver::Solver{T}) where {T <: Real}
             ),
         )
     end
-    return true
+    return
 end
 
 # names of the options of `Solver`, which are its fields before `status`
@@ -463,6 +469,7 @@ function solve(solver::Solver{T}) where {T <: Real}
         return
     end
     check_options(solver)
+    check_operators(solver)
     reuse_setup = (init_status == Modified && solver.reuse_setup)
 
     setup_solver(solver)
@@ -518,7 +525,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
             obj_offset = orig_model.obj_offset,
         )
     solver.result = Point(model)
-    Models.convert_operators!(model, !keeps_operators(solver)) # only matrices are rescaled
+    Models.convert_operators!(model, keeps_operators(solver)) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_matrices!(model)
 
