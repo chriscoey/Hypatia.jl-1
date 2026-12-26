@@ -55,7 +55,6 @@ hyp_solver = (
         tol_rel_opt = tol_loose,
         tol_feas = tol_loose,
         tol_infeas = tol_tight,
-        use_dense_model = true,
     ),
 )
 
@@ -89,8 +88,7 @@ ecos_solver = (
 )
 
 # instance sets and solvers to run
-inst_sets = [
-#= natural formulations paper =#
+inst_sets = [#= natural formulations paper =#
 # ("nat", hyp_solver),
 # ("ext", hyp_solver),
 # ("ext", mosek_solver),
@@ -98,15 +96,15 @@ inst_sets = [
 # ("extSEP", hyp_solver), # SOCExpPSD extender
 # ("extEP", mosek_solver), # ExpPSD extender
 # ("extSEP", mosek_solver), # SOCExpPSD extender
-#= WSOS cones paper =#
+    #= WSOS cones paper =#
 # ("nat", hyp_solver),
 # ("ext", hyp_solver),
 # ("extmat", hyp_solver),
-#= spectral function cones paper =#
+    #= spectral function cones paper =#
 # ("nat", hyp_solver),
 # ("ext", hyp_solver),
 # ("extmat", hyp_solver),
-#= spectral function cones paper =#
+    #= spectral function cones paper =#
 # ("nat", hyp_solver),
 # ("natlog", hyp_solver),
 # ("ext", hyp_solver),
@@ -118,8 +116,7 @@ inst_sets = [
 ]
 
 # models to run
-JuMP_examples = [
-#= natural formulations paper =#
+JuMP_examples = [#= natural formulations paper =#
 # "densityest",
 # "doptimaldesign",
 # "matrixcompletion",
@@ -127,9 +124,9 @@ JuMP_examples = [
 # "polymin",
 # "portfolio",
 # "shapeconregr",
-#= WSOS cones paper =#
+    #= WSOS cones paper =#
 # "polynorm",
-#= spectral function cones paper =#
+    #= spectral function cones paper =#
 # "centralpolymat",
 # "classicalquantum",
 # "experimentdesign",
