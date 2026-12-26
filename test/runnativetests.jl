@@ -145,7 +145,7 @@ end
         @test occursin("after 1 iteration and", log)
     end
 
-    @testset "sparse rescaling $T" for T in all_reals
+    @testset "scaling, sparse and dense data, $T" for T in all_reals
         c = T[0, -16, 0, 0]
         b = T[0, -4, 0]
         h = T[0, -1, 0, -4, 0, 0, -256]
@@ -156,14 +156,25 @@ end
         cones = [Cones.Nonnegative{T}(2), Cones.EpiNormEucl{T}(3), Cones.EpiNormEucl{T}(2)]
         minscale = sqrt(sqrt(eps(T)))
         for (Am, Gm) in ((A, G), (Matrix(A), G), (A, Matrix(G)))
-            solver = Solvers.Solver{T}(verbose = false)
-            model = solver.model = Hypatia.Models.Model{T}(c, Am, b, Gm, h, cones)
-            @test Solvers.rescale_data(solver)
-            @test solver.c_scale == T[4, 4, 8, minscale]
-            @test solver.b_scale == T[4, 2, minscale]
-            @test solver.h_scale == T[2, 1, 8, 8, 8, 16, 16]
-            @test model.A == Diagonal(solver.b_scale) \ (A / Diagonal(solver.c_scale))
-            @test model.G == Diagonal(solver.h_scale) \ (G / Diagonal(solver.c_scale))
+            model = Hypatia.Models.Model{T}(c, Am, b, Gm, h, cones)
+            scaling = Solvers.Scaling(model)
+            @test scaling.x == T[4, 4, 8, minscale]
+            @test scaling.y == T[4, 2, minscale]
+            @test scaling.z == T[2, 1, 8, 8, 8, 16, 16]
+            Solvers.scale_matrices!(model, scaling)
+            Solvers.scale_vectors!(model, scaling)
+            (X, Y, Z) = Diagonal.((scaling.x, scaling.y, scaling.z))
+            @test (model.A, model.G) == (Y \ A / X, Z \ G / X)
+            @test (model.c, model.b, model.h) == (X \ c, Y \ b, Z \ h)
+            # the powers of 2 other than minscale have no rounding
+            point = Solvers.Point(model)
+            point.vec .= 1
+            point.x .= diag(X)
+            point.y .= diag(Y)
+            point.z .= diag(Z)
+            point.s .= inv.(diag(Z))
+            Solvers.unscale!(point, scaling)
+            @test point.vec ≈ ones(T, length(point.vec))
         end
     end
 
@@ -171,22 +182,18 @@ end
         # the square root of an entry beyond floatmax(Float32) is representable
         T = Float32
         for G in (sparse(fill(-1e40, 1, 1)), Matrix{Real}(fill(-1e40, 1, 1)), -1e40 * I)
-            solver = Solvers.Solver{T}(verbose = false)
             cones = [Cones.Nonnegative{T}(1)]
-            solver.model =
-                Hypatia.Models.Model{T}(T[0], zeros(T, 0, 1), T[], G, T[0], cones)
-            Hypatia.Models.convert_operators!(solver.model, true)
-            @test Solvers.rescale_data(solver)
-            @test solver.c_scale == solver.h_scale == T[1e20]
+            model = Hypatia.Models.Model{T}(T[0], zeros(T, 0, 1), T[], G, T[0], cones)
+            Hypatia.Models.convert_operators!(model, true)
+            scaling = Solvers.Scaling(model)
+            @test scaling.x == scaling.z == T[1e20]
         end
         # the absolute value of typemin(Int32) is not an Int32
         for G in (sparse(fill(typemin(Int32), 1, 1)), fill(typemin(Int32), 1, 1))
-            solver = Solvers.Solver{T}(verbose = false)
             cones = [Cones.Nonnegative{T}(1)]
-            solver.model =
-                Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], G, T[-1], cones)
-            @test Solvers.rescale_data(solver)
-            @test solver.c_scale == solver.h_scale == T[sqrt(T(2)^31)]
+            model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], G, T[-1], cones)
+            scaling = Solvers.Scaling(model)
+            @test scaling.x == scaling.z == T[sqrt(T(2)^31)]
         end
         # the entries have type T after rescaling
         for G in (sparse(fill(-1e40, 1, 1)), fill(-1e40, 1, 1), -1e40 * I),
@@ -204,40 +211,84 @@ end
         end
     end
 
-    if Hypatia.USE_GPL_LIBS
-        # the sparse QR factorization also permutes the rows
-        @testset "least squares initial x, sparse data" begin
-            T = Float64
-            Random.seed!(1)
-            (n, p) = (8, 3)
-            A1 = sprandn(T, p, n, 0.5) + sparse(one(T) * I, p, n)
-            G1 = sparse(-one(T) * I, n, n)
-            for dep in (0, 2), # number of dependent dual equalities
-                syssolver in
-                (Solvers.SymIndefSparseSystemSolver, Solvers.SymIndefDenseSystemSolver),
-                modified in (false, true)
+    @testset "independent columns, $T" for T in all_reals
+        tol = 1000 * eps(T)
+        for type in (Matrix, sparse), scale in (1, 8)
+            # the smallest singular value is about d for small d, if the columns have length 1
+            M(d) = type(T[1 scale; 0 scale*d])
+            @test issuccess(Solvers.independent_cholesky((M(1),), tol))
+            @test issuccess(Solvers.independent_cholesky((M(cbrt(eps(T))),), tol))
+            @test !issuccess(Solvers.independent_cholesky((M(0),), tol))
+            # nearly parallel columns are left to the QR factorization, which counts both here
+            @test !issuccess(Solvers.independent_cholesky((M(sqrt(eps(T))),), tol))
+            @test last(Solvers.pivoted_qr(M(sqrt(eps(T))), tol)) == 2
+            @test last(Solvers.pivoted_qr(M(eps(T)^2), tol)) == 1
+            # the factorization is for the columns in the order of the indices, the longest first
+            solver = Solvers.Solver{T}(verbose = false)
+            (idxs, fact) = Solvers.independent_equalities(
+                solver,
+                (M(sqrt(eps(T))),),
+                ones(T, 2),
+                "",
+                Solvers.PrimalInconsistent,
+            )
+            @test sort(idxs) == 1:2
+            @test Matrix(fact) ≈ Matrix(M(sqrt(eps(T)))' * M(sqrt(eps(T))))[idxs, idxs]
 
-                (A, G) = (hcat(A1, A1[:, 1:dep]), hcat(G1, G1[:, 1:dep]))
-                b = A * T.(1:(n + dep))
-                c = A' * ones(T, p) - G' * ones(T, n)
-                cones = Cone{T}[Cones.Nonnegative{T}(n)]
-                model = Hypatia.Models.Model{T}(c, A, b, G, zeros(T, n), cones)
-                solver = Solvers.Solver{T}(;
-                    verbose = false,
-                    iter_limit = 0,
-                    rescale = false,
-                    syssolver = syssolver{T}(),
-                )
-                Solvers.load(solver, model)
-                Solvers.solve(solver)
-                if modified
-                    Solvers.modify_b(solver, 2 * b)
-                    Solvers.solve(solver)
-                end
-                (point, model) = (solver.point, solver.model)
-                AG = Matrix(vcat(model.A, model.G))
-                @test point.x ≈ AG \ vcat(model.b, model.h - point.s)
+            # close to the limit, least squares solutions are still better than zero
+            facts = [
+                Solvers.independent_cholesky((M(k * sqrt(eps(T))),), tol) for k in 2:0.01:4
+            ]
+            @test issuccess(last(facts)) && !issuccess(first(facts))
+            for (k, fact) in zip(2:0.01:4, facts)
+                issuccess(fact) || continue
+                (Mk, r) = (M(k * sqrt(eps(T))), ones(T, 2))
+                x = Solvers.least_squares(fact, (Mk,), (r,))
+                @test norm(Mk * x - r) < norm(r)
             end
+
+            # the tolerance is for the singular values, which are those of the diagonal here
+            D = type(Diagonal(T[scale, 1 / 64]))
+            @test issuccess(Solvers.independent_cholesky((D,), T(1 / 128)))
+            @test !issuccess(Solvers.independent_cholesky((D,), T(1 / 32)))
+            @test last(Solvers.pivoted_qr(D, T(1 / 32))) == 1
+        end
+    end
+
+    @testset "equalities that are removed, $T" for T in all_reals
+        # minimize u₁ + 2 u₂ subject to u₁ + u₂ = 1, twice this equality and u ≥ 0, where
+        # u = (x₁ + x₃, x₂ + x₃)
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        (A, G) = (T[1 1 2; 2 2 4], T[-1 0 -1; 0 -1 -1])
+        for type in (Matrix, sparse),
+            rescale in (false, true),
+            syssolver in
+            (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}()),
+            (b2, c3, status) in (
+                (2, 3, Solvers.Optimal),
+                (3, 3, Solvers.PrimalInconsistent),
+                (2, 4, Solvers.DualInconsistent),
+                (3, 4, Solvers.PrimalInconsistent), # the primal equalities are checked first
+            )
+
+            (c, b) = (T[1, 2, c3], T[1, b2])
+            model = Hypatia.Models.Model{T}(c, type(A), b, type(G), zeros(T, 2), cones)
+            solver = Solvers.Solver{T}(; verbose = false, rescale, syssolver)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == status
+            status == Solvers.Optimal || continue
+            @test Solvers.get_primal_obj(solver) ≈ 1 atol = test_tol(T)
+            (x, y, z) =
+                (Solvers.get_x(solver), Solvers.get_y(solver), Solvers.get_z(solver))
+            @test A * x ≈ b atol = test_tol(T)
+            @test A' * y + G' * z ≈ -c atol = test_tol(T)
+            # one entry of the variables for removed equalities is zero; the default system
+            # solver removes a variable of the model without equalities
+            @test count(iszero, y) == 1
+            is_eliminated = Solvers.eliminates_equalities(syssolver)
+            @test is_eliminated || count(iszero, x) == 1
+            @test !solver.reuse_setup
         end
     end
 
@@ -298,26 +349,41 @@ end
         @test Solvers.get_status(solver) == Solvers.Optimal
         @test Solvers.get_num_iters(solver) == iters
         @test Solvers.get_primal_obj(solver) == obj
+    end
 
-        # after modifying b, the start with an operator G is that of a new setup, where the
-        # preprocessing reorders the equalities
-        G = LinearMaps.LinearMap(Matrix{T}(-I, 2, 2))
-        cones = Cone{T}[Cones.Nonnegative{T}(2)]
-        starts = map((T[1, 4], T[1, 2])) do b
-            (c, A, h) = (zeros(T, 2), T[1 0; 0 2], ones(T, 2))
-            model = Hypatia.Models.Model{T}(c, A, b, G, h, cones)
-            syssolver = Solvers.SymIndefIndirectSystemSolver{T}()
-            solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0, syssolver)
+    @testset "least squares initial x and y, $T" for T in all_reals
+        cones = Cone{T}[Cones.Nonnegative{T}(4)]
+        (A, b) = (T[1 2 0], T[3])
+        G = T[-1 0 0; 0 -1 1; 0 0 -2; 1 1 1]
+        (c, h) = (T[1, 2, -1], T[1, 0, 2, 9])
+        for S in (Solvers.QRCholDenseSystemSolver, Solvers.SymIndefDenseSystemSolver),
+            type in (Matrix, sparse, LinearMaps.LinearMap),
+            preprocess in (true, false),
+            dep in (0, 1), # number of dependent dual equalities
+            modified in (false, true)
+
+            is_eliminated = (S == Solvers.QRCholDenseSystemSolver)
+            is_eliminated && !preprocess && continue
+            dep == 1 && (modified || !preprocess) && continue
+            data = map(M -> type(hcat(M, M[:, 1:dep])), (A, G))
+            model =
+                Hypatia.Models.Model{T}(vcat(c, c[1:dep]), data[1], b, data[2], h, cones)
+            options = (; verbose = false, rescale = false, preprocess, syssolver = S{T}())
+            solver = Solvers.Solver{T}(; iter_limit = 0, options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            @test solver.reuse_setup && solver.y_keep_idxs == [2, 1]
-            if b != T[1, 4]
-                Solvers.modify_b(solver, T[1, 4])
+            if modified
+                Solvers.modify_h(solver, 2 * h)
                 Solvers.solve(solver)
             end
-            return Solvers.get_x(solver)
+
+            (point, model) = (solver.point, solver.model)
+            tol = 10 * sqrt(eps(T))
+            (Am, Gm) = (Matrix{T}(model.A), Matrix{T}(model.G))
+            @test point.x ≈ vcat(Am, Gm) \ vcat(model.b, model.h - point.s) rtol = tol
+            (is_eliminated || dep > 0) && continue
+            @test point.y ≈ Am' \ (-model.c - Gm' * point.z) rtol = tol
         end
-        @test starts[1] ≈ starts[2]
     end
 
     @testset "modifying entries of vectors that are shared" begin
@@ -418,8 +484,6 @@ end
         T = Float64
         for (options, message) in (
             ((; preprocess = false), "system solvers require `preprocess = true`"),
-            ((; init_use_indirect = true), "`init_use_indirect = true` requires"),
-            ((; init_use_indirect = true, preprocess = false), "QRChol"),
             ((; near_factor = 0.5), "`near_factor` is 0.5"),
             ((; tol_feas = -1), "`tol_feas` is -1.0"),
             ((; init_tol_qr = NaN), "`init_tol_qr` is NaN"),
@@ -508,7 +572,7 @@ end
         (A_op, G_op) = LinearMaps.LinearMap.((T[1 1], Matrix{T}(-I, 2, 2)))
         syssolver = Solvers.SymIndefIndirectSystemSolver{T}()
         symindef = (; syssolver = Solvers.SymIndefDenseSystemSolver{T}())
-        indirect = (; syssolver, init_use_indirect = true, preprocess = false)
+        indirect = (; syssolver)
         for (A, b, G, opt_val) in (
                 (I, T[1, 2], -I, 4),
                 (T[1 1], T[1], -I, 1),
@@ -526,7 +590,9 @@ end
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ opt_val atol = 1e-6
-            options === indirect || @test solver.used_rescaling == rescale
+            # the indirect solver keeps operators, which are not rescaled
+            keeps_operator = (options === indirect && (A === A_op || G === G_op))
+            @test isnothing(solver.scaling) == (!rescale || keeps_operator)
 
             # solve again after modifying the model
             Solvers.modify_h(solver, T[1, 1])
@@ -535,16 +601,6 @@ end
             shift = (A === I ? 0 : isempty(b) ? 3 : 1)
             @test Solvers.get_primal_obj(solver) ≈ opt_val - shift atol = 1e-6
         end
-
-        # the setup factorizes a matrix A unless it uses iterative methods
-        solver = Solvers.Solver{T}(; verbose = false, syssolver)
-        Solvers.load(solver, Hypatia.Models.Model{T}(c, A_op, b, -I, h, cones))
-        @test_throws "requires `init_use_indirect = true`" Solvers.solve(solver)
-        # the options can be corrected without loading the model again
-        (solver.init_use_indirect, solver.preprocess) = (true, false)
-        Solvers.solve(solver)
-        @test Solvers.get_status(solver) == Solvers.Optimal
-        @test Solvers.get_primal_obj(solver) ≈ 1 atol = 1e-6
 
         # dependent equalities with an operator G
         for (b, status) in
@@ -861,8 +917,6 @@ end
         for inst_name in inst_indirect, T in diff_reals
             options = (;
                 default_options...,
-                init_use_indirect = true,
-                preprocess = false,
                 syssolver = Solvers.SymIndefIndirectSystemSolver{T}(),
                 tol_feas = 1e-4,
                 tol_rel_opt = 1e-4,

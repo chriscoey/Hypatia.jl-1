@@ -6,373 +6,161 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
 
 #=
-preprocessing and initial point finding functions for interior point algorithms
+preprocessing and elimination of the equalities, and postprocessing of the final point
 =#
 
-# Q factor of a sparse QR factorization A[prow, pcol] = Q R, with the row permutation
-# included so that it is used like the Q factor of a dense A[:, p] = Q R
-struct RowPermutedQ{T <: Real, F <: LinearAlgebra.AbstractQ{T}, I <: Integer} <:
-       LinearAlgebra.AbstractQ{T}
-    Q::F
-    prow::Vector{I}
-end
-
-Base.size(Q::RowPermutedQ) = size(Q.Q)
-
-function LinearAlgebra.lmul!(Q::RowPermutedQ, x::AbstractVector)
-    x[Q.prow] = lmul!(Q.Q, copy(x))
-    return x
-end
-
-function LinearAlgebra.lmul!(
-    Qt::LinearAlgebra.AdjointQ{<:Real, <:RowPermutedQ},
-    x::AbstractVector,
-)
-    return copyto!(x, lmul!(Qt.Q.Q', x[Qt.Q.prow]))
-end
-
-# Q factor and column permutation of a pivoted QR factorization
-get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
-@static if USE_GPL_LIBS
-    function get_Q_piv(qr_fact::SparseArrays.SPQR.QRSparse)
-        return (RowPermutedQ(qr_fact.Q, qr_fact.prow), qr_fact.pcol)
-    end
-end
-
-# QR factorization of the independent columns of a matrix M, with M[:, idxs] = Q [R; 0]
-struct IndependentQR{T <: Real} <: Factorization{T}
-    Q::LinearAlgebra.AbstractQ{T}
-    R::UpperTriangular{T, <:AbstractMatrix{T}}
-end
-
-# from a pivoted QR factorization of M and its rank, also returning the column indices
-function independent_qr(qr_fact::Factorization{T}, rank::Integer) where {T <: Real}
-    (Q, col_piv) = get_Q_piv(qr_fact)
-    R = UpperTriangular(qr_fact.R[1:rank, 1:rank])
-    return (IndependentQR{T}(Q, R), col_piv[1:rank])
-end
-
-# least squares solution
-function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
-    Qb = lmul!(F.Q', copy(b))
-    return ldiv!(F.R, Qb[axes(F.R, 1)])
-end
-
-# largest residual of the equalities Σₖ Mₖ xₖ = rhs, each relative to the magnitude of its
-# own right-hand side if that exceeds 1, for checking the consistency of the equalities. Those
-# in indep_idxs are independent, so they are always consistent and not included
-function max_rel_residual(
-    Ms::Tuple,
-    xs::Tuple,
-    rhs::Vector{T},
-    indep_idxs::AbstractVector{<:Integer},
-) where {T <: Real}
-    lhs = zero(rhs)
-    for (M, x) in zip(Ms, xs)
-        mul!(lhs, M, x, true, true)
-    end
-    dep_idxs = setdiff(eachindex(rhs), indep_idxs)
-    return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
-end
-
-# rescale the rows and columns of the conic data to get an equivalent conic problem
-function rescale_data(solver::Solver{T}) where {T <: Real}
-    solver.rescale || return false
-    (A, G) = (solver.model.A, solver.model.G)
-    if !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
-        return false
-    end
-    return rescale_data(solver, A, G)
-end
-
-# separate method so that A and G have concrete types
-function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
+# remove dependent equalities A x = b, or set the status if some of them are inconsistent.
+# Equalities given by a linear operator are not checked, here and for the dual
+function preprocess_primal(solver::Solver{T}) where {T <: Real}
     model = solver.model
-    (c, b, h) = (model.c, model.b, model.h)
-
-    minval = sqrt(eps(T))
-    maxabsmin(v::AbstractVecOrMat) = mapreduce(abs, max, v; init = minval)
-    # absolute maxima of the columns (dims = 1) or rows (dims = 2), at least minval;
-    # O(nnz + rows + columns) time for a SparseMatrixCSC
-    # float first since abs(typemin(Int)) is negative
-    absfloat(x) = abs(float(x))
-    maxabsmin(v::Diagonal, ::Int, ::Int) = max.(absfloat.(v.diag), minval)
-    function maxabsmin(v::AbstractMatrix, dims::Int, len::Int)
-        # keep any wider entry type until the square root
-        R = promote_type(T, eltype(v))
-        r = fill!(Matrix{R}(undef, dims == 1 ? (1, len) : (len, 1)), minval)
-        return vec(maximum!(absfloat, r, v; init = false))
+    model.A isa AbstractMatrix || return
+    Ms = (hcat(model.A'),) # a matrix even if A is the adjoint of a vector
+    (idxs, solver.A_fact) =
+        independent_equalities(solver, Ms, model.b, "primal", PrimalInconsistent)
+    if idxs != 1:model.p
+        (model.A, model.b, model.p) = (model.A[idxs, :], model.b[idxs], length(idxs))
+        solver.y_keep_idxs = idxs
     end
-    A_cols = maxabsmin(A, 1, model.n)
-    A_rows = maxabsmin(A, 2, model.p)
-    G_cols = maxabsmin(G, 1, model.n)
-    G_rows = maxabsmin(G, 2, model.q)
-
-    @inbounds solver.c_scale =
-        c_scale = T[sqrt(max(abs(c[j]), A_cols[j], G_cols[j])) for j in eachindex(c)]
-    @inbounds solver.b_scale =
-        b_scale = T[sqrt(max(abs(b[i]), A_rows[i])) for i in eachindex(b)]
-
-    h_scale = solver.h_scale = ones(T, model.q)
-    for (k, cone) in enumerate(model.cones)
-        idxs = model.cone_idxs[k]
-        if cone isa Cones.Nonnegative
-            for i in idxs
-                @inbounds h_scale[i] = sqrt(max(abs(h[i]), G_rows[i]))
-            end
-        else
-            # TODO store single scale value only?
-            @inbounds @views h_scale[idxs] .=
-                sqrt(max(maxabsmin(h[idxs]), maxabsmin(G_rows[idxs])))
-        end
-    end
-
-    c_diag = Diagonal(c_scale)
-    model.c = c_diag \ c
-    model.A = A / c_diag
-    model.G = G / c_diag
-    b_diag = Diagonal(b_scale)
-    model.b = b_diag \ b
-    ldiv!(b_diag, model.A)
-    h_diag = Diagonal(h_scale)
-    model.h = h_diag \ h
-    ldiv!(h_diag, model.G)
-
-    return true
-end
-
-# whether sparse data get a sparse QR factorization in the setup; QRChol system solvers work with
-# dense matrices anyway, and eliminating the equalities needs the product of G with all of Q
-function can_use_sparse_qr(solver::Solver{T}) where {T <: Real}
-    return USE_GPL_LIBS && T <: Float64 && !eliminates_equalities(solver.syssolver)
-end
-
-function handle_dual_eq(solver::Solver{T}) where {T <: Real}
-    model = solver.model
-    n = model.n
-    solver.x_keep_idxs = 1:n
-    iszero(n) && return
-
-    A = model.A
-    G = model.G
-    if solver.init_use_indirect || !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
-        return
-    end
-
-    # direct method
-    AG = (iszero(model.p) ? copy(G) : vcat(A, G))
-    AG_fact = solver.AG_fact = if issparse(AG) && can_use_sparse_qr(solver)
-        qr(AG, tol = solver.init_tol_qr)
-    else
-        qr!(convert(Matrix{T}, AG), ColumnNorm())
-    end
-    AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
-
-    if !solver.preprocess || (AG_rank == n)
-        if AG_rank < n
-            @warn(
-                "some dual equalities appear to be dependent " *
-                "(possibly inconsistent); try using preprocess = true"
-            )
-        end
-        return
-    end
-
-    # preprocess
-    (AG_fact, x_keep_idxs) = independent_qr(AG_fact, AG_rank)
-    solver.AG_fact = AG_fact
-
-    # yz_sub = Q * vcat((R' \ c_sub), zeros(p + q - AG_rank))
-    p = model.p
-    yz_sub = zeros(T, p + model.q)
-    yz_sub1 = view(yz_sub, 1:AG_rank)
-    @views copyto!(yz_sub1, model.c[x_keep_idxs])
-    ldiv!(AG_fact.R', yz_sub1)
-    lmul!(AG_fact.Q, yz_sub)
-
-    @views (y_sub, z_sub) = (yz_sub[1:p], yz_sub[(p + 1):end])
-    residual_max = max_rel_residual((A', G'), (y_sub, z_sub), model.c, x_keep_idxs)
-    if residual_max > solver.tol_inconsistent
-        if solver.verbose
-            println(
-                "some dual equality constraints are inconsistent " *
-                "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
-            )
-        end
-        solver.status = DualInconsistent
-        return
-    end
-    if solver.verbose
-        println("$(n - AG_rank) of $n dual equality constraints are dependent")
-    end
-
-    # modify model to remove/reorder some primal variables x
-    model.A = A[:, x_keep_idxs]
-    model.G = G[:, x_keep_idxs]
-    model.n = AG_rank
-    solver.x_keep_idxs = x_keep_idxs
     return
 end
 
-# update data for b, c, h from dual equality preprocessing/reduction
-# and return initial x as least squares solution to Ax = b, Gx = h - s
-function update_dual_eq(solver::Solver{T}, init_s::Vector{T}) where {T <: Real}
+# the same for the dual equalities A' y + G' z = -c
+function preprocess_dual(solver::Solver{T}) where {T <: Real}
     model = solver.model
-
-    model.c = model.c[solver.x_keep_idxs]
-    iszero(model.n) && return zeros(T, 0)
-
-    rhs_x = vcat(model.b, model.h - init_s)
-
-    if solver.init_use_indirect ||
-       !isa(model.A, AbstractMatrix) ||
-       !isa(model.G, AbstractMatrix)
-        # use indirect method TODO pick lsqr or lsmr
-        if iszero(model.p)
-            AG = model.G
-        else
-            AG = vcat(LinearMaps.LinearMap(model.A), LinearMaps.LinearMap(model.G))
-        end
-        return IterativeSolvers.lsqr(AG, rhs_x)
+    (model.A isa AbstractMatrix && model.G isa AbstractMatrix) || return
+    Ms = (iszero(model.p) ? (model.G,) : (model.A, model.G))
+    (idxs, solver.AG_fact) =
+        independent_equalities(solver, Ms, model.c, "dual", DualInconsistent)
+    if idxs != 1:model.n
+        (model.A, model.G) = (model.A[:, idxs], model.G[:, idxs])
+        (model.c, model.n) = (model.c[idxs], length(idxs))
+        solver.x_keep_idxs = idxs
     end
-
-    return solver.AG_fact \ rhs_x
+    return
 end
 
-function handle_primal_eq(solver::Solver{T}) where {T <: Real}
-    model = solver.model
+# indices of independent equalities M' v = rhs, where M = vcat(Ms...), of which the others are linear
+# combinations, and a Cholesky factorization of M'M for these columns of M in this order. If the
+# combinations do not give the right-hand sides, set the status to `inconsistent_status`
+function independent_equalities(
+    solver::Solver{T},
+    Ms::Tuple,
+    rhs::Vector{T},
+    kind::String,
+    inconsistent_status::Status,
+) where {T <: Real}
+    num = length(rhs)
+    fact = independent_cholesky(Ms, solver.init_tol_qr)
+    issuccess(fact) && return (1:num, fact)
+
+    # with M[:, col_piv] = Q [R₁ R₂], M[:, dep_idxs] = M[:, idxs] (R₁ \ R₂)
+    (R, col_piv, rank) = pivoted_qr(vcat(Ms...), solver.init_tol_qr)
+    (idxs, dep_idxs) = (col_piv[1:rank], col_piv[(rank + 1):end])
+    R1 = UpperTriangular(Matrix(R[1:rank, 1:rank]))
+    fact = Cholesky(R1)
+    isempty(dep_idxs) && return (idxs, fact)
+
+    residual = R[1:rank, (rank + 1):end]' * (R1' \ rhs[idxs]) - rhs[dep_idxs]
+    # each relative to the magnitude of its own right-hand side if that exceeds 1
+    residual_max = maximum(abs.(residual) ./ max.(one(T), abs.(rhs[dep_idxs])))
+    if residual_max > solver.tol_inconsistent
+        solver.verbose && println(
+            "some $kind equality constraints are inconsistent " *
+            "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
+        )
+        solver.status = inconsistent_status
+    elseif solver.verbose
+        println("$(num - rank) of $num $kind equality constraints are dependent")
+    end
+    return (idxs, fact)
+end
+
+# Cholesky factorization of M'M for M = vcat(Ms...), which succeeds only if the columns of M are
+# independent. This is much faster than a pivoted QR factorization, which is needed only if it
+# fails. Let D be the diagonal of M'M. If M'M - δD - tol² I is positive definite, which a first
+# factorization shows, all singular values of M are above tol, hence also the absolute values of the
+# diagonal of R in a QR factorization, which would give the same answer. The term δD, with δ a bit
+# larger than the usual rounding errors, is for the rounding.
+function independent_cholesky(Ms::Tuple, tol::T) where {T <: Real}
+    MtM = sum(M' * M for M in Ms)
+    dim = sum(size(M, 1) for M in Ms) + size(MtM, 1)
+    if issparse(MtM) && !(USE_GPL_LIBS && T <: Float64)
+        MtM = Matrix(MtM)
+    end
+    reduced = MtM - Diagonal(dim * eps(T) * diag(MtM) .+ abs2(tol))
+    fact = cholesky(Hermitian(reduced); check = false)
+    issuccess(fact) || return fact
+    return cholesky(Hermitian(MtM); check = false)
+end
+
+# least squares solution of Mₖ x = rₖ for all k from a Cholesky factorization of Σₖ Mₖ' Mₖ, or by an
+# iterative method if there is no factorization
+function least_squares(fact::Factorization{T}, Ms::Tuple, rs::Tuple) where {T <: Real}
+    rhs = zeros(T, size(fact, 1))
+    for (M, r) in zip(Ms, rs)
+        mul!(rhs, M', r, true, true)
+    end
+    return fact \ rhs
+end
+function least_squares(::Nothing, Ms::Tuple, rs::Tuple)
+    return IterativeSolvers.lsqr(reduce(vcat, LinearMaps.LinearMap.(Ms)), reduce(vcat, rs))
+end
+
+# R, the column permutation and the rank from a pivoted QR factorization of M, which is usually
+# rank-revealing but may be unreliable, see
+# http://www.math.sjsu.edu/~foster/rankrevealingcode.html
+# TODO use rank(fact) when available for both dense and sparse
+function pivoted_qr(M::AbstractMatrix{T}, tol::T) where {T <: Real}
+    if issparse(M) && USE_GPL_LIBS && T <: Float64
+        fact = qr(convert(SparseMatrixCSC{T, Int}, M); tol)
+        return (fact.R, fact.pcol, rank(fact))
+    end
+    fact = qr(convert(Matrix{T}, M), ColumnNorm())
+    # LAPACK does not set the permutation if M has no rows
+    col_piv = (iszero(size(M, 1)) ? axes(M, 2) : fact.p)
+    return (fact.R, col_piv, count(>(tol) ∘ abs, diag(fact.R)))
+end
+
+# eliminate the equalities, which are independent, from the matrices of the model
+function eliminate_equalities!(model::Models.Model{T}) where {T <: Real}
     p = model.p
-    solver.y_keep_idxs = 1:p
-    (iszero(p) || solver.init_use_indirect) && return
-
-    # factorize A'
-    A = model.A
-    Ap_fact = solver.Ap_fact = if issparse(A) && can_use_sparse_qr(solver)
-        qr(sparse(A'), tol = solver.init_tol_qr)
-    else
-        qr!(Matrix(convert(Matrix{T}, A)'), ColumnNorm()) # A may be the adjoint of a vector
-    end
-    Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
-
-    if !solver.preprocess
-        if Ap_rank < p
-            @warn(
-                "some primal equalities appear to be dependent " *
-                "(possibly inconsistent); try using preprocess = true"
-            )
-        end
-        return
-    end
-
-    # preprocess
-    (Ap_fact, y_keep_idxs) = independent_qr(Ap_fact, Ap_rank)
-    solver.Ap_fact = Ap_fact
-
-    if Ap_rank < p
-        # some dependent primal equalities, so check if they are consistent
-        # x_sub = Q * vcat((R' \ b_sub), zeros(n - Ap_rank))
-        x_sub = zeros(T, model.n)
-        @views x_sub1 = x_sub[1:Ap_rank]
-        @views copyto!(x_sub1, model.b[y_keep_idxs])
-        ldiv!(Ap_fact.R', x_sub1)
-        lmul!(Ap_fact.Q, x_sub)
-        residual_max = max_rel_residual((A,), (x_sub,), model.b, y_keep_idxs)
-        if residual_max > solver.tol_inconsistent
-            if solver.verbose
-                println(
-                    "some primal equality constraints are inconsistent " *
-                    "(relative residual $residual_max, tolerance $(solver.tol_inconsistent))",
-                )
-            end
-            solver.status = PrimalInconsistent
-            return
-        end
-        if solver.verbose
-            p = model.p
-            println("$(p - Ap_rank) of $p primal equality constraints " * "are dependent")
-        end
-    end
-
-    solver.y_keep_idxs = y_keep_idxs
-
-    if !eliminates_equalities(solver.syssolver)
-        # modify model to remove/reorder some dual variables y
-        model.A = A[y_keep_idxs, :]
-        model.p = Ap_rank
-        return
-    end
-
-    # eliminate the equalities
-    model.n -= Ap_rank
-
-    # [GQ1 GQ2] = G0 * Q
-    GQ = convert(Matrix{T}, model.G) * Ap_fact.Q
-    solver.reduction = Reduction{T}(GQ[:, 1:Ap_rank], zeros(T, Ap_rank), zeros(T, Ap_rank))
-    # G = GQ2
-    model.G = GQ[:, (Ap_rank + 1):end]
-
-    # A is empty; b is needed until `update_primal_eq` empties it
+    (Q, R) = qr!(Matrix(model.A'))
+    GQ = convert(Matrix{T}, model.G) * Q
+    model.n -= p
     model.p = 0
     model.A = zeros(T, 0, model.n)
+    model.G = GQ[:, (p + 1):end]
+    return Reduction{T}(Q, UpperTriangular(R), GQ[:, 1:p], zeros(T, p), zeros(T, p))
+end
+
+# eliminate the equalities from the vectors and the objective offset of the model
+function reduce_vectors!(model::Models.Model{T}, reduction::Reduction{T}) where {T <: Real}
+    (; Q, R, GQ1, cQ1, Rpib0) = reduction
+    p = length(Rpib0)
+    ldiv!(R', copyto!(Rpib0, model.b))
+    cQ = lmul!(Q', copy(model.c))
+    @views copyto!(cQ1, cQ[1:p])
+    model.c = cQ[(p + 1):end]
+    model.b = zeros(T, 0)
+    model.h = model.h - GQ1 * Rpib0
+    model.obj_offset += dot(cQ1, Rpib0)
     return
 end
 
-# update data for b, c, h from primal equality preprocessing/reduction
-# and return initial y as least squares solution to A'y = -c - G'z
-function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real}
-    model = solver.model
-    isempty(model.b) && return zeros(T, 0) # model.p may already be zero
-
-    if isnothing(solver.reduction)
-        # not reducing
-        model.b = model.b[solver.y_keep_idxs]
-
-        rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
-        if solver.init_use_indirect
-            # use indirect method TODO pick lsqr or lsmr
-            return IterativeSolvers.lsqr(model.A', rhs_y)
-        end
-        return solver.Ap_fact \ rhs_y
-    end
-
-    # reduce
-    # [cQ1 cQ2] = c0' * Q
-    # c = cQ2
-    (; GQ1, cQ1, Rpib0) = solver.reduction
-    Ap_rank = length(Rpib0)
-    cQ = lmul!(solver.Ap_fact.Q', copy(model.c))
-    @views copyto!(cQ1, cQ[1:Ap_rank])
-    model.c = cQ[(Ap_rank + 1):end]
-
-    @views copyto!(Rpib0, model.b[solver.y_keep_idxs])
-    ldiv!(solver.Ap_fact.R', Rpib0)
-    # offset = offset0 + cQ1 * (R' \ b0)
-    model.obj_offset += dot(cQ1, Rpib0)
-
-    model.b = zeros(T, 0)
-
-    # h = h0 - GQ1 * (R' \ b0)
-    model.h = mul!(copy(model.h), GQ1, Rpib0, -1, true)
-
-    return zeros(T, 0)
-end
-
-# (pivoted) QR factorizations are usually rank-revealing but may be unreliable
-# see http://www.math.sjsu.edu/~foster/rankrevealingcode.html
-# TODO could replace this with rank(qr_fact) when available for both dense and sparse
-@static if USE_GPL_LIBS
-    get_rank_est(qr_fact::SparseArrays.SPQR.QRSparse, init_tol_qr::Real) = rank(qr_fact)
-end
-
-function get_rank_est(qr_fact::QRPivoted, init_tol_qr::Real)
-    factors = qr_fact.factors
-    rank_est = 0
-    for i in diagind(factors)
-        if abs(factors[i]) > init_tol_qr
-            rank_est += 1
-        end
-    end
-    return rank_est
+# x and y of the model before the elimination from those of a solution, or of a certificate, which
+# is for zero b and c
+function unreduce(
+    reduction::Reduction,
+    x2::AbstractVector,
+    z::AbstractVector,
+    is_solution::Bool,
+)
+    (; Q, R, GQ1, cQ1, Rpib0) = reduction
+    # x = Q [R' \ b; x₂]
+    x = lmul!(Q, vcat(is_solution * Rpib0, x2))
+    # y = -R \ (GQ₁' z + cQ₁)
+    y = ldiv!(R, -(GQ1' * z) - is_solution * cQ1)
+    return (x, y)
 end
 
 # postprocess the interior point and save in result point
@@ -393,42 +181,21 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     @. result.s = point.s / scale
     @. result.z = point.z / scale
 
-    # undo the preprocessing of x and y
-    result.x .= 0
-    result.y .= 0
-    if isnothing(solver.reduction)
-        @views @. result.x[solver.x_keep_idxs] = point.x / scale
-        @views @. result.y[solver.y_keep_idxs] = point.y / scale
+    # undo the removal of dependent equalities, the elimination and the scaling
+    (; reduction, x_keep_idxs, y_keep_idxs) = solver
+    if isnothing(reduction)
+        result.x .= 0
+        result.x[x_keep_idxs] = point.x / scale
+        y = point.y / scale
     else
-        unreduce!(result, solver, scale, is_solution)
+        x2 = zeros(T, length(result.x) - length(y_keep_idxs))
+        x2[x_keep_idxs] = point.x / scale
+        (result.x[:], y) = unreduce(reduction, x2, result.z, is_solution)
     end
-
-    if solver.used_rescaling
-        # unscale result
-        result.s .*= solver.h_scale
-        result.z ./= solver.h_scale
-        result.y ./= solver.b_scale
-        result.x ./= solver.c_scale
-    end
+    result.y .= 0
+    result.y[y_keep_idxs] = y
+    isnothing(solver.scaling) || unscale!(result, solver.scaling)
     solver.has_result = true
 
-    return
-end
-
-# recover x and y from the variables of the reduced model and z in result
-function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool)
-    (; GQ1, cQ1, Rpib0) = solver.reduction
-
-    # x = Q * [(R' \ b0), x]
-    Ap_rank = length(Rpib0)
-    is_solution && @views copyto!(result.x[1:Ap_rank], Rpib0)
-    @views @. result.x[(Ap_rank + 1):end][solver.x_keep_idxs] = solver.point.x / scale
-    lmul!(solver.Ap_fact.Q, result.x)
-
-    # y = R \ (-cQ1' - GQ1' * z)
-    y = GQ1' * result.z
-    is_solution && (y .+= cQ1)
-    ldiv!(solver.Ap_fact.R, y)
-    @views @. result.y[solver.y_keep_idxs] = -y
     return
 end
