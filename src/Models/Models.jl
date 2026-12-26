@@ -12,6 +12,7 @@ module Models
 
 using DocStringExtensions
 using LinearAlgebra
+using SparseArrays
 import Hypatia.Cones
 
 """
@@ -121,6 +122,14 @@ function convert_entries!(model::Model{T}) where {T <: Real}
     model.A = convert_matrix(model.A)
     model.G = convert_matrix(model.G)
     return model
+end
+
+# the matrix in the form that takes less memory, sparse or dense
+function compact_matrix(M::SparseMatrixCSC)
+    dropzeros!(M)
+    sparse_size = sizeof(M.nzval) + sizeof(M.rowval) + sizeof(M.colptr)
+    dense_size = widemul(size(M, 1), size(M, 2)) * Base.elsize(M.nzval)
+    return sparse_size < dense_size ? M : Matrix(M)
 end
 
 end
