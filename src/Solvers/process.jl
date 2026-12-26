@@ -144,7 +144,7 @@ end
 # whether sparse data get a sparse QR factorization in the setup; QRChol system solvers work with
 # dense matrices anyway, and eliminating the equalities needs the product of G with all of Q
 function can_use_sparse_qr(solver::Solver{T}) where {T <: Real}
-    return USE_GPL_LIBS && T <: Float64 && !eliminates_equalities(solver.syssolver)
+    return USE_GPL_LIBS && T <: Float64 && !eliminates_equalities(solver.used_syssolver)
 end
 
 function handle_dual_eq(solver::Solver{T}) where {T <: Real}
@@ -161,11 +161,12 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
 
     # direct method
     AG = (iszero(model.p) ? copy(G) : vcat(A, G))
-    AG_fact = solver.AG_fact = if issparse(AG) && can_use_sparse_qr(solver)
-        qr(AG, tol = solver.init_tol_qr)
-    else
-        qr!(convert(Matrix{T}, AG), ColumnNorm())
-    end
+    AG_fact =
+        solver.AG_fact = if issparse(AG) && can_use_sparse_qr(solver)
+            qr(convert(SparseMatrixCSC{T, Int}, AG), tol = solver.init_tol_qr)
+        else
+            qr!(convert(Matrix{T}, AG), ColumnNorm())
+        end
     AG_rank = get_rank_est(AG_fact, solver.init_tol_qr)
 
     if !solver.preprocess || (AG_rank == n)
@@ -247,11 +248,12 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     # factorize A'
     A = model.A
-    Ap_fact = solver.Ap_fact = if issparse(A) && can_use_sparse_qr(solver)
-        qr(sparse(A'), tol = solver.init_tol_qr)
-    else
-        qr!(Matrix(convert(Matrix{T}, A)'), ColumnNorm()) # A may be the adjoint of a vector
-    end
+    Ap_fact =
+        solver.Ap_fact = if issparse(A) && can_use_sparse_qr(solver)
+            qr(convert(SparseMatrixCSC{T, Int}, A'), tol = solver.init_tol_qr)
+        else
+            qr!(Matrix(convert(Matrix{T}, A)'), ColumnNorm()) # A may be the adjoint of a vector
+        end
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
     if !solver.preprocess
@@ -295,7 +297,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     solver.y_keep_idxs = y_keep_idxs
 
-    if !eliminates_equalities(solver.syssolver)
+    if !eliminates_equalities(solver.used_syssolver)
         # modify model to remove/reorder some dual variables y
         model.A = A[y_keep_idxs, :]
         model.p = Ap_rank
