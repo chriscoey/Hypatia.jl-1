@@ -2,7 +2,7 @@ name: FormatCheck
 on:
   push:
     branches:
-      - master
+      - scratch/ci-gen-7
   pull_request:
     types: [opened, synchronize, reopened]
 jobs:
