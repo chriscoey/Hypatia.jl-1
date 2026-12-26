@@ -15,8 +15,9 @@ function preprocess_primal(solver::Solver{T}) where {T <: Real}
     model = solver.model
     model.A isa AbstractMatrix || return
     Ms = (hcat(model.A'),) # a matrix even if A is the adjoint of a vector
-    idxs = independent_equalities(solver, Ms, model.b, "primal", PrimalInconsistent)
-    if length(idxs) < model.p
+    (idxs, solver.A_fact) =
+        independent_equalities(solver, Ms, model.b, "primal", PrimalInconsistent)
+    if idxs != 1:model.p
         (model.A, model.b, model.p) = (model.A[idxs, :], model.b[idxs], length(idxs))
         solver.y_keep_idxs = idxs
     end
@@ -27,9 +28,10 @@ end
 function preprocess_dual(solver::Solver{T}) where {T <: Real}
     model = solver.model
     (model.A isa AbstractMatrix && model.G isa AbstractMatrix) || return
-    Ms = (iszero(model.p) ? (model.G,) : (model.G, model.A))
-    idxs = independent_equalities(solver, Ms, model.c, "dual", DualInconsistent)
-    if length(idxs) < model.n
+    Ms = (iszero(model.p) ? (model.G,) : (model.A, model.G))
+    (idxs, solver.AG_fact) =
+        independent_equalities(solver, Ms, model.c, "dual", DualInconsistent)
+    if idxs != 1:model.n
         (model.A, model.G) = (model.A[:, idxs], model.G[:, idxs])
         (model.c, model.n) = (model.c[idxs], length(idxs))
         solver.x_keep_idxs = idxs
@@ -38,8 +40,8 @@ function preprocess_dual(solver::Solver{T}) where {T <: Real}
 end
 
 # indices of independent equalities M' v = rhs, where M = vcat(Ms...), of which the others are linear
-# combinations. If these combinations do not give the right-hand sides, set the status to
-# `inconsistent_status`
+# combinations, and a Cholesky factorization of M'M for these columns of M in this order. If the
+# combinations do not give the right-hand sides, set the status to `inconsistent_status`
 function independent_equalities(
     solver::Solver{T},
     Ms::Tuple,
@@ -48,13 +50,16 @@ function independent_equalities(
     inconsistent_status::Status,
 ) where {T <: Real}
     num = length(rhs)
-    has_independent_columns(Ms, solver.init_tol_qr) && return 1:num
-    (R, col_piv, rank) = pivoted_qr(vcat(Ms...), solver.init_tol_qr)
-    rank == num && return 1:num
+    fact = independent_cholesky(Ms, solver.init_tol_qr)
+    issuccess(fact) && return (1:num, fact)
 
     # with M[:, col_piv] = Q [R₁ R₂], M[:, dep_idxs] = M[:, idxs] (R₁ \ R₂)
+    (R, col_piv, rank) = pivoted_qr(vcat(Ms...), solver.init_tol_qr)
     (idxs, dep_idxs) = (col_piv[1:rank], col_piv[(rank + 1):end])
-    R1 = UpperTriangular(R[1:rank, 1:rank])
+    R1 = UpperTriangular(Matrix(R[1:rank, 1:rank]))
+    fact = Cholesky(R1)
+    isempty(dep_idxs) && return (idxs, fact)
+
     residual = R[1:rank, (rank + 1):end]' * (R1' \ rhs[idxs]) - rhs[dep_idxs]
     # each relative to the magnitude of its own right-hand side if that exceeds 1
     residual_max = maximum(abs.(residual) ./ max.(one(T), abs.(rhs[dep_idxs])))
@@ -67,28 +72,36 @@ function independent_equalities(
     elseif solver.verbose
         println("$(num - rank) of $num $kind equality constraints are dependent")
     end
-    return idxs
+    return (idxs, fact)
 end
 
-# Whether Cholesky factorizations show that the columns of M = vcat(Ms...) are independent. This is
-# much faster than a pivoted QR factorization, which is needed only if they do not. Let D be the
-# diagonal of M'M. If M'M - δD - tol² I is positive definite, all singular values of M are above tol,
-# hence also the absolute values of the diagonal of R in a QR factorization, which would give the
-# same answer. The term δD, with δ a bit larger than the usual rounding errors, is for the rounding.
-function has_independent_columns(Ms::Tuple, tol::T) where {T <: Real}
-    (MtM, m) = (zero(T) * I, 0)
-    # often the first blocks are enough, and the others would make M'M less sparse
-    for M in Ms
-        MtM = M' * M + MtM
-        m += size(M, 1)
-        shift = (m + size(M, 2)) * eps(T) * diag(MtM) .+ abs2(tol)
-        shifted = MtM - Diagonal(shift)
-        if issparse(shifted) && !(USE_GPL_LIBS && T <: Float64)
-            shifted = Matrix(shifted)
-        end
-        isposdef(shifted) && return true
+# Cholesky factorization of M'M for M = vcat(Ms...), which succeeds only if the columns of M are
+# independent. This is much faster than a pivoted QR factorization, which is needed only if it
+# fails. Let D be the diagonal of M'M. The matrix is reduced slightly to M'M - δD - tol² I. If that is
+# positive definite, all singular values of M are above tol, hence also the absolute values of the
+# diagonal of R in a QR factorization, which would give the same answer. The term δD, with δ a bit
+# larger than the usual rounding errors, is for the rounding.
+function independent_cholesky(Ms::Tuple, tol::T) where {T <: Real}
+    MtM = sum(M' * M for M in Ms)
+    dim = sum(size(M, 1) for M in Ms) + size(MtM, 1)
+    reduced = MtM - Diagonal(dim * eps(T) * diag(MtM) .+ abs2(tol))
+    if issparse(reduced) && !(USE_GPL_LIBS && T <: Float64)
+        reduced = Matrix(reduced)
     end
-    return false
+    return cholesky(Hermitian(reduced); check = false)
+end
+
+# least squares solution of Mₖ x = rₖ for all k from a Cholesky factorization of Σₖ Mₖ' Mₖ, or by an
+# iterative method if there is no factorization
+function least_squares(fact::Factorization{T}, Ms::Tuple, rs::Tuple) where {T <: Real}
+    rhs = zeros(T, size(fact, 1))
+    for (M, r) in zip(Ms, rs)
+        mul!(rhs, M', r, true, true)
+    end
+    return fact \ rhs
+end
+function least_squares(::Nothing, Ms::Tuple, rs::Tuple)
+    return IterativeSolvers.lsqr(reduce(vcat, LinearMaps.LinearMap.(Ms)), reduce(vcat, rs))
 end
 
 # R, the column permutation and the rank from a pivoted QR factorization of M, which is usually

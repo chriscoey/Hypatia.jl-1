@@ -145,8 +145,9 @@ needed.
     the solve stops early because of slow progress, a limit, or a numerical
     failure.
   - `preprocess::Bool = true`: remove dependent primal and dual equality
-    constraints and detect inconsistent ones before solving. Linear operators are
-    not checked.
+    constraints and detect inconsistent ones before solving, which needs
+    factorizations of the matrices. Without it, and for linear operators, the
+    initial point is found by an iterative method.
   - `rescale::Bool = true`: rescale the rows and columns of the model data. A solve
     after modifying `c`, `b` or `h` can keep the scaling of the loaded model, so to
     change them by many orders of magnitude, load the changed model instead.
@@ -206,6 +207,10 @@ mutable struct Solver{T <: Real}
     scaling::Union{Nothing, Scaling{T}} # nothing if the model was not rescaled
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
+    # Cholesky factorizations for the least squares problems of the initial point, or nothing if not
+    # preprocessed: of A A' with the columns of A for all dual equalities, and of A'A + G'G
+    A_fact::Union{Nothing, Factorization{T}}
+    AG_fact::Union{Nothing, Factorization{T}}
     reduction::Union{Nothing, Reduction{T}} # only if equalities were eliminated
 
     # current iterate
@@ -229,7 +234,6 @@ mutable struct Solver{T <: Real}
     res_norm_cutoff::T # desired worst-case residual norm (inf) on direction
     max_ref_steps::Int # maximum number of steps in each cycle of iterative refinement
     worst_dir_res::T # largest residual norm (inf) on the directions of the last step
-    is_factorized::Bool # whether the linear system is factorized at the current point
 
     function Solver{T}(;
         verbose::Bool = true,
@@ -482,7 +486,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
         )
     solver.result = Point(model)
     Models.convert_operators!(model, keeps_operators(solver.syssolver)) # only matrices are rescaled
-    solver.scaling = solver.reduction = nothing
+    solver.scaling = solver.reduction = solver.A_fact = solver.AG_fact = nothing
     if solver.rescale && model.A isa AbstractMatrix && model.G isa AbstractMatrix
         solver.time_rescale = @elapsed begin
             solver.scaling = Scaling(model)
@@ -523,7 +527,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     # nor does it check removed equalities again, whose consistency depends on b or c
     (n, p) = (orig_model.n, orig_model.p)
     is_eliminated && (n -= p)
-    kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
+    kept_all = (solver.x_keep_idxs == 1:n && solver.y_keep_idxs == 1:p)
     solver.reuse_setup = can_update && kept_all
     return
 end
@@ -541,8 +545,9 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# start from tau = kappa = 1 and the central point of each cone, where mu = 1. The initial x and y
-# need the linear system at this point, see `initialize_xy`
+# start from tau = kappa = 1 and the central point of each cone, where mu = 1, and the least squares
+# solutions x of A x = b, G x = h - s and y of A' y = -c - G' z. In exact arithmetic x and y do not
+# affect the other variables of any iterate, but removing larger residuals loses more accuracy
 function initialize_point(solver::Solver{T}) where {T <: Real}
     model = solver.model
     point = solver.point = Point(model)
@@ -564,6 +569,15 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
         @assert Cones.is_dual_feas(cone)
     end
 
+    (; c, A, b, G, h) = model
+    if !isempty(point.x)
+        (Ms, rs) = ((A, G), (b, h - point.s))
+        point.x .= least_squares(solver.AG_fact, Ms, rs)
+    end
+    if !isempty(point.y)
+        point.y .= least_squares(solver.A_fact, (A',), (-c - G' * point.z,))
+    end
+
     calc_mu(solver)
     if isnan(solver.mu) || abs(one(T) - solver.mu) > sqrt(eps(T))
         @warn(
@@ -578,7 +592,6 @@ function setup_stepping(solver::Solver{T}) where {T <: Real}
     solver.worst_dir_res = 0
     solver.max_ref_steps = 5
     load(solver.stepper, solver)
-    initialize_xy(solver.stepper, solver)
     return
 end
 
@@ -599,7 +612,6 @@ function setup_solver(solver::Solver{T}) where {T <: Real}
     solver.time_search = 0
 
     solver.res_norm_cutoff = 0
-    solver.is_factorized = false
 
     solver.measures = nothing
     solver.primal_obj = NaN
@@ -639,7 +651,6 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         solver.worst_dir_res = 0
 
         step(stepper, solver) || return NumericalFailure
-        solver.is_factorized = false
         calc_mu(solver)
 
         if min(point.tau[], point.kap[], solver.mu) <= 0
