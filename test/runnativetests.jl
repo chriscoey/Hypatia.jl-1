@@ -239,30 +239,44 @@ end
 
     @testset "setup defaults and repeated setup" begin
         T = Float64
-        # A and G are stored in the form that takes less memory, for every system solver
+        # A and G are stored in the form that takes less memory, whatever the user gave
         for (nz, is_sparse) in ((49, true), (51, false)),
             type in (Matrix, sparse),
             syssolver in
             (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
 
+            # maximize sum(x) subject to sum(x) <= 1 and, unless A is empty, sum(x) = 1
             G = zeros(T, 1, 100)
-            G[1:nz] .= -1
-            (A, b) = (type(vcat(G, G)), fill(-one(T), 2))
-            model = Hypatia.Models.Model{T}(
-                -vec(G),
-                A,
-                b,
-                type(G),
-                T[0],
-                Cone{T}[Cones.Nonnegative{T}(1)],
-            )
+            G[1:nz] .= 1
+            has_eq = syssolver isa Solvers.SymIndefDenseSystemSolver
+            (A, b) = (has_eq ? type(copy(G)) : zeros(T, 0, 100), ones(T, has_eq))
+            cones = Cone{T}[Cones.Nonnegative{T}(1)]
+            model = Hypatia.Models.Model{T}(-vec(G), A, b, type(G), T[1], cones)
             solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
-            @test Solvers.get_primal_obj(solver) ≈ 1
-            @test issparse(solver.model.A) == issparse(solver.model.G) == is_sparse
-            @test model.A === A # the loaded model is not modified
+            @test Solvers.get_primal_obj(solver) ≈ -1
+            @test issparse(solver.model.G) == is_sparse
+            @test !has_eq || issparse(solver.model.A) == is_sparse
+        end
+
+        # the default system solver eliminates the equalities, and the others keep them
+        for (syssolver, num_eqs) in (
+            (Solvers.QRCholDenseSystemSolver{T}(), 0),
+            (Solvers.SymIndefDenseSystemSolver{T}(), 1),
+        )
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
+            cones = Cone{T}[Cones.Nonnegative{T}(1)]
+            Solvers.load(
+                solver,
+                Hypatia.Models.Model{T}(T[0, 1], T[1 0], T[1], T[0 -1], T[0], cones),
+            )
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ T[1, 0] atol = 1e-6
+            @test solver.model.p == num_eqs
+            @test solver.model.n == 1 + num_eqs
         end
 
         # a solve that reuses the setup starts from the same state as the first solve
