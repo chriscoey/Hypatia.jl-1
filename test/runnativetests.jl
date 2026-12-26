@@ -255,6 +255,7 @@ end
                 (T[1 1 1], G0),
                 (sparse(T[1 1 1]), sparse(G0)),
                 (T[1, 1, 1]', UpperHessenberg(T[-1 0 0; 0 -1 0; 0 0 -1])),
+                (sparse(T[1, 1, 1])', sparse(G0)),
                 (T[1 1 1], Diagonal(-ones(T, 3))),
             ),
             syssolver in

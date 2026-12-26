@@ -251,7 +251,8 @@ end
 function compact_matrix(M::SparseMatrixCSC)
     dropzeros!(M)
     sparse_size = sizeof(M.nzval) + sizeof(M.rowval) + sizeof(M.colptr)
-    return sparse_size < length(M) * Base.elsize(M.nzval) ? M : Matrix(M)
+    dense_size = widemul(size(M, 1), size(M, 2)) * Base.elsize(M.nzval)
+    return sparse_size < dense_size ? M : Matrix(M)
 end
 
 # statuses before a solve of the current model

@@ -159,7 +159,7 @@ needed.
     solver for the search directions. The default and any other `QRChol` system solver
     eliminates the primal equality constraints during preprocessing, which requires
     `preprocess`, and works with dense matrices. The others keep the equality
-    constraints and use `A` and `G` in the form in which they are loaded.
+    constraints, and keep the matrices `A` and `G` sparse if they are sparse.
 """
 mutable struct Solver{T <: Real}
     # options (all fields before `status`), set by the constructor keyword arguments

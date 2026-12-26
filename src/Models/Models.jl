@@ -114,7 +114,7 @@ function convert_operators!(model::Model{T}, keep_operators::Bool) where {T <: R
     return model
 end
 
-# convert the entries of the matrices A and G to type T, keeping the types of the matrices
+# convert the entries of the matrices A and G to type T, keeping sparse matrices sparse
 function convert_entries!(model::Model{T}) where {T <: Real}
     convert_matrix(M::AbstractMatrix) = convert(AbstractMatrix{T}, M)
     convert_matrix(M) = M

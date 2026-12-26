@@ -249,13 +249,13 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
     solver.y_keep_idxs = 1:p
     (iszero(p) || solver.init_use_indirect) && return
 
-    # factorize A'
+    # factorize A', which is a vector if A is the adjoint of one
     A = model.A
+    Ap = reshape(A', Val(2))
     Ap_fact = solver.Ap_fact = if issparse(A) && can_use_sparse_qr(solver)
-        qr(sparse(A'), tol = solver.init_tol_qr)
+        qr(sparse(Ap), tol = solver.init_tol_qr)
     else
-        # A' is a vector if A is the adjoint of one
-        qr!(convert(Matrix{T}, permutedims(A)), ColumnNorm())
+        qr!(Matrix{T}(Ap), ColumnNorm())
     end
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
