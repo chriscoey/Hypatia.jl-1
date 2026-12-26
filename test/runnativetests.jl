@@ -25,8 +25,6 @@ default_options = (
 all_reals = [Float32, Float64, BigFloat]
 diff_reals = [Float64, BigFloat]
 
-string_nameof(T) = string(nameof(T))
-
 function test_instance_solver(
     inst_name::String,
     T::Type{<:Real},
@@ -938,11 +936,12 @@ end
             T in real_types
 
             options = (; default_options..., syssolver = syssolver{T}(), reduce = false)
-            test_instance_solver(inst_name, T, options, string_nameof(syssolver))
+            name = Solvers.solver_name(options.syssolver)
+            test_instance_solver(inst_name, T, options, name)
         end
 
         if Hypatia.USE_GPL_LIBS
-            @testset "sparse LHS matches dense" begin
+            @testset "sparse and indirect LHS match dense" begin
                 T = Float64
                 # diagonal, sparse and dense (inverse) Hessians in both orientations
                 cones = Cone{T}[
@@ -961,39 +960,38 @@ end
                 b = rand(T, 2)
                 G = sparse(-one(T) * I, q, q)
                 model = Hypatia.Models.Model{T}(c, A, b, G, rand(T, q), cones)
-                for (sparse_type, dense_type) in [
-                    (Solvers.NaiveSparseSystemSolver, Solvers.NaiveDenseSystemSolver),
-                    (
-                        Solvers.NaiveElimSparseSystemSolver,
-                        Solvers.NaiveElimDenseSystemSolver,
-                    ),
-                    (Solvers.SymIndefSparseSystemSolver, Solvers.SymIndefDenseSystemSolver),
-                ]
-                    solver = Solvers.Solver{T}(;
-                        verbose = false,
-                        iter_limit = 3,
-                        reduce = false,
-                        syssolver = sparse_type{T}(),
-                    )
-                    Solvers.load(solver, model)
-                    Solvers.solve(solver)
-                    @test Solvers.get_status(solver) == Solvers.IterationLimit
-                    dense = dense_type{T}()
-                    Solvers.load(dense, solver)
-                    Solvers.update_lhs(dense, solver)
-                    Solvers.update_lhs(solver.syssolver, solver)
+                solver = Solvers.Solver{T}(;
+                    verbose = false,
+                    iter_limit = 3,
+                    reduce = false,
+                    syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
+                )
+                Solvers.load(solver, model)
+                Solvers.solve(solver)
+                @test Solvers.get_status(solver) == Solvers.IterationLimit
 
-                    if sparse_type == Solvers.NaiveSparseSystemSolver
-                        @test Matrix(solver.syssolver.lhs) == dense.lhs
-                    elseif sparse_type == Solvers.NaiveElimSparseSystemSolver
-                        @test Matrix(solver.syssolver.lhs_sub) == dense.lhs_sub
-                    else
-                        # the sparse LHS has a diagonal perturbation in the x and y blocks
-                        lhs = Matrix(solver.syssolver.lhs_sub)
-                        n_p = solver.model.n + solver.model.p
-                        lhs[diagind(lhs)[1:n_p]] .= 0
-                        @test lhs == tril(dense.lhs_sub.data)
+                for elim in (Solvers.Naive, Solvers.NaiveElim, Solvers.SymIndef)
+                    (dense, sparse, indirect) = map((
+                        Solvers.Dense{T},
+                        Solvers.Sparse{T},
+                        Solvers.Indirect{T},
+                    )) do block_solver
+                        syssolver = Solvers.BlockSystemSolver{T, elim, block_solver}()
+                        Solvers.load(syssolver, solver)
+                        @test Solvers.update_lhs(syssolver, solver)
+                        return syssolver.block_solver.lhs
                     end
+                    sparse = Matrix(sparse)
+                    if elim == Solvers.SymIndef
+                        # the direct solvers store only the lower triangle, and the sparse one
+                        # has a diagonal perturbation in the x and y blocks
+                        sparse[diagind(sparse)[1:(model.n + model.p)]] .= 0
+                        @test Matrix(indirect) ≈ Symmetric(dense, :L)
+                        dense = tril(dense)
+                    else
+                        @test Matrix(indirect) ≈ dense
+                    end
+                    @test sparse == dense
                 end
             end
         end
@@ -1004,7 +1002,7 @@ end
         dense(use_inv_hess) = Solvers.NaiveElimDenseSystemSolver{T}(; use_inv_hess)
         options = (; default_options..., reduce = false)
         syssolver = dense(false)
-        @test !syssolver.use_inv_hess
+        @test !syssolver.elim.use_inv_hess
         test_instance_solver(
             "epinormeucl1",
             T,
@@ -1053,7 +1051,10 @@ end
             fallback = @test_logs (:warn, r"NaiveElimSparseSystemSolver") begin
                 Solvers.NaiveElimSparseSystemSolver{T}(use_inv_hess = false)
             end
-            @test fallback.use_inv_hess
+            @test fallback.elim.use_inv_hess
+            @test_logs (:warn, r"NaiveElimSparseSystemSolver") begin
+                Solvers.NaiveElimSparseSystemSolver{T}(Solvers.NaiveElim(false))
+            end
         end
     end
 
