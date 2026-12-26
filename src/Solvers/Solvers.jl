@@ -22,6 +22,7 @@ import Hypatia.Models
 import Hypatia.SparseNonSymCache
 import Hypatia.USE_GPL_LIBS
 import Hypatia.SparseSymCache
+import Hypatia.fact_ops
 import Hypatia.diag_min
 import Hypatia.update_fact
 import Hypatia.inv_prod
@@ -155,11 +156,13 @@ needed.
     magnitude of its entry of `b` or `c` if that exceeds 1.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
-  - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
-    solver for the search directions. The default and any other `QRChol` system solver
-    eliminates the primal equality constraints during preprocessing, which requires
-    `preprocess`, and works with dense matrices. The others keep the equality
-    constraints, and keep the matrices `A` and `G` sparse if they are sparse.
+  - `syssolver::Union{Nothing, SystemSolver{T}} = nothing`: linear system solver for
+    the search directions. The default is to use `QRCholDenseSystemSolver{T}()`, or
+    `SymIndefSparseSystemSolver{T}()` if its factorizations are expected to be much
+    faster. A `QRChol` system solver eliminates the primal equality constraints during
+    preprocessing and works with dense matrices. The others keep the equality
+    constraints, and keep the matrices `A` and `G` sparse if they are sparse. The
+    default and the `QRChol` system solvers require `preprocess`.
 """
 mutable struct Solver{T <: Real}
     # options (all fields before `status`), set by the constructor keyword arguments
@@ -180,7 +183,7 @@ mutable struct Solver{T <: Real}
     init_tol_qr::T
     tol_inconsistent::T
     stepper::Stepper{T}
-    syssolver::SystemSolver{T}
+    syssolver::Union{Nothing, SystemSolver{T}}
 
     # current status of the solver object and info
     status::Status
@@ -204,6 +207,7 @@ mutable struct Solver{T <: Real}
     # model to solve, after rescaling and preprocessing, and its preprocessing data
     model::Models.Model{T}
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
+    used_syssolver::SystemSolver{T} # the option `syssolver`, or chosen if that is nothing
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
     Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
@@ -258,7 +262,7 @@ mutable struct Solver{T <: Real}
         init_tol_qr::Real = 1000 * eps(T),
         tol_inconsistent::Real = init_tol_qr,
         stepper::Stepper{T} = CombinedStepper{T}(),
-        syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}(),
+        syssolver::Union{Nothing, SystemSolver{T}} = nothing,
     ) where {T <: Real}
         if isnothing(default_tol_power)
             default_tol_power = (T <: LinearAlgebra.BlasReal ? 0.5 : 0.4)
@@ -318,13 +322,14 @@ end
 
 # check that the options are consistent; they can be changed after construction
 function check_options(solver::Solver{T}) where {T <: Real}
-    needs_preprocess = eliminates_equalities(solver.syssolver)
+    syssolver = solver.syssolver
+    needs_preprocess = (isnothing(syssolver) || eliminates_equalities(syssolver))
 
     if solver.init_use_indirect && (solver.preprocess || needs_preprocess)
         throw(
             ArgumentError(
                 "`init_use_indirect = true` requires `preprocess = false` and a " *
-                "`syssolver` other than the `QRChol` ones, such as " *
+                "`syssolver` other than the default and the `QRChol` ones, such as " *
                 "`Hypatia.Solvers.SymIndefIndirectSystemSolver{$T}()`",
             ),
         )
@@ -333,7 +338,7 @@ function check_options(solver::Solver{T}) where {T <: Real}
     if needs_preprocess && !solver.preprocess
         throw(
             ArgumentError(
-                "the default `syssolver` and the other `QRChol` system solvers require " *
+                "the default `syssolver` and the `QRChol` system solvers require " *
                 "`preprocess = true`; otherwise use another `syssolver`, such as " *
                 "`Hypatia.Solvers.SymIndefDenseSystemSolver{$T}()`",
             ),
@@ -476,7 +481,7 @@ function solve(solver::Solver{T}) where {T <: Real}
         )
     end
 
-    free_memory(solver.syssolver)
+    free_memory(solver.used_syssolver)
     flush(stdout)
     return
 end
@@ -500,6 +505,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     Models.convert_operators!(model, keeps_operators(solver.syssolver)) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
     Models.convert_entries!(model)
+    solver.used_syssolver = @something(solver.syssolver, choose_syssolver(model))
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
@@ -508,7 +514,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
         return
     end
 
-    solver.time_loadsys = @elapsed load(solver.syssolver, solver)
+    solver.time_loadsys = @elapsed load(solver.used_syssolver, solver)
 
     solver.x_residual = zero(model.c)
     solver.y_residual = zero(model.b)
@@ -516,10 +522,11 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
 
     # setup_modified only updates these system solvers, which just need set_point_sub_rhs
     # TODO support the others
-    can_update = solver.syssolver isa Union{QRCholSystemSolver{T}, SymIndefSystemSolver{T}}
+    can_update =
+        solver.used_syssolver isa Union{QRCholSystemSolver{T}, SymIndefSystemSolver{T}}
     # nor does it check removed equalities again, whose consistency depends on b or c
     (n, p) = (length(solver.result.x), length(solver.result.y))
-    eliminates_equalities(solver.syssolver) && (n -= p)
+    eliminates_equalities(solver.used_syssolver) && (n -= p)
     kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
     solver.reuse_setup = can_update && kept_all
     return
@@ -542,7 +549,7 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
 
     setup_point(solver, false)
 
-    set_point_sub_rhs(solver.syssolver, solver.model)
+    set_point_sub_rhs(solver.used_syssolver, solver.model)
     return
 end
 
@@ -552,7 +559,7 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
 
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
-    if eliminates_equalities(solver.syssolver) || !isa(solver.model.G, AbstractMatrix)
+    if eliminates_equalities(solver.used_syssolver) || !isa(solver.model.G, AbstractMatrix)
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
         solver.status == PrimalInconsistent && return
         init_y = update_primal_eq(solver, init_z)
@@ -840,7 +847,7 @@ include("systemsolvers/common.jl")
 eliminates_equalities(::SystemSolver) = false
 
 # whether linear operators in the data are kept, or else converted to dense matrices
-keeps_operators(::SystemSolver) = false
+keeps_operators(::Union{Nothing, SystemSolver}) = false
 
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing
@@ -863,7 +870,7 @@ function print_header(stepper::Stepper, solver::Solver{T}) where {T}
     model = solver.model
     @printf "Floating-point type: %s." string(T)
     println()
-    @printf "System solver: %s." solver_name(solver.syssolver)
+    @printf "System solver: %s." solver_name(solver.used_syssolver)
     println()
     orig_model = solver.orig_model
     println("Problem with ", Models.describe_size(orig_model), ":")
