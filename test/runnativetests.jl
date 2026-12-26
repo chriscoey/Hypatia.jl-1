@@ -25,8 +25,6 @@ default_options = (
 all_reals = [Float32, Float64, BigFloat]
 diff_reals = [Float64, BigFloat]
 
-string_nameof(T) = string(nameof(T))
-
 function test_instance_solver(
     inst_name::String,
     T::Type{<:Real},
@@ -1022,6 +1020,9 @@ end
                 Solvers.NaiveElimSparseSystemSolver{T}(use_inv_hess = false)
             end
             @test fallback.elim.use_inv_hess
+            @test_logs (:warn, r"NaiveElimSparseSystemSolver") begin
+                Solvers.NaiveElimSparseSystemSolver{T}(Solvers.NaiveElim(false))
+            end
         end
     end
 

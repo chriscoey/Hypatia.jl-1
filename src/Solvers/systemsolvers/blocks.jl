@@ -21,9 +21,9 @@ A'*y + G'*z + c*tau = xrhs
 or without inverse Hessians, by multiplying by mu*H_k
 (pr bar) -mu*H_k*G_k*x + z_k + mu*H_k*h_k*tau = mu*H_k*zrhs_k + srhs_k
 
-SymIndef also eliminates tau, by solving for the right-hand side (-c, -b, -h) once for each point,
+SymIndef also negates the rows of y and z and eliminates tau, by solving for the right-hand side
+(-c, b, h) once for each point, which gives a 3x3 symmetric indefinite system in (x, y, z)
 see S7.4 of http://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf
-and negates the rows of y and z, which gives a 3x3 symmetric indefinite system in (x, y, z)
 =#
 
 abstract type Elimination end
@@ -57,7 +57,8 @@ struct ConeBlock{T <: Real}
     mat::Union{UniformScaling{Bool}, AbstractMatrix{T}}
 end
 
-# the blocks do not overlap, and a symmetric system has only those of the lower triangle
+# the blocks do not overlap, and a symmetric system has only those of the lower triangle, where
+# the diagonal blocks are zero or cone blocks
 struct BlockSystem{T <: Real}
     dim::Int
     is_symmetric::Bool
@@ -167,7 +168,7 @@ ways to store and solve a system of blocks, with methods for
 
 abstract type BlockSolver{T <: Real} end
 
-# LU, or Bunch-Kaufman if symmetric
+# LU, or Bunch-Kaufman if symmetric and available for T
 mutable struct Dense{T <: Real} <: BlockSolver{T}
     lhs::Matrix{T}
     lhs_fact::Matrix{T}
@@ -188,14 +189,15 @@ end
 
 function update(solver::Dense{T}, system::BlockSystem{T}, tau_val::T) where {T <: Real}
     for block in system.cone_blocks
-        set_block!(view(solver.lhs, block.rows, block.cols), block, block.cone)
+        set_block!(solver.lhs, block, block.cone)
     end
     isnothing(system.tau_entry) || (solver.lhs[system.tau_entry...] = tau_val)
     return
 end
 
 # separate so that the cone has a concrete type
-function set_block!(lhs_k::AbstractMatrix, block::ConeBlock, cone::Cones.Cone)
+function set_block!(lhs::Matrix, block::ConeBlock, cone::Cones.Cone)
+    lhs_k = view(lhs, block.rows, block.cols)
     if block.mat isa UniformScaling
         copyto!(lhs_k, (block.use_inv ? Cones.inv_hess : Cones.hess)(cone))
     else
@@ -242,9 +244,14 @@ function load(solver::Sparse{T}, system::BlockSystem{T}) where {T <: Real}
     Ti = int_type(solver.fact_cache)
     triplets = (Ti[], Ti[], T[])
     for (; rows, cols, sgn, mat) in system.data_blocks
-        (mat isa UniformScaling) && (mat = Diagonal(fill(T(mat.λ), length(rows))))
-        (I_b, J_b, V_b) = findnz(dropzeros!(sparse(mat)))
-        append!.(triplets, (first(rows) - 1 .+ I_b, first(cols) - 1 .+ J_b, sgn .* V_b))
+        if mat isa UniformScaling
+            append!.(triplets, (rows, cols, fill(sgn * T(mat.λ), length(rows))))
+        else
+            (I_b, J_b, V_b) = findnz(dropzeros!(sparse(mat)))
+            I_b .+= first(rows) - 1
+            J_b .+= first(cols) - 1
+            append!.(triplets, (I_b, J_b, sgn .* V_b))
+        end
     end
     for block in system.cone_blocks
         add_pattern!(triplets, block, block.cone, system.is_symmetric)
@@ -287,12 +294,17 @@ function add_pattern!(
 end
 
 function update(solver::Sparse{T}, system::BlockSystem{T}, tau_val::T) where {T <: Real}
-    for (; rows, cols, sgn, cone, use_inv) in system.cone_blocks
-        H_k = (use_inv ? Cones.inv_hess : Cones.hess)(cone)
-        op = (sgn < 0 ? (-) : identity)
-        set_hess_block!(op, solver.lhs, first(rows) - 1, first(cols) - 1, H_k)
+    for block in system.cone_blocks
+        set_block!(solver.lhs, block, block.cone)
     end
     isnothing(system.tau_entry) || (solver.lhs.nzval[solver.tau_idx] = tau_val)
+    return
+end
+
+function set_block!(lhs::SparseMatrixCSC, block::ConeBlock, cone::Cones.Cone)
+    H_k = (block.use_inv ? Cones.inv_hess : Cones.hess)(cone)
+    op = (block.sgn < 0 ? (-) : identity)
+    set_hess_block!(op, lhs, first(block.rows) - 1, first(block.cols) - 1, H_k)
     return
 end
 
@@ -315,12 +327,13 @@ mutable struct Indirect{T <: Real} <: BlockSolver{T}
 end
 
 function load(solver::Indirect{T}, system::BlockSystem{T}) where {T <: Real}
-    temp = zeros(T, system.dim)
     function mul_blocks!(b::AbstractVector, a::AbstractVector)
         fill!(b, 0)
-        @views for (; rows, cols, sgn, cone, use_inv) in system.cone_blocks
-            (use_inv ? Cones.inv_hess_prod! : Cones.hess_prod!)(temp[rows], a[cols], cone)
-            axpy!(T(sgn), temp[rows], b[rows])
+        # each row has at most one cone block
+        for (; rows, cols, sgn, cone, use_inv) in system.cone_blocks
+            b_k = view(b, rows)
+            (use_inv ? Cones.inv_hess_prod! : Cones.hess_prod!)(b_k, view(a, cols), cone)
+            sgn < 0 && rmul!(b_k, sgn)
         end
         @views for (; rows, cols, sgn, mat) in system.data_blocks
             mul!(b[rows], mat, a[cols], sgn, true)
@@ -369,6 +382,13 @@ mutable struct BlockSystemSolver{T <: Real, E <: Elimination, S <: BlockSolver{T
     sol_const::Point{T}
     rhs_const::Point{T}
     function BlockSystemSolver{T, E, S}(elim::E; options...) where {T <: Real, E, S}
+        if elim isa NaiveElim && !elim.use_inv_hess && S !== Dense{T}
+            @warn(
+                "NaiveElim$(nameof(S))SystemSolver is not implemented with " *
+                "`use_inv_hess` set to `false`, using `true` instead."
+            )
+            elim = NaiveElim(true)
+        end
         return new{T, E, S}(elim, S(is_symmetric(E); options...))
     end
 end
@@ -381,13 +401,6 @@ function BlockSystemSolver{T, NaiveElim, S}(;
     use_inv_hess::Bool = true,
     options...,
 ) where {T <: Real, S}
-    if !use_inv_hess && S !== Dense{T}
-        @warn(
-            "NaiveElim$(nameof(S))SystemSolver is not implemented with " *
-            "`use_inv_hess` set to `false`, using `true` instead."
-        )
-        use_inv_hess = true
-    end
     return BlockSystemSolver{T, NaiveElim, S}(NaiveElim(use_inv_hess); options...)
 end
 
