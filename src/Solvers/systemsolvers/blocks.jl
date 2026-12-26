@@ -247,10 +247,11 @@ function load(solver::Sparse{T}, system::BlockSystem{T}) where {T <: Real}
         if mat isa UniformScaling
             append!.(triplets, (rows, cols, fill(sgn * T(mat.λ), length(rows))))
         else
-            (I_b, J_b, V_b) = findnz(dropzeros!(sparse(mat)))
+            (I_b, J_b, V_b) = findnz(dropzeros!(SparseMatrixCSC{T, Ti}(mat)))
             I_b .+= first(rows) - 1
             J_b .+= first(cols) - 1
-            append!.(triplets, (I_b, J_b, sgn .* V_b))
+            V_b .*= sgn
+            append!.(triplets, (I_b, J_b, V_b))
         end
     end
     for block in system.cone_blocks
@@ -374,8 +375,8 @@ the system solvers
 
 mutable struct BlockSystemSolver{T <: Real, E <: Elimination, S <: BlockSolver{T}} <:
                SystemSolver{T}
-    elim::E
-    block_solver::S
+    const elim::E
+    const block_solver::S
     system::BlockSystem{T}
     rhs_sub::Point{T}
     sol_sub::Point{T}
