@@ -401,7 +401,7 @@ function resolve_options(solver::Solver{T}) where {T <: Real}
     is_operator(M) = !isa(M, Union{AbstractMatrix, UniformScaling})
     (A_op, G_op) = (is_operator(solver.orig_model.A), is_operator(solver.orig_model.G))
     can_use_operators =
-        syssolver isa BlockSystemSolver{T, <:Elimination, IndirectBlocks{T}} &&
+        syssolver isa SymIndefIndirectSystemSolver{T} &&
         !reduce &&
         (solver.init_use_indirect || !A_op)
     if (A_op || G_op) && !use_dense_model && !can_use_operators
@@ -903,6 +903,8 @@ include("systemsolvers/common.jl")
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing
 
+solver_name(syssolver::SystemSolver) = string(nameof(typeof(syssolver)))
+
 function Base.show(io::IO, solver::Solver)
     print(io, typeof(solver), ": ", solver.status)
     if solver.status != NotLoaded
@@ -919,8 +921,8 @@ function print_header(stepper::Stepper, solver::Solver{T}) where {T}
     (model, config) = (solver.model, solver.config)
     @printf "Floating-point type: %s." string(T)
     println()
-    @printf "System solver: %s, with reduce = %s and use_dense_model = %s." nameof(
-        typeof(solver.syssolver),
+    @printf "System solver: %s, with reduce = %s and use_dense_model = %s." solver_name(
+        solver.syssolver,
     ) config.reduce config.use_dense_model
     println()
     orig_model = solver.orig_model
