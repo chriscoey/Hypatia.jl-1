@@ -34,7 +34,6 @@ import Hypatia.outer_prod!
 import Hypatia.HYPATIA_VERSION
 
 const RealOrNothing = Union{Real, Nothing}
-const BoolOrNothing = Union{Bool, Nothing}
 
 include("point.jl")
 
@@ -117,11 +116,6 @@ or MathOptInterface, options are passed to `Hypatia.Optimizer` as keyword
 arguments or, except for these two, set as raw optimizer attributes, and no reload is
 needed.
 
-For `reduce` and `use_dense_model`, `nothing` means that the value is chosen
-automatically when the model is set up, and kept when a modified model reuses the
-setup. The choice therefore follows a change of `syssolver`, whereas a given value
-does not change. The values used are printed above the iteration log.
-
   - `verbose::Bool = true`: print the iteration log and status messages.
   - `iter_limit::Int = 1000`: maximum number of iterations.
   - `time_limit::Real = Inf`: time limit in seconds.
@@ -148,15 +142,13 @@ does not change. The values used are printed above the iteration log.
     failure.
   - `preprocess::Bool = true`: remove dependent primal and dual equality
     constraints and detect inconsistent ones before solving.
-  - `reduce::Union{Bool, Nothing} = nothing`: eliminate the primal equality
-    constraints from the model during preprocessing, which makes `G` dense;
-    requires `preprocess`; when `nothing`, this is done if `syssolver` is a
-    `QRChol` system solver.
   - `rescale::Bool = true`: rescale the rows and columns of the model data. A solve
     after modifying `c`, `b` or `h` can keep the scaling of the loaded model, so to
     change them by many orders of magnitude, load the changed model instead.
   - `init_use_indirect::Bool = false`: use iterative methods instead of QR
-    factorizations to find the initial point; requires `preprocess = false`.
+    factorizations to find the initial point; requires `preprocess = false`, and is
+    required if `A` is a linear operator that `syssolver` keeps, which only
+    `SymIndefIndirectSystemSolver` does.
   - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for estimating the ranks of
     the QR factorizations used in preprocessing and finding the initial point.
   - `tol_inconsistent::Real = init_tol_qr`: tolerance for detecting inconsistent
@@ -167,12 +159,6 @@ does not change. The values used are printed above the iteration log.
   - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
     solver for the search directions; the `QRChol` system solvers require
     `preprocess`.
-  - `use_dense_model::Union{Bool, Nothing} = nothing`: convert the constraint
-    matrices or linear operators `A` and `G` to dense matrices before
-    preprocessing; when `nothing`, this is done if `syssolver` is a
-    `QRCholDenseSystemSolver`; if `false`, `G` can still become dense because of
-    `reduce`, and linear operators require a `SymIndefIndirectSystemSolver`, without
-    `reduce` and, for an operator `A`, with `init_use_indirect`.
 """
 mutable struct Solver{T <: Real}
     # options (all fields before `status`), set by the constructor keyword arguments
@@ -188,14 +174,12 @@ mutable struct Solver{T <: Real}
     tol_slow::T
     near_factor::T
     preprocess::Bool
-    reduce::BoolOrNothing
     rescale::Bool
     init_use_indirect::Bool
     init_tol_qr::T
     tol_inconsistent::T
     stepper::Stepper{T}
     syssolver::SystemSolver{T}
-    use_dense_model::BoolOrNothing
 
     # current status of the solver object and info
     status::Status
@@ -218,8 +202,6 @@ mutable struct Solver{T <: Real}
 
     # model to solve, after rescaling and preprocessing, and its preprocessing data
     model::Models.Model{T}
-    # values used for the options that can be `nothing`, kept until the next full setup
-    config::@NamedTuple{reduce::Bool, use_dense_model::Bool}
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
@@ -276,8 +258,6 @@ mutable struct Solver{T <: Real}
         tol_inconsistent::Real = init_tol_qr,
         stepper::Stepper{T} = CombinedStepper{T}(),
         syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}(),
-        reduce::BoolOrNothing = nothing,
-        use_dense_model::BoolOrNothing = nothing,
     ) where {T <: Real}
         if isnothing(default_tol_power)
             default_tol_power = (T <: LinearAlgebra.BlasReal ? 0.5 : 0.4)
@@ -321,14 +301,12 @@ mutable struct Solver{T <: Real}
         solver.tol_slow = tol_slow
         solver.near_factor = near_factor
         solver.preprocess = preprocess
-        solver.reduce = reduce
         solver.rescale = rescale
         solver.init_use_indirect = init_use_indirect
         solver.init_tol_qr = init_tol_qr
         solver.tol_inconsistent = tol_inconsistent
         solver.stepper = stepper
         solver.syssolver = syssolver
-        solver.use_dense_model = use_dense_model
         solver.status = NotLoaded
         solver.has_result = false
         check_options(solver)
@@ -339,7 +317,7 @@ end
 
 # check that the options are consistent; they can be changed after construction
 function check_options(solver::Solver{T}) where {T <: Real}
-    is_qrchol = solver.syssolver isa QRCholSystemSolver{T}
+    is_qrchol = eliminates_equalities(solver.syssolver)
 
     if solver.init_use_indirect && (solver.preprocess || is_qrchol)
         throw(
@@ -359,15 +337,6 @@ function check_options(solver::Solver{T}) where {T <: Real}
             ),
         )
     end
-    if solver.reduce === true && !solver.preprocess # TODO only need primal eq preprocessing
-        throw(
-            ArgumentError(
-                "`reduce = true` requires `preprocess = true`; otherwise set " *
-                "`reduce = false`",
-            ),
-        )
-    end
-
     if !(solver.near_factor >= 1)
         throw(
             ArgumentError("`near_factor` is $(solver.near_factor) but must be at least 1"),
@@ -390,30 +359,18 @@ function check_options(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# choose the options that are `nothing` from the system solver, and check that linear
-# operators in the data can be used with the options
-function resolve_options(solver::Solver{T}) where {T <: Real}
-    syssolver = solver.syssolver
-    reduce = something(solver.reduce, syssolver isa QRCholSystemSolver{T})
-    use_dense_model =
-        something(solver.use_dense_model, syssolver isa QRCholDenseSystemSolver{T})
-
-    is_operator(M) = !isa(M, Union{AbstractMatrix, UniformScaling})
-    (A_op, G_op) = (is_operator(solver.orig_model.A), is_operator(solver.orig_model.G))
-    can_use_operators =
-        syssolver isa SymIndefIndirectSystemSolver{T} &&
-        !reduce &&
-        (solver.init_use_indirect || !A_op)
-    if (A_op || G_op) && !use_dense_model && !can_use_operators
+# check that the options for the setup can be used with a linear operator `A` that is kept
+function check_operators(solver::Solver)
+    is_operator = !isa(solver.orig_model.A, Union{AbstractMatrix, UniformScaling})
+    if is_operator && keeps_operators(solver.syssolver) && !solver.init_use_indirect
         throw(
             ArgumentError(
-                "a linear operator `A` or `G` requires `use_dense_model = true`, or a " *
-                "`SymIndefIndirectSystemSolver` with `reduce = false` and, for an " *
-                "operator `A`, `init_use_indirect = true` and `preprocess = false`",
+                "a linear operator `A` with a `SymIndefIndirectSystemSolver` requires " *
+                "`init_use_indirect = true` and `preprocess = false`",
             ),
         )
     end
-    return (; reduce, use_dense_model)
+    return
 end
 
 # names of the options of `Solver`, which are its fields before `status`
@@ -481,10 +438,8 @@ function solve(solver::Solver{T}) where {T <: Real}
         return
     end
     check_options(solver)
+    check_operators(solver)
     reuse_setup = (init_status == Modified && solver.reuse_setup)
-    if !reuse_setup
-        solver.config = resolve_options(solver)
-    end
 
     setup_solver(solver)
     if reuse_setup
@@ -539,10 +494,9 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
             obj_offset = orig_model.obj_offset,
         )
     solver.result = Point(model)
-    use_dense_model = solver.config.use_dense_model
-    Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
+    Models.convert_operators!(model, keeps_operators(solver.syssolver)) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
-    Models.convert_matrices!(model, use_dense_model)
+    Models.convert_entries!(model)
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = solver.reduction = nothing
@@ -562,7 +516,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     can_update = solver.syssolver isa Union{QRCholSystemSolver{T}, SymIndefSystemSolver{T}}
     # nor does it check removed equalities again, whose consistency depends on b or c
     (n, p) = (length(solver.result.x), length(solver.result.y))
-    solver.config.reduce && (n -= p)
+    eliminates_equalities(solver.syssolver) && (n -= p)
     kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
     solver.reuse_setup = can_update && kept_all
     return
@@ -595,7 +549,7 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
 
     # the primal equalities go first if they are eliminated, which changes [A; G], and if G is
     # an operator, for which the initial x is found from the preprocessed A and b
-    if solver.config.reduce || !isa(solver.model.G, AbstractMatrix)
+    if eliminates_equalities(solver.syssolver) || !isa(solver.model.G, AbstractMatrix)
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
         solver.status == PrimalInconsistent && return
         init_y = update_primal_eq(solver, init_z)
@@ -879,6 +833,12 @@ include("steppers/common.jl")
 
 include("systemsolvers/common.jl")
 
+# whether the setup eliminates the primal equalities, for system solvers that need an empty A
+eliminates_equalities(::SystemSolver) = false
+
+# whether linear operators in the data are kept, or else converted to dense matrices
+keeps_operators(::SystemSolver) = false
+
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing
 
@@ -897,12 +857,10 @@ function print_header(stepper::Stepper, solver::Solver{T}) where {T}
     println()
     println("Hypatia v" * HYPATIA_VERSION)
     println()
-    (model, config) = (solver.model, solver.config)
+    model = solver.model
     @printf "Floating-point type: %s." string(T)
     println()
-    @printf "System solver: %s, with reduce = %s and use_dense_model = %s." solver_name(
-        solver.syssolver,
-    ) config.reduce config.use_dense_model
+    @printf "System solver: %s." solver_name(solver.syssolver)
     println()
     orig_model = solver.orig_model
     println("Problem with ", Models.describe_size(orig_model), ":")

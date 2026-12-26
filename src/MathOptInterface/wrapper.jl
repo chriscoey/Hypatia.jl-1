@@ -179,7 +179,7 @@ function MOI.copy_to(opt::Optimizer{T}, src::MOI.ModelLike) where {T <: Real}
         _con_IJV(IA, JA, VA, model_b, zeros_idxs, fi, idx_map)
         idx_map[ci] = MOI.ConstraintIndex{VAF{T}, MOI.Zeros}(length(zeros_idxs))
     end
-    model_A = dropzeros!(sparse(IA, JA, VA, length(model_b), n))
+    model_A = compact_matrix(sparse(IA, JA, VA, length(model_b), n))
 
     # conic constraints
     (IG, JG, VG) = (Int[], Int[], T[])
@@ -228,7 +228,7 @@ function MOI.copy_to(opt::Optimizer{T}, src::MOI.ModelLike) where {T <: Real}
         end
     end
 
-    model_G = dropzeros!(sparse(IG, JG, VG, length(model_h), n))
+    model_G = compact_matrix(sparse(IG, JG, VG, length(model_h), n))
     opt.moi_cone_idxs = moi_cone_idxs
     opt.moi_cones = moi_cones
 
@@ -245,6 +245,13 @@ function MOI.copy_to(opt::Optimizer{T}, src::MOI.ModelLike) where {T <: Real}
     Solvers.load(opt.solver, model)
 
     return idx_map
+end
+
+# the matrix in the form that takes less memory, sparse or dense
+function compact_matrix(M::SparseMatrixCSC)
+    dropzeros!(M)
+    sparse_size = sizeof(M.nzval) + sizeof(M.rowval) + sizeof(M.colptr)
+    return sparse_size < length(M) * Base.elsize(M.nzval) ? M : Matrix(M)
 end
 
 # statuses before a solve of the current model
