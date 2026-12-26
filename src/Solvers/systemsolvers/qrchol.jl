@@ -7,12 +7,10 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 
 #=
 QR+Cholesky linear system solver
-requires precomputed QR factorization of A'
 
-solves the 6x6 system in common.jl by first eliminating s, kap, and tau as for
-SymIndef in blocks.jl, then reducing the 3x3 symmetric indefinite system
-to a series of low-dimensional operations via a procedure similar to that
-described by S10.3 of
+the setup of the solver eliminates the primal equalities from the model with a QR factorization
+of A', so here A is empty. Solves the system in common.jl by first eliminating s, kap, and tau as
+for SymIndef in blocks.jl, then z, which leaves G' H G x = r, as described by S10.3 of
 http://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf
 
 TODO iterative refinement for 3x3 solution
@@ -51,33 +49,13 @@ function solve_subsystem3(
 ) where {T <: Real}
     model = solver.model
     copyto!(sol.vec, rhs.vec)
-    x = sol.x
-    y = sol.y
-    z = sol.z
+    (x, z) = (sol.x, sol.z)
 
-    copyto!(syssolver.QpbxGHbz, x)
-    mul!(syssolver.QpbxGHbz, model.G', z, true, true)
-
-    if !iszero(model.p)
-        lmul!(solver.Ap_fact.Q', syssolver.QpbxGHbz)
-        ldiv!(solver.Ap_fact.R', y)
-        @views copyto!(sol.vec[1:(model.p)], y)
-
-        if !isempty(syssolver.Q2div)
-            mul!(syssolver.GQ1x, syssolver.GQ1, y)
-            for (k, cone_k) in enumerate(model.cones)
-                block_hess_prod_k!(syssolver.HGQ1x_k, syssolver.GQ1x_k, k, cone_k)
-            end
-            mul!(syssolver.Q2div, syssolver.GQ2', syssolver.HGQ1x, -1, true)
-        end
+    if !isempty(x)
+        copyto!(syssolver.xGz, x)
+        mul!(syssolver.xGz, model.G', z, true, true)
+        ldiv!(x, syssolver.fact, syssolver.xGz)
     end
-
-    if !isempty(syssolver.Q2div)
-        @views x_sub2 = sol.vec[(model.p + 1):(model.n)]
-        ldiv!(x_sub2, syssolver.fact, syssolver.Q2div)
-    end
-
-    iszero(model.p) || lmul!(solver.Ap_fact.Q, x)
 
     mul!(syssolver.Gx, model.G, x)
     for (k, cone_k) in enumerate(model.cones)
@@ -85,12 +63,6 @@ function solve_subsystem3(
     end
 
     axpby!(true, syssolver.HGx, -1, z)
-
-    if !iszero(model.p)
-        copyto!(y, syssolver.Q1pbxGHbz)
-        mul!(y, syssolver.GQ1', syssolver.HGx, -1, true)
-        ldiv!(solver.Ap_fact.R, y)
-    end
 
     return sol
 end
@@ -139,22 +111,14 @@ mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
     rhs_const::Point{T}
 
     use_sqrt_hess_cones::Vector{Bool}
-    GQ1::AbstractMatrix{T}
-    GQ2::AbstractMatrix{T}
-    QpbxGHbz::Vector{T}
-    Q1pbxGHbz::SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
-    Q2div::SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
-    GQ1x::Vector{T}
-    HGQ1x::Vector{T}
-    HGQ2::Matrix{T}
+    HG::Matrix{T}
+    xGz::Vector{T}
     Gx::Vector{T}
     HGx::Vector{T}
-    HGQ1x_k::Vector{BlockView{T}}
-    GQ1x_k::Vector{BlockView{T}}
-    HGQ2_k::Vector{BlockView{T}}
-    GQ2_k::Vector
-    HGx_k::Vector{BlockView{T}}
+    G_k::Vector{BlockView{T}}
+    HG_k::Vector{BlockView{T}}
     Gx_k::Vector{BlockView{T}}
+    HGx_k::Vector{BlockView{T}}
 
     function QRCholDenseSystemSolver{T}() where {T <: Real}
         syssolver = new{T}()
@@ -164,36 +128,24 @@ end
 
 function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T <: Real}
     model = solver.model
-    (n, p, q) = (model.n, model.p, model.q)
-    nmp = n - p
+    (n, q) = (model.n, model.q)
     cone_idxs = model.cone_idxs
+    @assert iszero(model.p)
 
-    syssolver.lhs_sub = Symmetric(zeros(T, nmp, nmp), :U)
+    syssolver.lhs_sub = Symmetric(zeros(T, n, n), :U)
     syssolver.lhs_sub_fact = zero(syssolver.lhs_sub)
 
     syssolver.use_sqrt_hess_cones = falses(length(cone_idxs))
-
-    GQ = (iszero(p) ? model.G : mul_G_Q(model.G, solver.Ap_fact.Q))
-
-    syssolver.GQ2 = (iszero(p) ? GQ : GQ[:, (p + 1):end])
-    syssolver.HGQ2 = zeros(T, q, nmp)
-    syssolver.QpbxGHbz = zeros(T, n)
-    syssolver.Q2div = view(syssolver.QpbxGHbz, (p + 1):n)
+    # products of the Hessians with a dense matrix are faster, whatever the density
+    G = convert(Matrix{T}, model.G)
+    syssolver.HG = zeros(T, q, n)
+    syssolver.xGz = zeros(T, n)
     syssolver.Gx = zeros(T, q)
     syssolver.HGx = zeros(T, q)
-    syssolver.HGQ2_k = [view(syssolver.HGQ2, idxs, :) for idxs in cone_idxs]
-    syssolver.GQ2_k = [view(syssolver.GQ2, idxs, :) for idxs in cone_idxs]
-    syssolver.HGx_k = [view(syssolver.HGx, idxs, :) for idxs in cone_idxs]
+    syssolver.G_k = [view(G, idxs, :) for idxs in cone_idxs]
+    syssolver.HG_k = [view(syssolver.HG, idxs, :) for idxs in cone_idxs]
     syssolver.Gx_k = [view(syssolver.Gx, idxs, :) for idxs in cone_idxs]
-
-    if !iszero(p)
-        syssolver.GQ1 = GQ[:, 1:p]
-        syssolver.Q1pbxGHbz = view(syssolver.QpbxGHbz, 1:p)
-        syssolver.GQ1x = zeros(T, q)
-        syssolver.HGQ1x = zeros(T, q)
-        syssolver.HGQ1x_k = [view(syssolver.HGQ1x, idxs, :) for idxs in cone_idxs]
-        syssolver.GQ1x_k = [view(syssolver.GQ1x, idxs, :) for idxs in cone_idxs]
-    end
+    syssolver.HGx_k = [view(syssolver.HGx, idxs, :) for idxs in cone_idxs]
 
     setup_point_sub(syssolver, model)
 
@@ -207,7 +159,7 @@ function update_lhs(
     model = solver.model
 
     # update LHS and factorization
-    if !isempty(syssolver.Q2div)
+    if !iszero(model.n)
         update_lhs_fact(syssolver, solver) || return false
     end
 
@@ -230,13 +182,12 @@ function update_lhs_fact(
     lhs = syssolver.lhs_sub.data
     cones = model.cones
     use_sqrt_hess_cones = syssolver.use_sqrt_hess_cones
-    HGQ2 = syssolver.HGQ2
-    GQ2_k = syssolver.GQ2_k
-    HGQ2_k = syssolver.HGQ2_k
+    HG = syssolver.HG
+    G_k = syssolver.G_k
+    HG_k = syssolver.HG_k
 
-    nmp = size(lhs, 1)
     @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] = Cones.use_sqrt_hess_oracles(nmp, cones[k])
+        use_sqrt_hess_cones[k] = Cones.use_sqrt_hess_oracles(model.n, cones[k])
     end
 
     # sqrt cones
@@ -245,9 +196,9 @@ function update_lhs_fact(
         @inbounds for k in eachindex(cones)
             use_sqrt_hess_cones[k] || continue
             cone_k = cones[k]
-            arr_k = GQ2_k[k]
+            arr_k = G_k[k]
             q_k = length(model.cone_idxs[k])
-            @views prod_k = HGQ2[idx:(idx + q_k - 1), :]
+            @views prod_k = HG[idx:(idx + q_k - 1), :]
             if Cones.use_dual_barrier(cone_k)
                 Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
             else
@@ -255,7 +206,7 @@ function update_lhs_fact(
             end
             idx += q_k
         end
-        @views outer_prod!(HGQ2[1:(idx - 1), :], lhs, true, false)
+        @views outer_prod!(HG[1:(idx - 1), :], lhs, true, false)
     else
         fill!(lhs, 0)
     end
@@ -263,8 +214,8 @@ function update_lhs_fact(
     # not sqrt cones
     @inbounds for k in eachindex(cones)
         use_sqrt_hess_cones[k] && continue
-        arr_k = GQ2_k[k]
-        prod_k = HGQ2_k[k]
+        arr_k = G_k[k]
+        prod_k = HG_k[k]
         block_hess_prod!(prod_k, arr_k, cones[k])
         mul!(lhs, arr_k', prod_k, true, true)
     end
