@@ -74,10 +74,10 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     if is_dual
         # A*x = -yrhs has no residual, as if the equalities were eliminated
         rows = (iszero(p) ? nothing : p .+ (1:q))
-        syssolver.space = NullSpace(-[A; G], rows)
+        syssolver.space = NullSpace(-[A; G], rows; check = !solver.preprocess)
         syssolver.L = [spzeros(T, q, p) -sparse(one(T) * I, q, q)]
     else
-        syssolver.space = NullSpace(A')
+        syssolver.space = NullSpace(A'; check = !solver.preprocess)
         syssolver.L = G
     end
     B = syssolver.B = Matrix{T}(syssolver.L * syssolver.space.N)
@@ -100,7 +100,7 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.sol_sub = Point(model)
     syssolver.sol_const = Point(model)
     syssolver.rhs_const = Point(model)
-    set_point_sub_rhs(syssolver, model)
+    set_vectors(syssolver, model)
     return syssolver
 end
 
