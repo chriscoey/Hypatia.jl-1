@@ -13,7 +13,8 @@ else
     const Cache = Hypatia.CHOLMODSymCache{Float64}
 end
 (shift, from) = split(VARIANT, "_")
-@eval Hypatia.diag_min(::$Cache) = $(shift == "noshift" ? 0.0 : sqrt(eps()))
+shift == "noshift" && @eval Hypatia.diag_min(::$Cache) = 0.0
+println("RES # shift ", Hypatia.diag_min(Cache()))
 if shift == "shiftxy"
     @eval S shift_diag!(::Sparse{T}, ::BlockSystem{T}) where {T <: Real} = nothing
 end
