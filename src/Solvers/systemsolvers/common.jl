@@ -23,6 +23,7 @@ each system solver has methods for
 - update_lhs: factorize the system at the current point, and return whether that succeeded,
   which does not mean that the factors are finite
 - solve_system: solve for a right-hand side, after update_lhs succeeded
+- modify_vectors: change c, b, and h to those of a model with the same matrices and cones
 =#
 
 # calculate residual on 6x6 linear system
@@ -157,7 +158,7 @@ function setup_point_sub(
     syssolver.rhs_sub = point_sub(model, false)
     syssolver.sol_const = point_sub(model, false)
     syssolver.rhs_const = Point(model)
-    set_point_sub_rhs(syssolver, model)
+    set_vectors(syssolver, model)
     return
 end
 
@@ -173,7 +174,14 @@ function point_sub(model::Models.Model{T}, has_tau::Bool) where {T <: Real}
     return point
 end
 
-function set_point_sub_rhs(
+modify_vectors(syssolver::SystemSolver, solver::Solver) = load(syssolver, solver)
+
+# only the right-hand side for tau has these vectors
+function modify_vectors(syssolver::ElimTauSystemSolver, solver::Solver)
+    return set_vectors(syssolver, solver.model)
+end
+
+function set_vectors(
     syssolver::ElimTauSystemSolver{T},
     model::Models.Model{T},
 ) where {T <: Real}
