@@ -235,6 +235,7 @@ end
 mutable struct Sparse{T <: Real} <: BlockSolver{T}
     fact_cache::Union{SparseNonSymCache{T}, SparseSymCache{T}}
     lhs::SparseMatrixCSC{T}
+    shifts::Vector{T} # sizes of the shifts of the diagonal
     tau_idx::Int
     function Sparse{T}(
         is_symmetric::Bool;
@@ -266,13 +267,16 @@ function load(solver::Sparse{T}, system::BlockSystem{T}) where {T <: Real}
             append!.(triplets, (I_b, J_b, V_b))
         end
     end
+    num_data = length(triplets[1])
     for block in system.cone_blocks
         @assert block.mat isa UniformScaling
         add_pattern!(triplets, block, block.cone, system.is_symmetric)
     end
-    for (idxs, sgn) in system.diag_signs
-        vals = fill(sgn * T(diag_min(solver.fact_cache)), length(idxs))
-        append!.(triplets, (idxs, idxs, vals))
+    if system.is_symmetric
+        solver.shifts = diag_shifts(solver.fact_cache, triplets, num_data, system.dim)
+        for (idxs, sgn) in system.diag_signs
+            append!.(triplets, (idxs, idxs, sgn * solver.shifts[idxs]))
+        end
     end
     if !isnothing(system.tau_entry)
         push!.(triplets, (system.tau_entry..., one(T)))
@@ -285,6 +289,22 @@ function load(solver::Sparse{T}, system::BlockSystem{T}) where {T <: Real}
         solver.tau_idx = idxs[findfirst(i -> lhs.rowval[i] == row, idxs)]
     end
     return
+end
+
+# Sizes of the shifts of the diagonal. Eliminating variables whose pivots are only their shift δ changes
+# the diagonal entry of a row g of the data by about norm(g)²/δ, with rounding errors of about ε times
+# this. They must be smaller than the shift of the row, which needs more than δ if the row has thousands
+# of entries. The same holds for the columns
+function diag_shifts(cache, (Is, Js, Vs), num_data::Int, dim::Int)
+    T = eltype(Vs)
+    shift = T(diag_min(cache))
+    iszero(shift) && return zeros(T, dim)
+    sq_norms = zeros(T, dim)
+    for k in 1:num_data
+        sq_norms[Is[k]] += abs2(Vs[k])
+        sq_norms[Js[k]] += abs2(Vs[k])
+    end
+    return max.(shift, 16 * eps(T) / shift * sq_norms)
 end
 
 # separate so that the cone has a concrete type
@@ -312,7 +332,25 @@ function update(solver::Sparse{T}, system::BlockSystem{T}, tau_val::T) where {T 
     for block in system.cone_blocks
         set_block!(solver.lhs, block, block.cone)
     end
+    system.is_symmetric && shift_diag!(solver, system)
     isnothing(system.tau_entry) || (solver.lhs.nzval[solver.tau_idx] = tau_val)
+    return
+end
+
+# Shift the diagonals of the cone blocks too, away from zero. If the shifts are positive, then the matrix
+# is quasidefinite, so in exact arithmetic it has an LDL' factorization for every symmetric permutation,
+# and no pivot is smaller than the shift of its diagonal entry. The relative shift is for the rounding
+# errors of a block with large entries, in which the absolute shift can be lost
+function shift_diag!(solver::Sparse{T}, system::BlockSystem{T}) where {T <: Real}
+    (; lhs, shifts) = solver
+    for (; cols, sgn) in system.cone_blocks
+        # the first column has one entry if the block is diagonal, and one for each row if it is full
+        rel_shift = length(nzrange(lhs, first(cols))) * eps(T)
+        for col in cols
+            idx = lhs.colptr[col] # the diagonal is the first entry of the lower triangle
+            lhs.nzval[idx] += rel_shift * lhs.nzval[idx] + sgn * shifts[col]
+        end
+    end
     return
 end
 
@@ -519,4 +557,28 @@ function solve_subsystem3(
     rhs_sub.z .*= -1
     solve_blocks(syssolver.block_solver, sol.vec, rhs_sub.vec)
     return sol
+end
+
+# The shifts, and a factorization without pivoting, leave a residual in the solved system. With
+# s = -G*x + h*tau - zrhs, the equation z + H*s = srhs of a cone would have this residual times H,
+# which is large near the boundary, so get s from the equations of the cones instead.
+function solve_s(
+    syssolver::SymIndefSparseSystemSolver,
+    model::Models.Model,
+    sol::Point,
+    rhs::Point,
+)
+    temp_k = syssolver.rhs_sub.z_views # not needed anymore
+    for (k, cone_k) in enumerate(model.cones)
+        is_hess_k = Cones.use_dual_barrier(cone_k)
+        solve_cone(
+            sol.s_views[k],
+            sol.z_views[k],
+            rhs.s_views[k],
+            temp_k[k],
+            cone_k,
+            is_hess_k,
+        )
+    end
+    return
 end
