@@ -289,6 +289,14 @@ end
             @test_throws "equality constraints are dependent" Solvers.solve(solver)
         end
 
+        # the initial x satisfies the equalities also without preprocessing
+        (A_1, b_1) = (ones(T, 1, 3), T[1])
+        model = Hypatia.Models.Model{T}(T[1, 2, 3], A_1, b_1, G, zeros(T, 3), cones)
+        solver = Solvers.Solver{T}(; verbose = false, preprocess = false, iter_limit = 0)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test A_1 * Solvers.get_x(solver) ≈ b_1 atol = test_tol(T)
+
         # x₁ and x₂ have columns that are zero up to the tolerance, and without them so is the
         # first row of A
         (A, G) = (T[3 3 0; 0 0 16] / 16, T[2 -2 0] / 16)
@@ -1169,6 +1177,12 @@ end
                 test_direction(A, G, cones, use_dual_form)
             end
         end
+        # a single nonzero that is small in its column is not a pivot
+        C = T[eps(T) 0; 1 1; 1 2; 3 1]
+        N = Solvers.NullSpace(C).N
+        @test norm(C' * N) <= 100 * eps(T)
+        @test N' * N ≈ I
+
         # no cones
         for n in (0, 2), use_dual_form in (false, true)
             A = T[3 1; 1 2][1:n, 1:n]

@@ -149,7 +149,9 @@ needed.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
   - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
-    solver for the search directions.
+    solver for the search directions. The default one factorizes the smaller of two
+    matrices, for the primal or the dual form of the system, unless its keyword
+    argument `use_dual_form` is `true` or `false`.
   - `use_dense_model::Union{Bool, Nothing} = nothing`: convert the constraint
     matrices or linear operators `A` and `G` to dense matrices before
     preprocessing; when `nothing`, this is done if `syssolver` is a
