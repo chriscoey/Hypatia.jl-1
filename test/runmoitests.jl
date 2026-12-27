@@ -11,6 +11,7 @@ run MOI tests
 
 using Test
 using LinearAlgebra
+using SparseArrays
 import MathOptInterface as MOI
 import LowRankOpt as LRO
 import Hypatia
@@ -451,18 +452,37 @@ end
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
     end
 
-    @testset "optimize again without the dense model option" begin
+    @testset "the loaded model is not modified" begin
         opt = Hypatia.Optimizer()
         MOI.set(opt, MOI.Silent(), true)
         MOI.copy_to(opt, first(lp_src()))
         G = opt.solver.orig_model.G
         MOI.optimize!(opt)
-        @test opt.solver.orig_model.G === G # the original model is not modified
-        @test opt.solver.model.G isa Matrix
-        MOI.set(opt, MOI.RawOptimizerAttribute("use_dense_model"), false)
-        MOI.optimize!(opt)
-        @test !(opt.solver.model.G isa Matrix)
+        @test opt.solver.orig_model.G === G
         @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+    end
+
+    @testset "the data are stored in the form that takes less memory" begin
+        # in bytes, the sparse form takes 8 + w for a nonzero and 2 w for the column pointers of
+        # one column, and the dense form 8 for an entry; both take the same with same_nz nonzeros
+        w = sizeof(Int)
+        same_nz = div(8 * 100 - 2 * w, 8 + w)
+        for (nz, is_sparse) in ((same_nz - 1, true), (same_nz, false))
+            src = MOI.Utilities.Model{Float64}()
+            x = MOI.add_variable(src)
+            terms = [MOI.VectorAffineTerm(i, MOI.ScalarAffineTerm(1.0, x)) for i in 1:nz]
+            for set in (MOI.Zeros(100), MOI.Nonnegatives(100))
+                rhs = [Float64(-(i <= nz)) for i in 1:100]
+                MOI.add_constraint(src, MOI.VectorAffineFunction(terms, rhs), set)
+            end
+            opt = Hypatia.Optimizer(verbose = false)
+            MOI.copy_to(opt, src)
+            (; A, G) = opt.solver.orig_model
+            @test size(A) == size(G) == (100, 1)
+            @test issparse(A) == issparse(G) == is_sparse
+            MOI.optimize!(opt)
+            @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+        end
     end
 
     @testset "options are checked before solving" begin

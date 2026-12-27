@@ -79,12 +79,11 @@ function NullSpace(
     )
 end
 
-# QR factorization of M, or an error if a column of M is dependent on the columns before it, up to
-# rounding errors
+# QR factorization of M, or an error if its columns are dependent up to rounding errors
 function qr_independent!(M::Matrix{T}) where {T <: Real}
     norms = norm.(eachcol(M))
     fact = (size(M, 1) < size(M, 2) ? nothing : qr!(M))
-    if isnothing(fact) || any(abs.(diag(fact.R)) .<= 10 * eps(T) * norms)
+    if isnothing(fact) || is_dependent(fact.R, norms)
         error(
             "some equality constraints are dependent, up to rounding errors; use " *
             "`preprocess = true`, a larger `init_tol_qr`, or a `syssolver` other than " *
@@ -92,6 +91,16 @@ function qr_independent!(M::Matrix{T}) where {T <: Real}
         )
     end
     return fact
+end
+
+# whether the columns of Q*R, which have the given norms, are dependent up to rounding errors. If they
+# are scaled to norm 1, then a change of size 1/|R⁻¹| makes them dependent. The entries on the
+# diagonal of R can all be much larger than this, because the QR factorization has no pivoting
+function is_dependent(R::Matrix{T}, norms::Vector{T}) where {T <: Real}
+    isempty(norms) && return false
+    any(iszero, norms) && return true
+    R_scaled = UpperTriangular(R ./ norms')
+    return opnorm(R_scaled, 1) <= 10 * eps(T) * cond(R_scaled, 1)
 end
 
 # rows with only one nonzero that is not small in its column, at most one for each column
