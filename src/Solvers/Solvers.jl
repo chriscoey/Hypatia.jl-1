@@ -22,6 +22,7 @@ import Hypatia.Models
 import Hypatia.SparseNonSymCache
 import Hypatia.USE_GPL_LIBS
 import Hypatia.SparseSymCache
+import Hypatia.fact_ops
 import Hypatia.diag_min
 import Hypatia.update_fact
 import Hypatia.inv_prod
@@ -149,11 +150,13 @@ needed.
     magnitude of its entry of `b` or `c` if that exceeds 1.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
-  - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
-    solver for the search directions. The default one factorizes the smaller of two
-    matrices, for the primal or the dual form of the system, unless its keyword
-    argument `use_dual_form` is `true` or `false`. The `QRChol` and `Dense` system
-    solvers work with dense matrices.
+  - `syssolver::Union{Nothing, SystemSolver{T}} = nothing`: linear system solver for
+    the search directions. The default is to use `QRCholDenseSystemSolver{T}()`, or
+    `SymIndefSparseSystemSolver{T}()` if its factorizations are expected to be much
+    faster. The `QRChol` and `Dense` system solvers work with dense matrices.
+    `QRCholDenseSystemSolver` factorizes the smaller of two matrices, for the primal or
+    the dual form of the system, unless its keyword argument `use_dual_form` is `true`
+    or `false`.
 """
 mutable struct Solver{T <: Real}
     # options (all fields before `status`), set by the constructor keyword arguments
@@ -173,7 +176,7 @@ mutable struct Solver{T <: Real}
     init_tol_qr::T
     tol_inconsistent::T
     stepper::Stepper{T}
-    syssolver::SystemSolver{T}
+    syssolver::Union{Nothing, SystemSolver{T}}
 
     # current status of the solver object and info
     status::Status
@@ -197,6 +200,7 @@ mutable struct Solver{T <: Real}
     # model to solve, after rescaling and preprocessing, and how it was obtained
     model::Models.Model{T}
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
+    used_syssolver::SystemSolver{T} # the option `syssolver`, or chosen if that is nothing
     scaling::Union{Nothing, Scaling{T}} # nothing if the model was not rescaled
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
@@ -246,7 +250,7 @@ mutable struct Solver{T <: Real}
         init_tol_qr::Real = 1000 * eps(T),
         tol_inconsistent::Real = init_tol_qr,
         stepper::Stepper{T} = CombinedStepper{T}(),
-        syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}(),
+        syssolver::Union{Nothing, SystemSolver{T}} = nothing,
     ) where {T <: Real}
         if isnothing(default_tol_power)
             default_tol_power = (T <: LinearAlgebra.BlasReal ? 0.5 : 0.4)
@@ -425,7 +429,7 @@ function solve(solver::Solver{T}) where {T <: Real}
         )
     end
 
-    free_memory(solver.syssolver)
+    free_memory(solver.used_syssolver)
     flush(stdout)
     return
 end
@@ -456,6 +460,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
         end
     end
     Models.convert_entries!(model)
+    solver.used_syssolver = @something(solver.syssolver, choose_syssolver(model))
 
     solver.time_inity = @elapsed begin
         solver.y_keep_idxs = 1:model.p
@@ -469,7 +474,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.status == SolveCalled || return
 
     initialize_point(solver)
-    solver.time_loadsys = @elapsed load(solver.syssolver, solver)
+    solver.time_loadsys = @elapsed load(solver.used_syssolver, solver)
 
     solver.x_residual = zero(model.c)
     solver.y_residual = zero(model.b)
@@ -489,7 +494,7 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     isnothing(solver.scaling) || scale_vectors!(model, solver.scaling)
 
     initialize_point(solver)
-    modify_vectors(solver.syssolver, solver)
+    modify_vectors(solver.used_syssolver, solver)
     return
 end
 
@@ -757,7 +762,7 @@ include("steppers/common.jl")
 include("systemsolvers/common.jl")
 
 # whether linear operators in the data are kept, or else converted to dense matrices
-keeps_operators(::SystemSolver) = false
+keeps_operators(::Union{Nothing, SystemSolver}) = false
 
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing
@@ -780,7 +785,7 @@ function print_header(stepper::Stepper, solver::Solver{T}) where {T}
     model = solver.model
     @printf "Floating-point type: %s." string(T)
     println()
-    @printf "System solver: %s." solver_name(solver.syssolver)
+    @printf "System solver: %s." solver_name(solver.used_syssolver)
     println()
     orig_model = solver.orig_model
     println("Problem with ", Models.describe_size(orig_model), ":")
