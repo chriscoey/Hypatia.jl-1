@@ -66,7 +66,7 @@ function independent_equalities(
     is_sparse =
         USE_GPL_LIBS &&
         T <: Float64 &&
-        uses_sparse(solver.syssolver) &&
+        uses_sparse(solver.used_syssolver) &&
         any(M -> issparse(M) || M isa Diagonal, Ms)
     # a sparse M'M, or its factor, can have far more nonzeros than M and its QR factorization
     if !is_sparse
