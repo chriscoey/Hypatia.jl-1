@@ -153,7 +153,7 @@ end
         @test occursin("after 1 iteration and", log)
     end
 
-    @testset "sparse rescaling $T" for T in all_reals
+    @testset "scaling, sparse and dense data, $T" for T in all_reals
         c = T[0, -16, 0, 0]
         b = T[0, -4, 0]
         h = T[0, -1, 0, -4, 0, 0, -256]
@@ -164,14 +164,25 @@ end
         cones = [Cones.Nonnegative{T}(2), Cones.EpiNormEucl{T}(3), Cones.EpiNormEucl{T}(2)]
         minscale = sqrt(sqrt(eps(T)))
         for (Am, Gm) in ((A, G), (Matrix(A), G), (A, Matrix(G)))
-            solver = Solvers.Solver{T}(verbose = false)
-            model = solver.model = Hypatia.Models.Model{T}(c, Am, b, Gm, h, cones)
-            @test Solvers.rescale_data(solver)
-            @test solver.c_scale == T[4, 4, 8, minscale]
-            @test solver.b_scale == T[4, 2, minscale]
-            @test solver.h_scale == T[2, 1, 8, 8, 8, 16, 16]
-            @test model.A == Diagonal(solver.b_scale) \ (A / Diagonal(solver.c_scale))
-            @test model.G == Diagonal(solver.h_scale) \ (G / Diagonal(solver.c_scale))
+            model = Hypatia.Models.Model{T}(c, Am, b, Gm, h, cones)
+            scaling = Solvers.Scaling(model)
+            @test scaling.x == T[4, 4, 8, minscale]
+            @test scaling.y == T[4, 2, minscale]
+            @test scaling.z == T[2, 1, 8, 8, 8, 16, 16]
+            Solvers.scale_matrices!(model, scaling)
+            Solvers.scale_vectors!(model, scaling)
+            (X, Y, Z) = Diagonal.((scaling.x, scaling.y, scaling.z))
+            @test (model.A, model.G) == (Y \ A / X, Z \ G / X)
+            @test (model.c, model.b, model.h) == (X \ c, Y \ b, Z \ h)
+            # the powers of 2 other than minscale have no rounding
+            point = Solvers.Point(model)
+            point.vec .= 1
+            point.x .= diag(X)
+            point.y .= diag(Y)
+            point.z .= diag(Z)
+            point.s .= inv.(diag(Z))
+            Solvers.unscale!(point, scaling)
+            @test point.vec ≈ ones(T, length(point.vec))
         end
     end
 
@@ -179,22 +190,18 @@ end
         # the square root of an entry beyond floatmax(Float32) is representable
         T = Float32
         for G in (sparse(fill(-1e40, 1, 1)), Matrix{Real}(fill(-1e40, 1, 1)), -1e40 * I)
-            solver = Solvers.Solver{T}(verbose = false)
             cones = [Cones.Nonnegative{T}(1)]
-            solver.model =
-                Hypatia.Models.Model{T}(T[0], zeros(T, 0, 1), T[], G, T[0], cones)
-            Hypatia.Models.convert_operators!(solver.model, false)
-            @test Solvers.rescale_data(solver)
-            @test solver.c_scale == solver.h_scale == T[1e20]
+            model = Hypatia.Models.Model{T}(T[0], zeros(T, 0, 1), T[], G, T[0], cones)
+            Hypatia.Models.convert_operators!(model, true)
+            scaling = Solvers.Scaling(model)
+            @test scaling.x == scaling.z == T[1e20]
         end
         # the absolute value of typemin(Int32) is not an Int32
         for G in (sparse(fill(typemin(Int32), 1, 1)), fill(typemin(Int32), 1, 1))
-            solver = Solvers.Solver{T}(verbose = false)
             cones = [Cones.Nonnegative{T}(1)]
-            solver.model =
-                Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], G, T[-1], cones)
-            @test Solvers.rescale_data(solver)
-            @test solver.c_scale == solver.h_scale == T[sqrt(T(2)^31)]
+            model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], G, T[-1], cones)
+            scaling = Solvers.Scaling(model)
+            @test scaling.x == scaling.z == T[sqrt(T(2)^31)]
         end
         # the entries have type T after rescaling
         for G in (sparse(fill(-1e40, 1, 1)), fill(-1e40, 1, 1), -1e40 * I),
@@ -784,7 +791,7 @@ end
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ opt_val atol = 1e-6
-            isempty(options) && @test solver.used_rescaling == rescale
+            isempty(options) && @test isnothing(solver.scaling) == !rescale
 
             # solve again after modifying the model
             Solvers.modify_h(solver, T[1, 1])
