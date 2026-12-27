@@ -797,13 +797,14 @@ end
             end
         end
 
-        @testset "singular sparse matrix after the shift" begin
-            for (cache, shift) in (
-                (Hypatia.UMFPACKNonSymCache{Float64}(), sqrt(eps())),
-                (Hypatia.CHOLMODSymCache{Float64}(), 1e-4),
+        @testset "failed sparse factorization" begin
+            for (cache, d) in (
+                # singular after the shift of the diagonal too
+                (Hypatia.UMFPACKNonSymCache{Float64}(), -sqrt(eps())),
+                (Hypatia.CHOLMODSymCache{Float64}(), -1.0),
             )
-                @test !Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [0, -shift]))
-                @test Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [1, -shift]))
+                @test !Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [0, d]))
+                @test Hypatia.update_fact(cache, sparse([1, 2], [1, 2], [1, d]))
             end
         end
     end
@@ -943,6 +944,93 @@ end
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ 0 atol = 1e-6
+        end
+    end
+
+    if Hypatia.USE_GPL_LIBS
+        @testset "cone equations, dual barrier $use_dual" for use_dual in (false, true)
+            # near the boundary, the Hessians are about 1e7
+            T = Float64
+            del = 1e-7
+            cones = Cone{T}[
+                Cones.Nonnegative{T}(2),
+                Cones.EpiNormInf{T, T}(3, use_dual = use_dual),
+            ]
+            A = sparse(T[1 1 1 0])
+            G = sparse(T[-1 0 0 0; 0 -1 0 0; 0 0 -1 0; 0 0 0 -1; 0 1 0 0])
+            model = Hypatia.Models.Model{T}(T[1, 2, 3, 1], A, T[2], G, zeros(T, 5), cones)
+            syssolver = Solvers.SymIndefSparseSystemSolver{T}()
+            solver = Solvers.Solver{T}(;
+                verbose = false,
+                iter_limit = 0,
+                rescale = false,
+                syssolver,
+            )
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            (; point, stepper) = solver
+            point.s .= [1, del, 1, 1 - del, 0]
+            point.z .= [del, 1, 1, del - 1, 0]
+            solver.mu = del
+            for (cone, s_k, z_k) in zip(solver.model.cones, point.s_views, point.z_views)
+                primal_k = (Cones.use_dual_barrier(cone) ? z_k : s_k)
+                Cones.load_point(cone, primal_k, inv(sqrt(del)))
+                Cones.reset_data(cone)
+                @test Cones.is_feas(cone)
+                Cones.grad(cone)
+            end
+            @test Solvers.update_lhs(syssolver, solver)
+            (; dir, rhs, temp) = stepper
+            rhs.vec .= [cospi(T(i^2) / 7 + T(i) / 5) for i in eachindex(rhs.vec)]
+            Solvers.solve_system(syssolver, solver, dir, rhs)
+            Solvers.apply_lhs(stepper, solver)
+            @test temp.s ≈ rhs.s atol = 1e-5
+            @test temp.vec ≈ rhs.vec atol = 2e-6 * norm(dir.vec) # the shift is 1e-6
+        end
+
+        @testset "nearly singular matrices" begin
+            T = Float64
+            for (G, cones, points) in (
+                # inverse Hessians that are singular after rounding, and whose columns are eliminated
+                # before the one of the variable, which has more nonzeros
+                (
+                    sparse(repeat(T[-1; 0;;], 3)),
+                    [Cones.EpiNormEucl{T}(2) for _ in 1:3],
+                    fill(T[2 ^ 18, 2 ^ 18 - 2.0 ^ -16], 3),
+                ),
+                # two equal rows with tiny inverse Hessians, which are eliminated after the variables
+                (
+                    sparse([ones(T, 2, 1000); -I]),
+                    [Cones.Nonnegative{T}(2), Cones.Nonnegative{T}(1000)],
+                    [fill(2.0 ^ -14, 2), fill(2.0 ^ 14, 1000)],
+                ),
+            )
+                (q, n) = size(G)
+                model = Hypatia.Models.Model{T}(
+                    ones(T, n),
+                    spzeros(T, 0, n),
+                    T[],
+                    G,
+                    zeros(T, q),
+                    Cone{T}[cones...],
+                )
+                syssolver = Solvers.SymIndefSparseSystemSolver{T}()
+                solver = Solvers.Solver{T}(;
+                    verbose = false,
+                    iter_limit = 0,
+                    rescale = false,
+                    syssolver,
+                )
+                Solvers.load(solver, model)
+                Solvers.solve(solver)
+                for (cone, point) in zip(solver.model.cones, points)
+                    Cones.load_point(cone, point)
+                    Cones.reset_data(cone)
+                    @test Cones.is_feas(cone)
+                    Cones.grad(cone)
+                end
+                @test Solvers.update_lhs(syssolver, solver)
+            end
         end
     end
 
@@ -1275,10 +1363,17 @@ end
                     sparse = Matrix(
                         get_lhs(Solvers.BlockSystemSolver{T, elim, Solvers.Sparse{T}}()),
                     )
-                    # the symmetric one has a diagonal perturbation in the x and y blocks
-                    is_symmetric &&
-                        (sparse[diagind(sparse)[1:(solver.model.n + solver.model.p)]] .= 0)
-                    @test sparse == (is_symmetric ? tril(dense) : dense)
+                    expected = (is_symmetric ? tril(dense) : copy(dense))
+                    if is_symmetric # the diagonal is shifted
+                        num_xy = solver.model.n + solver.model.p
+                        shifts =
+                            [i <= solver.model.n ? 1e-6 : -1e-6 for i in axes(dense, 1)]
+                        for idxs in solver.model.cone_idxs, i in num_xy .+ idxs
+                            shifts[i] += length(idxs) * eps(T) * dense[i, i]
+                        end
+                        expected[diagind(expected)] .+= shifts
+                    end
+                    @test sparse == expected
                 end
                 if is_symmetric # the direct solvers store only the lower triangle
                     indirect = get_lhs(Solvers.SymIndefIndirectSystemSolver{T}())
