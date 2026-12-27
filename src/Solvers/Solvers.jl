@@ -561,8 +561,8 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     end
 
     point = solver.point = Point(solver.model)
-    # move x to the nearest point with A x = b, because every step keeps this. It is accurate only to
-    # the tolerance of an iterative method if there is no QR factorization
+    # move x to the nearest point with A x = b, because every step keeps this. Without preprocessing,
+    # an iterative method does it, only to its tolerance
     (; A, b) = solver.model
     if !isempty(b)
         r = mul!(copy(b), A, init_x, -1, true)

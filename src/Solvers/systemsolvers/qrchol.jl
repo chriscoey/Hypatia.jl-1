@@ -9,7 +9,7 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 null space method for the system of SymIndef, with QR factorizations in the setup and a Cholesky
 factorization of a smaller positive definite matrix at each point
 
-with tau = 0, the system in common.jl is
+without the equation for tau, and with tau = 0 and kap eliminated, the system in common.jl is
 A'*y + G'*z = xrhs
 A*x = -yrhs
 G*x + s = -zrhs
@@ -77,8 +77,7 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
         syssolver.space = NullSpace(-[A; G], rows)
         syssolver.L = [spzeros(T, q, p) -sparse(one(T) * I, q, q)]
     else
-        # with hcat, also a matrix if A is the adjoint of a vector
-        syssolver.space = NullSpace(hcat(A'))
+        syssolver.space = NullSpace(A')
         syssolver.L = G
     end
     B = syssolver.B = Matrix{T}(syssolver.L * syssolver.space.N)

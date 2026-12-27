@@ -16,6 +16,7 @@ A'*y + G'*z + c*tau = xrhs
 (pr bar) z_k + mu*H_k*s_k = srhs_k
 (du bar) mu*H_k*z_k + s_k = srhs_k
 mu/(taubar^2)*tau + kap = kaprhs
+the Hessian oracles of the cones give mu*H_k, because the cones have the point divided by sqrt(mu)
 
 each system solver has methods for
 - load: set up for a model

@@ -816,9 +816,11 @@ end
         # a small shift of the diagonal suffices only if the matrix is singular up to rounding
         for (last_diag, is_near) in ((1 - eps(T), true), (T(1) / 2, false))
             M = Symmetric(T[1 1; 1 last_diag])
+            @test !issuccess(cholesky(M; check = false))
             fact = Hypatia.posdef_fact_copy!(zero(M), M)
             @test (fact isa Cholesky) == is_near
-            @test fact \ (M * T[1, 2]) ≈ T[1, 2] rtol = (is_near ? 2 : 100 * eps(T))
+            x = fact \ T[1, 2]
+            @test norm(M * x - T[1, 2]) <= 10 * eps(T) * norm(x)
         end
     end
 
@@ -890,7 +892,8 @@ end
     @testset "QRChol without rescaling, types of A and G" begin
         # minimize x₂ subject to x₂ ≥ 0, and x₁ = 1 unless A is empty
         T = Float64
-        As = [T[1 0], T[1, 0]', sparse(T[1 0]), sparse(Int32[1], Int32[1], T[1], 1, 2)]
+        As = [T[1 0], T[1, 0]', sparse(T[1 0]), sparse(T[1, 0])']
+        push!(As, sparse(Int32[1], Int32[1], T[1], 1, 2))
         Gs = [T[0 -1], sparse(T[0 -1]), T[0, -1]', -one(T) * I]
         for A in vcat(As, [zeros(T, 0, 2)]), G in Gs, preprocess in (true, false)
             q = (G isa UniformScaling ? 2 : 1)
@@ -1166,6 +1169,41 @@ end
                 test_direction(A, G, cones, use_dual_form)
             end
         end
+        # no cones
+        for n in (0, 2), use_dual_form in (false, true)
+            A = T[3 1; 1 2][1:n, 1:n]
+            test_direction(A, zeros(T, 0, n), Cone{T}[], use_dual_form)
+        end
+
+        # z is rounded to 1, for which the equation of the cone gives s = 0 instead of -1
+        point = T(2)^(div(precision(T), 2) + 1)
+        model = Hypatia.Models.Model{T}(
+            [1 / abs2(point)],
+            zeros(T, 0, 1),
+            T[],
+            T[-1;;],
+            T[0],
+            Cone{T}[Cones.Nonnegative{T}(1)],
+        )
+        syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form = true)
+        options = (; default_options..., syssolver, rescale = false, iter_limit = 0)
+        solver = Solvers.Solver{T}(; options...)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        cone = only(solver.model.cones)
+        Cones.load_point(cone, [point])
+        Cones.reset_data(cone)
+        @test Cones.is_feas(cone)
+        Cones.grad(cone)
+        (solver.mu, solver.point.tau[]) = (1, 1)
+        @test Solvers.update_lhs(syssolver, solver)
+        rhs = Solvers.Point(solver.model)
+        rhs.vec .= T[-1, 0, 1, 1, 0]
+        dir = solver.stepper.dir
+        Solvers.solve_system(syssolver, solver, dir, rhs)
+        @test dir.s ≈ [-1]
+        @test Solvers.apply_lhs(solver.stepper, solver).vec ≈ rhs.vec
+
         # well-conditioned, but the factors from an LU factorization with row pivoting are not
         n = 60
         G = T[i == j ? 1 : (i > j ? -T(1) / 2 : 0) for i in 1:(n + 1), j in 1:n]

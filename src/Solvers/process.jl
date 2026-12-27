@@ -284,12 +284,12 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
                     "is not supported by SparseArrays (or GPL libs are absent)",
                     maxlog = 1
                 )
-                qr!(Matrix(hcat(A')), ColumnNorm())
+                qr!(Matrix(A'), ColumnNorm())
             else
                 qr(sparse(A'), tol = solver.init_tol_qr)
             end
         else
-            qr!(Matrix(hcat(A')), ColumnNorm())
+            qr!(Matrix(A'), ColumnNorm())
         end
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 
@@ -309,12 +309,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     if Ap_rank < p
         # some dependent primal equalities, so check if they are consistent
-        # x_sub = Q * vcat((R' \ b_sub), zeros(n - Ap_rank))
-        x_sub = zeros(T, model.n)
-        @views x_sub1 = x_sub[1:Ap_rank]
-        @views copyto!(x_sub1, model.b[y_keep_idxs])
-        ldiv!(Ap_fact.R', x_sub1)
-        lmul!(Ap_fact.Q, x_sub)
+        x_sub = least_norm(Ap_fact, A, model.b[y_keep_idxs])
         residual_max = max_rel_residual((A,), (x_sub,), model.b, y_keep_idxs)
         if residual_max > solver.tol_inconsistent
             if solver.verbose
