@@ -151,7 +151,7 @@ function MOI.copy_to(opt::Optimizer{T}, src::MOI.ModelLike) where {T <: Real}
             opt.obj_sense == MOI.FEASIBILITY_SENSE && continue # no objective
             F = MOI.get(src, MOI.ObjectiveFunctionType())
             if !(F <: Union{VI, SAF{T}})
-                error("objective function type $F not supported")
+                throw(MOI.UnsupportedAttribute(attr))
             end
             obj = convert(SAF{T}, MOI.get(src, MOI.ObjectiveFunction{F}()))
             for t in obj.terms
