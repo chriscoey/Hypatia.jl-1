@@ -34,7 +34,7 @@ function get_directions(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real
     dir = stepper.dir
     best = stepper.refinement.best
 
-    solve_system(solver.syssolver, solver, dir, stepper.rhs)
+    solve_system(solver.used_syssolver, solver, dir, stepper.rhs)
     iszero(solver.max_ref_steps) && return true
     copyto!(best, dir.vec)
     res_norm = update_residual(stepper, solver)
@@ -82,7 +82,7 @@ function refine_direction(stepper::Stepper{T}, solver::Solver{T}) where {T <: Re
     @views for j in axes(Z, 2)
         (z, w) = (Z[:, j], W[:, j])
         copyto!(temp.vec, res)
-        solve_system(solver.syssolver, solver, dir, temp)
+        solve_system(solver.used_syssolver, solver, dir, temp)
         apply_lhs(stepper, solver)
         copyto!(z, dir.vec)
         copyto!(w, temp.vec)
