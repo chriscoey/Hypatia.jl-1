@@ -1,0 +1,22 @@
+name: OneOff
+on:
+  push:
+    branches: [scratch/ci-pardiso-1]
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add("Pardiso"); Pkg.instantiate(); Pkg.precompile()'
+      - name: Pardiso tests
+        continue-on-error: true
+        run: julia --project=examples test/runpardisotests.jl > pt.txt 2>&1; tail -40 pt.txt
+      - name: Compare
+        run: |
+          for v in shiftxy_G shiftall_cone noshift_G noshift_cone; do OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 VARIANT=$v julia --project=examples pardiso.jl > $v.txt 2>&1 & done; wait
+          for v in shiftxy_G shiftall_cone noshift_G noshift_cone; do echo "== $v"; grep "^RES\|ERROR" $v.txt | sed "s/^/$v /"; tail -3 $v.txt; done
