@@ -34,7 +34,6 @@ import Hypatia.outer_prod!
 import Hypatia.HYPATIA_VERSION
 
 const RealOrNothing = Union{Real, Nothing}
-const BoolOrNothing = Union{Bool, Nothing}
 
 include("point.jl")
 
@@ -137,15 +136,15 @@ needed.
     the solve stops early because of slow progress, a limit, or a numerical
     failure.
   - `preprocess::Bool = true`: remove dependent primal and dual equality
-    constraints and detect inconsistent ones before solving. If `false`, a
-    `QRCholDenseSystemSolver` needs independent equality constraints.
+    constraints and detect inconsistent ones before solving, which needs
+    factorizations of the matrices. Without it, and for linear operators, the
+    initial point is found by an iterative method. Without it, the default system
+    solver needs independent equality constraints.
   - `rescale::Bool = true`: rescale the rows and columns of the model data. A solve
     after modifying `c`, `b` or `h` can keep the scaling of the loaded model, so to
     change them by many orders of magnitude, load the changed model instead.
-  - `init_use_indirect::Bool = false`: use iterative methods instead of QR
-    factorizations to find the initial point; requires `preprocess = false`.
   - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for estimating the ranks of
-    the QR factorizations used in preprocessing and finding the initial point.
+    the QR factorizations used in preprocessing.
   - `tol_inconsistent::Real = init_tol_qr`: tolerance for detecting inconsistent
     equality constraints, on the residual of each dependent one relative to the
     magnitude of its entry of `b` or `c` if that exceeds 1.
@@ -154,13 +153,8 @@ needed.
   - `syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}()`: linear system
     solver for the search directions. The default one factorizes the smaller of two
     matrices, for the primal or the dual form of the system, unless its keyword
-    argument `use_dual_form` is `true` or `false`.
-  - `use_dense_model::Union{Bool, Nothing} = nothing`: convert the constraint
-    matrices or linear operators `A` and `G` to dense matrices before
-    preprocessing; when `nothing`, this is done if `syssolver` is a
-    `QRCholDenseSystemSolver` when the model is loaded; if `false`, linear operators
-    require a `SymIndefIndirectSystemSolver` and, for an operator `A`,
-    `init_use_indirect`.
+    argument `use_dual_form` is `true` or `false`. The `QRChol` and `Dense` system
+    solvers work with dense matrices.
 """
 mutable struct Solver{T <: Real}
     # options (all fields before `status`), set by the constructor keyword arguments
@@ -177,12 +171,10 @@ mutable struct Solver{T <: Real}
     near_factor::T
     preprocess::Bool
     rescale::Bool
-    init_use_indirect::Bool
     init_tol_qr::T
     tol_inconsistent::T
     stepper::Stepper{T}
     syssolver::SystemSolver{T}
-    use_dense_model::BoolOrNothing
 
     # current status of the solver object and info
     status::Status
@@ -191,8 +183,8 @@ mutable struct Solver{T <: Real}
 
     # helpful performance metrics for major subprocedures
     time_rescale::Float64 # rescale affine data
-    time_initx::Float64 # preprocess dual equalities and finding initial x point
-    time_inity::Float64 # preprocess primal equalities and finding initial y point
+    time_initx::Float64 # preprocess dual equalities and find the initial point
+    time_inity::Float64 # preprocess primal equalities
     time_loadsys::Float64 # initialize/load system solver
     time_upsys::Float64 # update LHS and factorization etc for directions solving
     time_upfact::Float64 # update inner factorization for directions solving only
@@ -203,15 +195,16 @@ mutable struct Solver{T <: Real}
     # loaded model, read during setup, which shares its cones with `model`
     orig_model::Models.Model{T}
 
-    # model to solve, after rescaling and preprocessing, and its preprocessing data
+    # model to solve, after rescaling and preprocessing, and how it was obtained
     model::Models.Model{T}
-    used_dense_model::Bool # the option, or chosen if that is `nothing`
-    scaling::Union{Nothing, Scaling{T}} # nothing if the model was not rescaled
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
+    scaling::Union{Nothing, Scaling{T}} # nothing if the model was not rescaled
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
-    Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
-    AG_fact::Union{Nothing, Factorization{T}} # QR of [A; G], if needed
+    # factorizations of A' and [A; G] from preprocessing, for the initial point, or nothing if there are
+    # none
+    A_fact::Union{Nothing, Factorization{T}}
+    AG_fact::Union{Nothing, Factorization{T}}
 
     # current iterate
     point::Point{T}
@@ -251,12 +244,10 @@ mutable struct Solver{T <: Real}
         near_factor::Real = 1000,
         preprocess::Bool = true,
         rescale::Bool = true,
-        init_use_indirect::Bool = false,
         init_tol_qr::Real = 1000 * eps(T),
         tol_inconsistent::Real = init_tol_qr,
         stepper::Stepper{T} = CombinedStepper{T}(),
         syssolver::SystemSolver{T} = QRCholDenseSystemSolver{T}(),
-        use_dense_model::BoolOrNothing = nothing,
     ) where {T <: Real}
         if isnothing(default_tol_power)
             default_tol_power = (T <: LinearAlgebra.BlasReal ? 0.5 : 0.4)
@@ -301,12 +292,10 @@ mutable struct Solver{T <: Real}
         solver.near_factor = near_factor
         solver.preprocess = preprocess
         solver.rescale = rescale
-        solver.init_use_indirect = init_use_indirect
         solver.init_tol_qr = init_tol_qr
         solver.tol_inconsistent = tol_inconsistent
         solver.stepper = stepper
         solver.syssolver = syssolver
-        solver.use_dense_model = use_dense_model
         reset_status(solver, NotLoaded)
         check_options(solver)
 
@@ -316,9 +305,6 @@ end
 
 # check that the options are consistent; they can be changed after construction
 function check_options(solver::Solver{T}) where {T <: Real}
-    if solver.init_use_indirect && solver.preprocess
-        throw(ArgumentError("`init_use_indirect = true` requires `preprocess = false`"))
-    end
     if !(solver.near_factor >= 1)
         throw(
             ArgumentError("`near_factor` is $(solver.near_factor) but must be at least 1"),
@@ -339,28 +325,6 @@ function check_options(solver::Solver{T}) where {T <: Real}
         tol >= 0 || throw(ArgumentError("`$name` is $tol but must be nonnegative"))
     end
     return
-end
-
-# whether to make A and G dense, after checking that the options allow linear operators
-function choose_dense_model(solver::Solver{T}) where {T <: Real}
-    syssolver = solver.syssolver
-    use_dense_model =
-        something(solver.use_dense_model, syssolver isa QRCholDenseSystemSolver{T})
-
-    is_operator(M) = !isa(M, Union{AbstractMatrix, UniformScaling})
-    (A_op, G_op) = (is_operator(solver.orig_model.A), is_operator(solver.orig_model.G))
-    can_use_operators =
-        syssolver isa SymIndefIndirectSystemSolver{T} && (solver.init_use_indirect || !A_op)
-    if (A_op || G_op) && !use_dense_model && !can_use_operators
-        throw(
-            ArgumentError(
-                "a linear operator `A` or `G` requires `use_dense_model = true`, or a " *
-                "`SymIndefIndirectSystemSolver` and, for an operator `A`, " *
-                "`init_use_indirect = true` and `preprocess = false`",
-            ),
-        )
-    end
-    return use_dense_model
 end
 
 # names of the options of `Solver`, which are its fields before `status`
@@ -440,9 +404,6 @@ function solve(solver::Solver{T}) where {T <: Real}
     end
     check_options(solver)
     reuse_setup = (init_status == Modified && solver.reuse_setup)
-    if !reuse_setup
-        solver.used_dense_model = choose_dense_model(solver)
-    end
 
     setup_solver(solver)
     if reuse_setup
@@ -453,7 +414,6 @@ function solve(solver::Solver{T}) where {T <: Real}
 
     stop_status = solver.status
     if stop_status == SolveCalled
-        initialize_point(solver)
         setup_stepping(solver)
         solver.verbose && print_header(solver.stepper, solver)
 
@@ -497,9 +457,8 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
             obj_offset = orig_model.obj_offset,
         )
     solver.result = Point(model)
-    use_dense_model = solver.used_dense_model
-    Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
-    solver.scaling = nothing
+    Models.convert_operators!(model, keeps_operators(solver.syssolver)) # only matrices are rescaled
+    solver.scaling = solver.A_fact = solver.AG_fact = nothing
     if solver.rescale && model.A isa AbstractMatrix && model.G isa AbstractMatrix
         solver.time_rescale = @elapsed begin
             scaling = Scaling(model)
@@ -512,45 +471,36 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
             end
         end
     end
-    Models.convert_matrices!(model, use_dense_model)
+    Models.convert_entries!(model)
     check_finite(solver) || return
 
-    # do not keep data from an earlier setup
-    solver.Ap_fact = solver.AG_fact = nothing
-    setup_point(solver, true)
-    if solver.status != SolveCalled
-        return
-    end
+    (solver.x_keep_idxs, solver.y_keep_idxs) = (1:model.n, 1:model.p)
+    solver.preprocess && preprocess(solver)
+    solver.status == SolveCalled || return
 
+    solver.time_initx += @elapsed initialize_point(solver)
     solver.time_loadsys = @elapsed load(solver.syssolver, solver)
 
     solver.x_residual = zero(model.c)
     solver.y_residual = zero(model.b)
     solver.z_residual = zero(model.h)
 
-    # setup_modified only updates these system solvers, which just need set_point_sub_rhs
-    # TODO support the others
-    can_update = solver.syssolver isa ElimTauSystemSolver{T}
-    # nor does it check removed equalities again, whose consistency depends on b or c
-    (n, p) = (length(solver.result.x), length(solver.result.y))
-    kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
-    solver.reuse_setup = can_update && kept_all
+    # setup_modified does not check removed equalities again, whose consistency depends on b or c
+    kept_all = ((model.n, model.p) == (orig_model.n, orig_model.p))
+    solver.reuse_setup = kept_all
     return
 end
 
 function setup_modified(solver::Solver{T}) where {T <: Real}
-    orig_model = solver.orig_model
-    model = solver.model
-
-    model.obj_offset = orig_model.obj_offset
+    (; orig_model, model) = solver
     (model.c, model.b, model.h) = (orig_model.c, orig_model.b, orig_model.h)
+    model.obj_offset = orig_model.obj_offset
     # use the scales of the loaded model
     isnothing(solver.scaling) || scale_vectors!(model, solver.scaling)
     check_finite(solver) || return
 
-    setup_point(solver, false)
-
-    set_point_sub_rhs(solver.syssolver, solver.model)
+    initialize_point(solver)
+    modify_vectors(solver.syssolver, solver)
     return
 end
 
@@ -563,49 +513,43 @@ function check_finite(solver::Solver)
     return false
 end
 
-# find the initial point, first preprocessing the equalities if the setup is not reused
-function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
-    (init_z, init_s) = initialize_cone_point(solver.model)
-
-    # the primal equalities go first if G is an operator, for which the initial x is found from the
-    # preprocessed A and b
-    if !isa(solver.model.G, AbstractMatrix)
-        is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
-        solver.status == PrimalInconsistent && return
-        init_y = update_primal_eq(solver, init_z)
-
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
-        solver.status == DualInconsistent && return
-        init_x = update_dual_eq(solver, init_s)
-    else
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
-        solver.status == DualInconsistent && return
-        init_x = update_dual_eq(solver, init_s)
-
-        is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
-        solver.status == PrimalInconsistent && return
-        init_y = update_primal_eq(solver, init_z)
-    end
-
-    point = solver.point = Point(solver.model)
-    # move x to the nearest point with A x = b, because every step keeps this. Without preprocessing,
-    # an iterative method does it, only to its tolerance
-    (; A, b) = solver.model
-    if !isempty(b)
-        r = mul!(copy(b), A, init_x, -1, true)
-        init_x += least_norm(solver.Ap_fact, A, r)
-    end
-    point.x .= init_x
-    point.y .= init_y
-    point.z .= init_z
-    point.s .= init_s
-    return
-end
-
+# start from tau = kappa = 1 and the central point of each cone, where mu = 1, and the least squares
+# solutions x of A x = b, G x = h - s, moved to the nearest point with A x = b because every step keeps
+# this, and y of A' y = -c - G' z. In exact arithmetic x and y do not affect the other variables of any
+# iterate, but removing larger residuals loses more accuracy
 function initialize_point(solver::Solver{T}) where {T <: Real}
-    point = solver.point
-    point.tau[] = one(T)
-    point.kap[] = one(T)
+    model = solver.model
+    point = solver.point = Point(model)
+    point.tau[] = point.kap[] = one(T)
+
+    for (k, cone) in enumerate(model.cones)
+        (primal_k, dual_k) = (point.primal_views[k], point.dual_views[k])
+        Cones.setup_data!(cone)
+        Cones.set_initial_point!(primal_k, cone)
+        Cones.load_point(cone, primal_k)
+        if !Cones.is_feas(cone)
+            error(
+                "initial point is not feasible for cone $k ($(nameof(typeof(cone)))); " *
+                "its data may be ill-conditioned",
+            )
+        end
+        dual_k .= .-Cones.grad(cone)
+        Cones.load_dual_point(cone, dual_k)
+        @assert Cones.is_dual_feas(cone)
+    end
+
+    (; c, A, b, G, h) = model
+    if !isempty(point.x)
+        point.x .= least_squares(solver.AG_fact, (A, G), vcat(b, h - point.s))
+        if !isempty(b)
+            r = mul!(copy(b), A, point.x, -1, true)
+            point.x .+= least_norm(solver.A_fact, (A',), r)
+        end
+    end
+    if !isempty(point.y)
+        rhs = mul!(-c, G', point.z, -1, true)
+        point.y .= least_squares(solver.A_fact, (A',), rhs)
+    end
 
     calc_mu(solver)
     if isnan(solver.mu) || abs(one(T) - solver.mu) > sqrt(eps(T))
@@ -614,10 +558,6 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
             "indicate a problem with cone barrier oracles)"
         )
     end
-
-    model = solver.model
-    Cones.load_point.(model.cones, point.primal_views)
-    Cones.load_dual_point.(model.cones, point.dual_views)
     return
 end
 
@@ -781,16 +721,16 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
-    # check primal or dual infeasibility
+    # check primal or dual infeasibility, which infinite values do not prove
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
 
-        if (dual_obj_t > eps(T)) && (m.x_norm_res_t <= tol * dual_obj_t)
+        if (eps(T) < dual_obj_t < Inf) && (m.x_norm_res_t <= tol * dual_obj_t)
             return (near ? NearPrimalInfeasible : PrimalInfeasible)
         end
 
         yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
-        if (primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
+        if (-Inf < primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
             return (near ? NearDualInfeasible : DualInfeasible)
         end
     end
@@ -801,31 +741,6 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     end
 
     return nothing
-end
-
-function initialize_cone_point(model::Models.Model{T}) where {T <: Real}
-    init_z = zeros(T, model.q)
-    init_s = zeros(T, model.q)
-
-    for (k, (cone, idxs)) in enumerate(zip(model.cones, model.cone_idxs))
-        Cones.setup_data!(cone)
-        primal_k = view(Cones.use_dual_barrier(cone) ? init_z : init_s, idxs)
-        dual_k = view(Cones.use_dual_barrier(cone) ? init_s : init_z, idxs)
-        Cones.set_initial_point!(primal_k, cone)
-        Cones.load_point(cone, primal_k)
-        if !Cones.is_feas(cone)
-            error(
-                "initial point is not feasible for cone $k ($(nameof(typeof(cone)))); " *
-                "its data may be ill-conditioned",
-            )
-        end
-        g = Cones.grad(cone)
-        @. dual_k = -g
-        Cones.load_dual_point(cone, dual_k)
-        @assert Cones.is_dual_feas(cone)
-    end
-
-    return (init_z, init_s)
 end
 
 get_model(solver::Solver) = solver.orig_model
@@ -866,6 +781,11 @@ include("steppers/common.jl")
 
 include("systemsolvers/common.jl")
 
+# whether linear operators in the data are kept, or else converted to dense matrices
+keeps_operators(::SystemSolver) = false
+# whether the setup factorizes sparse matrices as such, or else as dense ones
+uses_sparse(::SystemSolver) = false
+
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing
 
@@ -887,7 +807,7 @@ function print_header(stepper::Stepper, solver::Solver{T}) where {T}
     model = solver.model
     @printf "Floating-point type: %s." string(T)
     println()
-    @printf "System solver: %s, with use_dense_model = %s." solver_name(solver.syssolver) solver.used_dense_model
+    @printf "System solver: %s." solver_name(solver.syssolver)
     println()
     orig_model = solver.orig_model
     println("Problem with ", Models.describe_size(orig_model), ":")
