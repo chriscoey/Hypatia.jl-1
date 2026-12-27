@@ -116,6 +116,28 @@ function solve_s(::SystemSolver, model::Models.Model, sol::Point, rhs::Point)
     return
 end
 
+# solve the equations of the cones for u given t: u + H*t = srhs if is_hess(cone), or t + H*u = srhs
+function solve_cones(cones, u_k, t_k, srhs_k, temp_k, is_hess)
+    for (k, cone_k) in enumerate(cones)
+        solve_cone(u_k[k], t_k[k], srhs_k[k], temp_k[k], cone_k, is_hess(cone_k))
+    end
+    return
+end
+
+# separate so that the cone has a concrete type
+function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
+    if is_hess_k
+        copyto!(u, srhs)
+        iszero(t) && return
+        Cones.hess_prod_slow!(temp, t, cone_k) # as in the residual
+        u .-= temp
+    else
+        temp .= srhs .- t
+        Cones.inv_hess_prod!(u, temp, cone_k)
+    end
+    return
+end
+
 # reduce to 3x3 subsystem
 function solve_subsystem4(
     syssolver::ElimTauSystemSolver{T},

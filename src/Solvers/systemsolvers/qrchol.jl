@@ -187,7 +187,8 @@ function solve_subsystem3(
 
     particular!(w, space, r)
     iszero(w) || mul!(t, L, w, -1, true)
-    solve_cones(syssolver, cones, u_k, t_k, rhs.s_views)
+    is_hess_k(cone_k) = is_hess(syssolver, cone_k)
+    solve_cones(cones, u_k, t_k, rhs.s_views, temp_k, is_hess_k)
 
     if !isempty(v)
         mul!(v, space.N', f)
@@ -209,28 +210,6 @@ function solve_subsystem3(
     g = mul!(copy(f), L', u, -1, true)
     multiplier!(l, space, g)
     return sol
-end
-
-# solve the equations of the cones for u given t
-function solve_cones(syssolver::QRCholDenseSystemSolver, cones, u_k, t_k, srhs_k)
-    for (k, cone_k) in enumerate(cones)
-        is_hess_k = is_hess(syssolver, cone_k)
-        solve_cone(u_k[k], t_k[k], srhs_k[k], syssolver.temp_k[k], cone_k, is_hess_k)
-    end
-    return
-end
-
-function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
-    if is_hess_k
-        copyto!(u, srhs)
-        iszero(t) && return
-        Cones.hess_prod!(temp, t, cone_k)
-        u .-= temp
-    else
-        temp .= srhs .- t
-        Cones.inv_hess_prod!(u, temp, cone_k)
-    end
-    return
 end
 
 # the solutions for tau = 0 have s already. If we computed it from x or z, then their rounding errors
