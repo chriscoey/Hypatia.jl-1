@@ -91,6 +91,8 @@ function test_oracles(
     @test Cones.get_proxsqr(cone, one(T), true) <= 1 # max proximity
     @test Cones.get_proxsqr(cone, one(T), false) <= dim # sum proximity
 
+    test_infeasible_points(cone, point, dual_point)
+
     # test centrality of initial point
     if isfinite(init_tol)
         @test point ≈ dual_point atol = init_tol rtol = init_tol
@@ -131,6 +133,7 @@ function test_oracles(
     hess = Matrix(Cones.hess(cone))
     inv_hess = Matrix(Cones.inv_hess(cone))
     @test hess * inv_hess ≈ I atol = tol rtol = tol
+    test_nonzeros(cone, hess, inv_hess)
 
     @test hess * point ≈ -grad atol = tol rtol = tol
     @test Cones.hess_prod!(prod_vec, point, cone) ≈ -grad atol = tol rtol = tol
@@ -179,6 +182,57 @@ function test_oracles(
         @test dot(dder3, point) ≈ dot(dir, hess * dir) atol = tol rtol = tol
     end
 
+    return
+end
+
+# a proper cone contains no line, so if x is in its interior then -x is not in the cone, and for each
+# direction d at least one of x + M d and x - M d is not in the cone if M is large
+function test_infeasible_points(
+    cone::Cones.Cone{T},
+    point::Vector{T},
+    dual_point::Vector{T},
+) where {T <: Real}
+    rng = Random.MersenneTwister(1) # does not change the random numbers of the other tests
+    for (x, load, is_feas) in (
+        (point, Cones.load_point, Cones.is_feas),
+        (dual_point, Cones.load_dual_point, Cones.is_dual_feas),
+    )
+        # some cones have no test for the dual point
+        has_method = which(is_feas, (typeof(cone),)) != which(is_feas, (Cones.Cone,))
+        is_feas === Cones.is_dual_feas && !has_method && continue
+        function is_interior(y)
+            Cones.reset_data(cone)
+            # the oracles may need a primal point
+            Cones.load_point(cone, point)
+            load(cone, y)
+            return is_feas(cone)
+        end
+        @test is_interior(x)
+        @test !is_interior(-x)
+        for _ in 1:5
+            d = T.(randn(rng, length(x)))
+            @test !(is_interior(x + 1000 * d) && is_interior(x - 1000 * d))
+        end
+    end
+    Cones.reset_data(cone)
+    Cones.load_point(cone, point)
+    Cones.load_dual_point(cone, dual_point)
+    @test Cones.is_feas(cone)
+    Cones.grad(cone)
+    return
+end
+
+# the sparse system solvers use only these entries of the Hessian and the inverse Hessian
+function test_nonzeros(cone::Cones.Cone, hess::Matrix, inv_hess::Matrix)
+    for (H, idxs, idxs_tril) in (
+            (hess, Cones.hess_nz_idxs_col, Cones.hess_nz_idxs_col_tril),
+            (inv_hess, Cones.inv_hess_nz_idxs_col, Cones.inv_hess_nz_idxs_col_tril),
+        ),
+        j in axes(H, 2)
+
+        @test findall(!iszero, H[:, j]) ⊆ idxs(cone, j)
+        @test idxs_tril(cone, j) == filter(>=(j), idxs(cone, j))
+    end
     return
 end
 

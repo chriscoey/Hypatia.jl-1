@@ -26,6 +26,7 @@ real_types = [Float64, Float32, BigFloat]
             test_box_bounds(T)
             test_complex_interp(T)
             test_quadrature(T)
+            test_chebyshev_derivatives(T)
         end
         @printf("%8.2e seconds\n", test_time)
     end
