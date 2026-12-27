@@ -116,6 +116,21 @@ function solve_s(::SystemSolver, model::Models.Model, sol::Point, rhs::Point)
     return
 end
 
+# solve the equation of a cone for u given t: u + H*t = srhs, or t + H*u = srhs. Separate so that the
+# cone has a concrete type
+function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
+    if is_hess_k
+        copyto!(u, srhs)
+        iszero(t) && return
+        Cones.hess_prod!(temp, t, cone_k)
+        u .-= temp
+    else
+        temp .= srhs .- t
+        Cones.inv_hess_prod!(u, temp, cone_k)
+    end
+    return
+end
+
 # reduce to 3x3 subsystem
 function solve_subsystem4(
     syssolver::ElimTauSystemSolver{T},

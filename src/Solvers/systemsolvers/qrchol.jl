@@ -220,19 +220,6 @@ function solve_cones(syssolver::QRCholDenseSystemSolver, cones, u_k, t_k, srhs_k
     return
 end
 
-function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
-    if is_hess_k
-        copyto!(u, srhs)
-        iszero(t) && return
-        Cones.hess_prod!(temp, t, cone_k)
-        u .-= temp
-    else
-        temp .= srhs .- t
-        Cones.inv_hess_prod!(u, temp, cone_k)
-    end
-    return
-end
-
 # the solutions for tau = 0 have s already. If we computed it from x or z, then their rounding errors
 # would be multiplied by large Hessians, in the equations of the cones or in G*x + s = h*tau - zrhs
 solve_s(::QRCholDenseSystemSolver, ::Models.Model, ::Point, ::Point) = nothing
