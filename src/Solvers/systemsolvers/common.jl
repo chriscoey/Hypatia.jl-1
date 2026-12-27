@@ -82,6 +82,7 @@ end
 include("blocks.jl")
 include("nullspace.jl")
 include("qrchol.jl")
+include("choice.jl")
 
 # these eliminate tau too, with methods of solve_subsystem3 that solve for x, y, z, and possibly s,
 # with tau = 0
