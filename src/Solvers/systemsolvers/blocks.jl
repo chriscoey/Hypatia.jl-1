@@ -500,20 +500,19 @@ function setup_rhs_z_k(
     return
 end
 
-function setup_rhs3_k(
-    ::SymIndefSystemSolver{T},
-    cone_k::Cones.Cone{T},
-    k::Int,
-    rhs::Point{T},
-    ::Point{T},
-    rhs_sub::Point{T},
-) where {T <: Real}
-    setup_rhs_z_k(rhs_sub, rhs, k, cone_k, true)
-    rhs_sub.z_views[k] .*= -1
-    return
-end
-
-function solve_subsystem3(syssolver::SymIndefSystemSolver, ::Solver, sol::Point, rhs::Point)
-    solve_blocks(syssolver.block_solver, sol.vec, rhs.vec)
+function solve_subsystem3(
+    syssolver::SymIndefSystemSolver,
+    solver::Solver,
+    sol::Point,
+    rhs::Point,
+)
+    rhs_sub = syssolver.rhs_sub
+    @. rhs_sub.x = rhs.x
+    @. rhs_sub.y = -rhs.y
+    for (k, cone_k) in enumerate(solver.model.cones)
+        setup_rhs_z_k(rhs_sub, rhs, k, cone_k, true)
+    end
+    rhs_sub.z .*= -1
+    solve_blocks(syssolver.block_solver, sol.vec, rhs_sub.vec)
     return sol
 end
