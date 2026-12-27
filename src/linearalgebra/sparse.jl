@@ -21,11 +21,12 @@ abstract type SparseNonSymCache{T <: Real} end
 
 abstract type SparseSymCache{T <: Real} end
 
-# helper for symmetric solvers that need nonzero diagonal
+# Size of the shift of the diagonal. CHOLMOD does not pivot, and Pardiso only within supernodes.
+# Eliminating variables whose pivots are only the shift gives rounding errors of about
+# eps * norm(g)^2 / shift for a row g of the constraints. They must be smaller than the shift, which
+# holds for rows with up to a few thousand entries of size one.
 diag_min(::SparseSymCache{T}) where {T} = zero(T)
-
-# CHOLMOD needs nonzero diagonal
-diag_min(::SparseSymCache{Float64}) = sqrt(eps())
+diag_min(::SparseSymCache{Float64}) = 1e-6
 
 # sparse cache interface, also implemented by the HSL and Pardiso extensions
 function int_type end
@@ -106,10 +107,6 @@ symmetric
             cache.analyzed = true
         else
             ldlt!(cache.cholmod, A_symm, check = false)
-        end
-
-        if !issuccess(cache.cholmod)
-            ldlt!(cache.cholmod, A_symm, shift = 1e-4, check = false)
         end
         return issuccess(cache.cholmod)
     end
