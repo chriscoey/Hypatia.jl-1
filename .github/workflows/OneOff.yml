@@ -12,7 +12,7 @@ jobs:
         with:
           version: '1'
       - uses: julia-actions/cache@v3
-      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["Pardiso", "ForwardDiff", "DynamicPolynomials"]); Pkg.instantiate(); Pkg.precompile()'
+      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["Pardiso", "ForwardDiff", "DynamicPolynomials", "LinearMaps", "CliqueTrees", "GenericLinearAlgebra", "LowRankOpt", "Random", "Test"]); Pkg.instantiate(); Pkg.precompile()'
       - name: Pardiso tests
         run: |
           set +e
