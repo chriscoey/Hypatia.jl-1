@@ -1,0 +1,35 @@
+name: OneOff
+on:
+  push:
+    branches: [scratch/ci-pardiso-2]
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [shiftxy_G, shiftall_cone, noshift_G, noshift_cone]
+    env:
+      OPENBLAS_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["Pardiso", "ForwardDiff", "DynamicPolynomials"]); Pkg.instantiate(); Pkg.precompile()'
+      - name: Compare
+        run: |
+          set +e
+          julia --project=examples pardiso.jl > out.txt 2>&1
+          grep "^RES\|ERROR" out.txt | sed "s/^/$VARIANT /"; echo "== end"; tail -5 out.txt
+      - name: Pardiso tests
+        if: matrix.variant == 'noshift_cone'
+        run: |
+          set +e
+          julia --project=examples test/runpardisotests.jl > pt.txt 2>&1
+          grep -A6 "^ERROR\|Test Failed\|Error During" pt.txt | head -60; tail -12 pt.txt
