@@ -82,7 +82,6 @@ end
 include("blocks.jl")
 include("nullspace.jl")
 include("qrchol.jl")
-include("choice.jl")
 
 # these eliminate tau too, with methods of solve_subsystem3 that solve for x, y, z, and possibly s,
 # with tau = 0
@@ -114,21 +113,6 @@ end
 function solve_s(::SystemSolver, model::Models.Model, sol::Point, rhs::Point)
     @. sol.s = model.h * sol.tau[] - rhs.z
     mul!(sol.s, model.G, sol.x, -1, true)
-    return
-end
-
-# solve the equation of a cone for u given t: u + H*t = srhs, or t + H*u = srhs. Separate so that the
-# cone has a concrete type
-function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
-    if is_hess_k
-        copyto!(u, srhs)
-        iszero(t) && return
-        Cones.hess_prod!(temp, t, cone_k)
-        u .-= temp
-    else
-        temp .= srhs .- t
-        Cones.inv_hess_prod!(u, temp, cone_k)
-    end
     return
 end
 

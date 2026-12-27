@@ -1,7 +1,7 @@
 name: OneOff
 on:
   push:
-    branches: [scratch/ci-pardiso-4]
+    branches: [scratch/ci-pardiso-5]
 jobs:
   pardiso:
     runs-on: ubuntu-latest
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [parent, sqrteps, "1e-7", "1e-6"]
+        v: [before]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -21,7 +21,7 @@ jobs:
       - name: Choose the version
         run: |
           case "${{ matrix.v }}" in
-            parent) for f in blocks common qrchol; do cp old-src/$f.jl src/Solvers/systemsolvers/$f.jl; done; cp old-src/sparse.jl src/linearalgebra/sparse.jl ;;
+            before) ;;
             sqrteps) ;;
             *) sed -i 's/^diag_min(::SparseSymCache{Float64}) = .*/diag_min(::SparseSymCache{Float64}) = ${{ matrix.v }}/' src/linearalgebra/sparse.jl ;;
           esac

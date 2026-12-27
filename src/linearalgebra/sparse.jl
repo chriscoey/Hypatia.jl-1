@@ -21,14 +21,15 @@ abstract type SparseNonSymCache{T <: Real} end
 
 abstract type SparseSymCache{T <: Real} end
 
-# size of the shift of the diagonal. CHOLMOD does not pivot, and Pardiso only within supernodes
+# helper for symmetric solvers that need nonzero diagonal
 diag_min(::SparseSymCache{T}) where {T} = zero(T)
+
+# CHOLMOD needs nonzero diagonal
 diag_min(::SparseSymCache{Float64}) = sqrt(eps())
 
 # sparse cache interface, also implemented by the HSL and Pardiso extensions
 function int_type end
 function update_fact end # returns whether the factorization succeeded
-function fact_ops end # only for the default symmetric cache
 function inv_prod end
 function free_memory end
 
@@ -106,6 +107,10 @@ symmetric
         else
             ldlt!(cache.cholmod, A_symm, check = false)
         end
+
+        if !issuccess(cache.cholmod)
+            ldlt!(cache.cholmod, A_symm, shift = 1e-4, check = false)
+        end
         return issuccess(cache.cholmod)
     end
 
@@ -117,16 +122,6 @@ symmetric
     )
         x .= cache.cholmod \ b # TODO try to make this in-place
         return x
-    end
-
-    # number of operations of the factorization, which a symbolic analysis finds without doing it
-    function fact_ops(
-        ::CHOLMODSymCache{Float64},
-        A::SparseMatrixCSC{Float64, SparseArraysInt},
-    )
-        SparseArrays.CHOLMOD.symbolic(SparseArrays.CHOLMOD.Sparse(Symmetric(A, :L)))
-        # sum of the squared numbers of nonzeros in the columns of the factor
-        return SparseArrays.CHOLMOD.getcommon(SparseArraysInt)[].fl
     end
 
     # default to CHOLMOD

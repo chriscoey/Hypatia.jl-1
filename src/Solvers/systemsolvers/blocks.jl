@@ -312,24 +312,7 @@ function update(solver::Sparse{T}, system::BlockSystem{T}, tau_val::T) where {T 
     for block in system.cone_blocks
         set_block!(solver.lhs, block, block.cone)
     end
-    system.is_symmetric && shift_diag!(solver, system)
     isnothing(system.tau_entry) || (solver.lhs.nzval[solver.tau_idx] = tau_val)
-    return
-end
-
-# Shift the diagonals of the cone blocks too, away from zero. Then the matrix is quasidefinite, so it
-# has an LDL' factorization for every order of the rows, and no pivot is smaller than the shifts of
-# the diagonal. The relative shift is for the rounding errors of a block with large entries.
-function shift_diag!(solver::Sparse{T}, system::BlockSystem{T}) where {T <: Real}
-    (; colptr, nzval) = solver.lhs
-    shift = T(diag_min(solver.fact_cache))
-    for (; cols, sgn) in system.cone_blocks
-        rel_shift = length(cols) * eps(T)
-        for col in cols
-            idx = colptr[col] # the diagonal is the first entry of the lower triangle
-            nzval[idx] += rel_shift * nzval[idx] + sgn * shift
-        end
-    end
     return
 end
 
@@ -534,28 +517,4 @@ function solve_subsystem3(
     rhs_sub.z .*= -1
     solve_blocks(syssolver.block_solver, sol.vec, rhs_sub.vec)
     return sol
-end
-
-# The shifts, and a factorization without pivoting, leave a residual in the solved system. With
-# s = -G*x + h*tau - zrhs, the equation z + H*s = srhs of a cone would have this residual times H,
-# which is large near the boundary, so get s from the equations of the cones instead.
-function solve_s(
-    syssolver::SymIndefSparseSystemSolver,
-    model::Models.Model,
-    sol::Point,
-    rhs::Point,
-)
-    temp_k = syssolver.rhs_sub.z_views # not needed anymore
-    for (k, cone_k) in enumerate(model.cones)
-        is_hess_k = Cones.use_dual_barrier(cone_k)
-        solve_cone(
-            sol.s_views[k],
-            sol.z_views[k],
-            rhs.s_views[k],
-            temp_k[k],
-            cone_k,
-            is_hess_k,
-        )
-    end
-    return
 end
