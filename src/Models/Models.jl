@@ -12,7 +12,7 @@ module Models
 
 using DocStringExtensions
 using LinearAlgebra
-using SparseArrays: SparseMatrixCSC
+using SparseArrays
 import Hypatia.Cones
 
 """
@@ -24,7 +24,8 @@ Conic model corresponding to Hypatia's primal general conic form.
 
 `c`, `b` and `h` can be any real vectors. `A` and `G` can be matrices, `UniformScaling`s
 such as `-I`, or linear operators such as those from LinearMaps.jl, which must have a `size`
-method. The default system solver converts both to dense matrices.
+method. All system solvers except `SymIndefIndirectSystemSolver` convert operators to dense
+matrices.
 
 Sizes that do not match throw a `DimensionMismatch`. NaN or infinite entries make a solve
 stop with the status `NonfiniteData`, except in linear operators that are not converted.
@@ -126,26 +127,24 @@ function Base.show(io::IO, model::Model)
 end
 
 # convert UniformScaling A and G to diagonal matrices, which have a size, and other linear
-# operators to dense matrices if use_dense
-function convert_operators!(model::Model{T}, use_dense::Bool) where {T <: Real}
+# operators to dense matrices unless keep_operators
+function convert_operators!(model::Model{T}, keep_operators::Bool) where {T <: Real}
     function to_matrix(M::UniformScaling{S}, num_rows::Int) where {S}
         # keep a wider type than T, since rescaling may make the entries representable
         return Diagonal(fill(promote_type(T, S)(M.λ), num_rows))
     end
     to_matrix(M::AbstractMatrix, ::Int) = M
-    to_matrix(M, ::Int) = (use_dense ? Matrix(M) : M)
+    to_matrix(M, ::Int) = (keep_operators ? M : Matrix(M))
     model.A = to_matrix(model.A, model.p)
     model.G = to_matrix(model.G, model.q)
     return model
 end
 
-# convert the entries of A and G matrices to type T, and the matrices to dense if use_dense
-function convert_matrices!(model::Model{T}, use_dense::Bool) where {T <: Real}
-    matrix_type = (use_dense ? Matrix{T} : AbstractMatrix{T})
-    convert_matrix(M::AbstractMatrix) = convert(matrix_type, M)
+# convert the entries of the matrices A and G to type T, keeping sparse matrices sparse
+function convert_entries!(model::Model{T}) where {T <: Real}
     # a narrower index type may not suffice for the matrices that we make from M
-    convert_matrix(M::SparseMatrixCSC) =
-        convert(use_dense ? Matrix{T} : SparseMatrixCSC{T, Int}, M)
+    convert_matrix(M::AbstractMatrix) =
+        convert(issparse(M) ? SparseMatrixCSC{T, Int} : AbstractMatrix{T}, M)
     # copy the adjoint of a vector to a matrix, since its own adjoint is not a matrix
     convert_matrix(
         M::Union{Adjoint{<:Any, V}, Transpose{<:Any, V}},
@@ -165,5 +164,13 @@ end
 all_finite(x::Union{Real, AbstractArray}) = all(isfinite, x)
 all_finite(M::Diagonal) = all(isfinite, M.diag) # `all` also visits the zeros of M
 all_finite(M) = true # the entries of a linear operator are not known
+
+# the matrix in the form that takes less memory, sparse or dense
+function compact_matrix(M::SparseMatrixCSC)
+    dropzeros!(M)
+    sparse_size = sizeof(M.nzval) + sizeof(M.rowval) + sizeof(M.colptr)
+    dense_size = widemul(size(M, 1), size(M, 2)) * Base.elsize(M.nzval)
+    return sparse_size < dense_size ? M : Matrix(M)
+end
 
 end
