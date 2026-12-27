@@ -175,3 +175,23 @@ function test_quadrature(T::Type{<:Real})
         end
     end
 end
+
+function test_chebyshev_derivatives(T::Type{<:Real})
+    # the polynomial of degree k is cos(kθ) at cos(θ)
+    θs = T[0.3, 1, 2.5]
+    (u, ug, uh) = PolyUtils.calc_univariate_chebyshev(
+        cos.(θs),
+        5,
+        calc_gradient = true,
+        calc_hessian = true,
+    )
+    @test (u, ug) == PolyUtils.calc_univariate_chebyshev(cos.(θs), 5, calc_gradient = true)
+    for k in 0:5, (i, θ) in enumerate(θs)
+        grad = k * sin(k * θ) / sin(θ)
+        @test u[i, k + 1] ≈ cos(k * θ)
+        @test ug[i, k + 1] ≈ grad
+        @test uh[i, k + 1] ≈ (cos(θ) * grad - k^2 * cos(k * θ)) / sin(θ)^2 atol =
+            sqrt(eps(T)) rtol = sqrt(eps(T))
+    end
+    return
+end

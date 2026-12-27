@@ -356,6 +356,58 @@ end
         @test MOI.get(model, MOI.VariablePrimal(), index_map[x]) ≈ 1 rtol = 1e-6
     end
 
+    @testset "all statuses of the solver" begin
+        opt = Hypatia.Optimizer()
+        MOI.set(opt, MOI.Silent(), true)
+        MOI.copy_to(opt, first(lp_src()))
+        S = Hypatia.Solvers
+        # statuses without a result
+        no_result = Dict(
+            S.NotLoaded => MOI.OPTIMIZE_NOT_CALLED,
+            S.Loaded => MOI.OPTIMIZE_NOT_CALLED,
+            S.Modified => MOI.OPTIMIZE_NOT_CALLED,
+            S.NonfiniteData => MOI.INVALID_MODEL,
+            S.PrimalInconsistent => MOI.INFEASIBLE,
+            S.DualInconsistent => MOI.DUAL_INFEASIBLE,
+        )
+        # termination, primal and dual status
+        (unknown, other) = (MOI.UNKNOWN_RESULT_STATUS, MOI.OTHER_RESULT_STATUS)
+        (cert, near_cert) =
+            (MOI.INFEASIBILITY_CERTIFICATE, MOI.NEARLY_INFEASIBILITY_CERTIFICATE)
+        (feasible, near_feasible) = (MOI.FEASIBLE_POINT, MOI.NEARLY_FEASIBLE_POINT)
+        with_result = Dict(
+            S.Optimal => (MOI.OPTIMAL, feasible, feasible),
+            S.NearOptimal => (MOI.ALMOST_OPTIMAL, near_feasible, near_feasible),
+            S.PrimalInfeasible => (MOI.INFEASIBLE, MOI.INFEASIBLE_POINT, cert),
+            S.NearPrimalInfeasible => (MOI.ALMOST_INFEASIBLE, unknown, near_cert),
+            S.DualInfeasible => (MOI.DUAL_INFEASIBLE, cert, MOI.INFEASIBLE_POINT),
+            S.NearDualInfeasible => (MOI.ALMOST_DUAL_INFEASIBLE, near_cert, unknown),
+            S.IllPosed => (MOI.OTHER_LIMIT, other, other),
+            S.NearIllPosed => (MOI.OTHER_LIMIT, other, other),
+            S.SlowProgress => (MOI.SLOW_PROGRESS, unknown, unknown),
+            S.IterationLimit => (MOI.ITERATION_LIMIT, unknown, unknown),
+            S.TimeLimit => (MOI.TIME_LIMIT, unknown, unknown),
+            S.NumericalFailure => (MOI.NUMERICAL_ERROR, unknown, unknown),
+        )
+        for status in instances(S.Status)
+            # these are for results of other solvers, and for a solve that an exception stopped
+            status in (S.UnknownStatus, S.SolveCalled) && continue
+            has_result = haskey(with_result, status)
+            (opt.solver.status, opt.solver.has_result) = (status, has_result)
+            expected = if has_result
+                with_result[status]
+            else
+                (no_result[status], MOI.NO_SOLUTION, MOI.NO_SOLUTION)
+            end
+            attrs = (MOI.TerminationStatus(), MOI.PrimalStatus(), MOI.DualStatus())
+            @test MOI.get.(opt, attrs) == expected
+        end
+        opt.solver.status = S.SolveCalled
+        term_status =
+            @test_logs (:warn, r"not handled") MOI.get(opt, MOI.TerminationStatus())
+        @test term_status == MOI.OTHER_ERROR
+    end
+
     @testset "statuses after modify" begin
         (src, x, ci) = lp_src()
         opt = Hypatia.Optimizer()
@@ -586,28 +638,31 @@ end
         @test VersionNumber(version) == pkgversion(Hypatia)
     end
 
-    # real types, tolerances, and tests to include for MOI.Test tests
+    # real types, tolerances of the checks, and tests to include for MOI.Test tests
     test_T = [
-        (Float64, 2 * sqrt(sqrt(eps())), 4, String[], String[]),
+        (Float64, 2 * sqrt(sqrt(eps())), String[]),
         (
             BigFloat,
             2 * eps(BigFloat)^0.15,
-            1,
-            String["test_linear", "test_conic", "test_modification"],
-            String["test_linear_INFEASIBLE_2",],
+            ["test_linear", "test_conic", "test_modification"],
         ),
     ]
+    # for this LP, the steps become too short before the certificate satisfies the default tolerances
+    excludes = ["test_linear_INFEASIBLE_2"]
 
-    @testset "MOI.Test tests: $T" for (T, tol_test, tol_relax, includes, excludes) in test_T
+    @testset "MOI.Test tests: $T" for (T, tol_test, includes) in test_T
         println("\nstarting MOI.Test tests: $T")
-        model = MOI.Bridges.full_bridge_optimizer(
-            MOI.Utilities.CachingOptimizer(
-                MOI.Utilities.UniversalFallback(MOI.Utilities.Model{T}()),
-                Hypatia.Optimizer{T}(; default_tol_relax = tol_relax),
-            ),
-            T,
-        )
-        MOI.set(model, MOI.Silent(), true)
+        function test_model(; options...)
+            model = MOI.Bridges.full_bridge_optimizer(
+                MOI.Utilities.CachingOptimizer(
+                    MOI.Utilities.UniversalFallback(MOI.Utilities.Model{T}()),
+                    Hypatia.Optimizer{T}(; options...),
+                ),
+                T,
+            )
+            MOI.set(model, MOI.Silent(), true)
+            return model
+        end
         config = MOI.Test.Config(
             T,
             atol = tol_test,
@@ -618,7 +673,11 @@ end
                 MOI.ObjectiveBound,
             ],
         )
+        model = test_model()
         MOI.Test.runtests(model, config, include = includes, exclude = excludes)
         MOI.Test.runtests(model, config, test_module = LRO.Test)
+        if T == Float64
+            MOI.Test.runtests(test_model(default_tol_relax = 4), config, include = excludes)
+        end
     end
 end;

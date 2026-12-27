@@ -90,6 +90,13 @@ sep_spectral_funs = [
         end
     end
 
+    @testset "scaling of a vectorized triangle" begin
+        W = [1.0 2 4; 2 3 5; 4 5 6]
+        (w, v) = (Cones.smat_to_svec!(zeros(6), W, scal) for scal in (1, 3))
+        @test Cones.scale_svec!(copy(w), 3) == v
+        @test Cones.scale_svec!([w w], 3) == [v v]
+    end
+
     @testset "chordal extension" begin
         Random.seed!(1)
         test_chordal_extension()
