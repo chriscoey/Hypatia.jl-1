@@ -284,12 +284,12 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
                     "is not supported by SparseArrays (or GPL libs are absent)",
                     maxlog = 1
                 )
-                qr!(Matrix(hcat(A')), ColumnNorm())
+                qr!(Matrix(A'), ColumnNorm())
             else
                 qr(sparse(A'), tol = solver.init_tol_qr)
             end
         else
-            qr!(Matrix(hcat(A')), ColumnNorm())
+            qr!(Matrix(A'), ColumnNorm())
         end
     Ap_rank = get_rank_est(Ap_fact, solver.init_tol_qr)
 

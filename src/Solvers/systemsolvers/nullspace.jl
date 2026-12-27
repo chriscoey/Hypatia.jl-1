@@ -60,7 +60,11 @@ function NullSpace(
             N[d_rows, :] = -(E' * N_F) ./ d
         end
     end
-    isnothing(rows) || rdiv!(N, UpperTriangular(qr_independent!(N[rows, :]).R))
+    if !isnothing(rows)
+        # if a combination of the columns of N is zero in these rows, then the other rows of C are
+        # dependent
+        rdiv!(N, UpperTriangular(qr_independent!(N[rows, :], norm.(eachcol(N))).R))
+    end
     return NullSpace{T}(
         rows,
         d_rows,
@@ -75,13 +79,14 @@ function NullSpace(
     )
 end
 
-# QR factorization of M, or an error if a column of M is dependent on the columns before it
-function qr_independent!(M::Matrix{T}) where {T <: Real}
-    (m, k) = size(M)
-    fact = qr!(M)
-    R = fact.R
-    is_dependent(j) = (abs(R[j, j]) <= 10 * eps(T) * norm(view(R, 1:j, j)))
-    if m < k || any(is_dependent, 1:k)
+# QR factorization of M, or an error if a column of M is dependent on the columns before it, up to
+# rounding errors relative to the given norm for the column
+function qr_independent!(
+    M::Matrix{T},
+    norms::Vector{T} = norm.(eachcol(M)),
+) where {T <: Real}
+    fact = (size(M, 1) < size(M, 2) ? nothing : qr!(M))
+    if isnothing(fact) || any(abs.(diag(fact.R)) .<= 10 * eps(T) * norms)
         error(
             "some equality constraints are dependent, up to rounding errors; use " *
             "`preprocess = true`, a larger `init_tol_qr`, or a `syssolver` other than " *

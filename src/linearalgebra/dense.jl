@@ -241,8 +241,8 @@ function posdef_fact_copy!(
     fact = posdef_fact!(mat2)
 
     if try_shift && !issuccess(fact)
-        # the rounding errors of the factorization are about those of a relative change of the
-        # diagonal by at most this shift, so try to compensate for them
+        # if mat is positive definite, then the rounding errors of the factorization are about those
+        # of a relative change of the diagonal by at most this shift, so try to compensate for them
         shift = size(mat, 1) * eps(T)
         copyto!(mat2, mat)
         @views mat2.data[diagind(mat2)] .*= 1 + shift
@@ -250,7 +250,7 @@ function posdef_fact_copy!(
     end
 
     if !issuccess(fact)
-        # the matrix has larger errors, so try using symmetric factorization instead
+        # try using symmetric factorization instead
         copyto!(mat2, mat)
         fact = symm_fact!(mat2)
     end
