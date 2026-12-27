@@ -153,8 +153,8 @@ needed.
   - `use_dense_model::Union{Bool, Nothing} = nothing`: convert the constraint
     matrices or linear operators `A` and `G` to dense matrices before
     preprocessing; when `nothing`, this is done if `syssolver` is a
-    `QRCholDenseSystemSolver`, also if `syssolver` changes later; if `false`, linear
-    operators require a `SymIndefIndirectSystemSolver` and, for an operator `A`,
+    `QRCholDenseSystemSolver` when the model is loaded; if `false`, linear operators
+    require a `SymIndefIndirectSystemSolver` and, for an operator `A`,
     `init_use_indirect`.
 """
 mutable struct Solver{T <: Real}
@@ -561,7 +561,8 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     end
 
     point = solver.point = Point(solver.model)
-    # move x to the nearest point with A x = b, because every step keeps this
+    # move x to the nearest point with A x = b, because every step keeps this. It is accurate only to
+    # the tolerance of an iterative method if there is no QR factorization
     (; A, b) = solver.model
     if !isempty(b)
         r = mul!(copy(b), A, init_x, -1, true)

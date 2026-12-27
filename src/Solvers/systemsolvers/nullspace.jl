@@ -17,9 +17,9 @@ small residual
 
 a row of C with only one nonzero gives an equation for one entry of l. If D has such rows, for
 different columns, then after permutations C = [D 0; E F], and only F needs a QR factorization. With a
-basis N_F of the null space of F', a basis for C' is [-D\(E'*N_F); N_F]. As in LU factorizations with
-threshold pivoting, D has no nonzeros that are small in their column of C, which bounds the entries
-of D\E'
+basis N_F of the null space of F', the columns of [-D\(E'*N_F); N_F] are a basis of the null space of
+C'. As in LU factorizations with threshold pivoting, D has no nonzeros that are small in their column
+of C, which bounds the entries of D\E'
 =#
 
 struct NullSpace{T <: Real}
@@ -59,8 +59,8 @@ function NullSpace(
             N[f_rows, :] = N_F
             N[d_rows, :] = -(E' * N_F) ./ d
         end
-        isnothing(rows) || rdiv!(N, UpperTriangular(qr_independent!(N[rows, :]).R))
     end
+    isnothing(rows) || rdiv!(N, UpperTriangular(qr_independent!(N[rows, :]).R))
     return NullSpace{T}(
         rows,
         d_rows,
@@ -83,8 +83,9 @@ function qr_independent!(M::Matrix{T}) where {T <: Real}
     is_dependent(j) = (abs(R[j, j]) <= 10 * eps(T) * norm(view(R, 1:j, j)))
     if m < k || any(is_dependent, 1:k)
         error(
-            "some equality constraints are dependent; use `preprocess = true` or a `syssolver` " *
-            "other than `QRCholDenseSystemSolver`",
+            "some equality constraints are dependent, up to rounding errors; use " *
+            "`preprocess = true`, a larger `init_tol_qr`, or a `syssolver` other than " *
+            "`QRCholDenseSystemSolver`",
         )
     end
     return fact

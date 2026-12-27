@@ -6,7 +6,7 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
 
 #=
-null space method for the system of SymIndef, with a QR factorization once and a Cholesky
+null space method for the system of SymIndef, with QR factorizations in the setup and a Cholesky
 factorization of a smaller positive definite matrix at each point
 
 with tau = 0, the system in common.jl is
@@ -77,6 +77,7 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
         syssolver.space = NullSpace(-[A; G], rows)
         syssolver.L = [spzeros(T, q, p) -sparse(one(T) * I, q, q)]
     else
+        # with hcat, also a matrix if A is the adjoint of a vector
         syssolver.space = NullSpace(hcat(A'))
         syssolver.L = G
     end
@@ -233,15 +234,6 @@ function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
     return
 end
 
-# the solutions for tau = 0 have s already. But in the dual form its error is that of their z, which
-# may partly cancel, times large Hessians. So get s for the final z
-function solve_s(
-    syssolver::QRCholDenseSystemSolver,
-    model::Models.Model,
-    sol::Point,
-    rhs::Point,
-)
-    syssolver.is_dual &&
-        solve_cones(syssolver, model.cones, sol.s_views, sol.z_views, rhs.s_views)
-    return
-end
+# the solutions for tau = 0 have s already. If we computed it from x or z, then their rounding errors
+# would be multiplied by large Hessians, in the equations of the cones or in G*x + s = h*tau - zrhs
+solve_s(::QRCholDenseSystemSolver, ::Models.Model, ::Point, ::Point) = nothing

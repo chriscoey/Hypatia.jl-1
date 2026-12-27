@@ -277,16 +277,12 @@ end
             @test !solver.reuse_setup
         end
 
-        # without preprocessing, QRChol needs independent equalities
-        for use_dual_form in (false, true)
-            model = Hypatia.Models.Model{T}(
-                T[1, 2, 3],
-                A,
-                T[1, 2],
-                -Matrix{T}(I, 3, 3),
-                zeros(T, 3),
-                Cone{T}[Cones.Nonnegative{T}(3)],
-            )
+        # without preprocessing, QRChol needs independent equalities, so none without variables
+        G = -Matrix{T}(I, 3, 3)
+        cones = Cone{T}[Cones.Nonnegative{T}(3)]
+        for use_dual_form in (false, true), n in (0, 3)
+            (c, A_n, G_n) = (T.(1:n), A[:, 1:n], G[:, 1:n])
+            model = Hypatia.Models.Model{T}(c, A_n, T[1, 2], G_n, zeros(T, 3), cones)
             syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form)
             solver = Solvers.Solver{T}(; verbose = false, preprocess = false, syssolver)
             Solvers.load(solver, model)
@@ -816,6 +812,16 @@ end
         end
     end
 
+    @testset "factorization of a nearly singular matrix, $T" for T in all_reals
+        # a small shift of the diagonal suffices only if the matrix is singular up to rounding
+        for (last_diag, is_near) in ((1 - eps(T), true), (T(1) / 2, false))
+            M = Symmetric(T[1 1; 1 last_diag])
+            fact = Hypatia.posdef_fact_copy!(zero(M), M)
+            @test (fact isa Cholesky) == is_near
+            @test fact \ (M * T[1, 2]) ≈ T[1, 2] rtol = (is_near ? 2 : 100 * eps(T))
+        end
+    end
+
     @testset "singular Hessian of a cone, $T" for T in all_reals
         # the barriers depend only on sums of some variables, and the entries of the Hessians at
         # the initial points are powers of 4, for which the factorizations have no rounding
@@ -884,7 +890,7 @@ end
     @testset "QRChol without rescaling, types of A and G" begin
         # minimize x₂ subject to x₂ ≥ 0, and x₁ = 1 unless A is empty
         T = Float64
-        As = [T[1 0], sparse(T[1 0]), sparse(Int32[1], Int32[1], T[1], 1, 2)]
+        As = [T[1 0], T[1, 0]', sparse(T[1 0]), sparse(Int32[1], Int32[1], T[1], 1, 2)]
         Gs = [T[0 -1], sparse(T[0 -1]), T[0, -1]', -one(T) * I]
         for A in vcat(As, [zeros(T, 0, 2)]), G in Gs, preprocess in (true, false)
             q = (G isa UniformScaling ? 2 : 1)
