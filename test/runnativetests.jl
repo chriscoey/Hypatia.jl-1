@@ -45,12 +45,8 @@ end
     @testset "default options tests" begin
         println("starting default options tests")
         inst_defaults = vcat(inst_preproc, inst_infeas, inst_cones_many)
-        # these instances do not reliably reach the default tolerances
-        inst_relaxed = ["doublynonnegativetri1", "hyporootdettri3"]
         for inst_name in inst_defaults
-            default_tol_relax = (inst_name in inst_relaxed ? 100 : nothing)
-            options = (; default_options..., default_tol_relax)
-            test_instance_solver(inst_name, Float64, options)
+            test_instance_solver(inst_name, Float64, default_options)
         end
     end
 
@@ -58,11 +54,13 @@ end
         println("\nstarting no preprocess tests")
         for inst_name in inst_cones_few
             T = Float64
+            # near the solution of this instance, the factorizations are inaccurate and no step is accepted
+            default_tol_relax = (inst_name == "wsosinterpepinormone1" ? 10 : nothing)
             options = (;
                 default_options...,
                 rescale = false,
                 preprocess = false,
-                default_tol_relax = 10, # less accurate with these options
+                default_tol_relax,
                 syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
             )
             test_instance_solver(inst_name, T, options)
@@ -75,10 +73,6 @@ end
             options = (;
                 default_options...,
                 syssolver = Solvers.SymIndefIndirectSystemSolver{T}(),
-                tol_feas = 1e-4,
-                tol_rel_opt = 1e-4,
-                tol_abs_opt = 1e-4,
-                tol_infeas = 1e-6,
             )
             test_instance_solver(inst_name, T, options)
         end
@@ -117,7 +111,6 @@ end
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ 1
         end
-
     end
 
     @testset "PredOrCentStepper tests" begin
