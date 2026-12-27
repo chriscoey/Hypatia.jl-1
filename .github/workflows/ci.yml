@@ -23,7 +23,7 @@ jobs:
           - version: '1'
             os: ubuntu-latest
             arch: x64
-            test_files: 'polyutils;native'
+            test_files: 'polyutils;solver;native'
           - version: '1'
             os: ubuntu-latest
             arch: x64
@@ -32,7 +32,7 @@ jobs:
           - version: '1.10'
             os: ubuntu-latest
             arch: x64
-            test_files: 'polyutils;native'
+            test_files: 'polyutils;solver;native'
           - version: '1.10'
             os: ubuntu-latest
             arch: x64
