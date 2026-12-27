@@ -12,6 +12,7 @@ requires that Pardiso.jl be installed and built successfully;
 
 using Test
 import Pardiso
+import Hypatia
 import Hypatia.Solvers
 
 const PardisoSymCache = Base.get_extension(Hypatia, :PardisoExt).PardisoSymCache

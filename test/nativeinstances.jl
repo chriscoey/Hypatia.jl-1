@@ -150,7 +150,7 @@ function consistent1(T; options...)
     h = zeros(T, q)
     cones = Cone{T}[Cones.Nonnegative{T}(q)]
 
-    r = build_solve_check(c, A, b, G, h, cones, 10 * test_tol(T); options...)
+    r = build_solve_check(c, A, b, G, h, cones, test_tol(T); options...)
     @test r.status == Solvers.Optimal
 end
 
@@ -328,7 +328,7 @@ function nonnegative1(T; options...)
 end
 
 function nonnegative2(T; options...)
-    tol = 2 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (n, p, q) = (5, 2, 10)
     c = rand(T(0):T(9), n)
@@ -343,7 +343,7 @@ function nonnegative2(T; options...)
 end
 
 function nonnegative3(T; options...)
-    tol = 2 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (n, p, q) = (15, 6, 15)
     c = rand(T(0):T(9), n)
@@ -968,7 +968,7 @@ function epinorminf1(T; options...)
 end
 
 function epinorminf2(T; options...)
-    tol = 10 * test_tol(T)
+    tol = test_tol(T)
     l = 3
     L = 2l + 1
     c = collect(T, (-l):l)
@@ -1066,18 +1066,18 @@ function epinorminf6(T; options...)
 end
 
 function epinorminf7(T; options...)
-    tol = eps(T)^0.2
+    tol = test_tol(T)
     c = T[1, -1, 1, 1]
     A = T[1 0 0 0; 0 1 0 0; 0 0 1 0]
-    b = T[-0.4, 0.3, -0.3]
+    b = T[-4, 3, -3] / 10
     G = vcat(zeros(T, 1, 4), Diagonal(T[-1, -1, -1, -1]))
     h = T[1, 0, 0, 0, 0]
     cones = Cone{T}[Cones.EpiNormInf{T, Complex{T}}(5, use_dual = true)]
 
     r = build_solve_check(c, A, b, G, h, cones, tol; options...)
     @test r.status == Solvers.Optimal
-    @test r.primal_obj ≈ -1.4 atol = tol rtol = tol
-    @test r.x ≈ [-0.4, 0.3, -0.3, -0.4] atol = tol rtol = tol
+    @test r.primal_obj ≈ T(-7) / 5 atol = tol rtol = tol
+    @test r.x ≈ T[-4, 3, -3, -4] / 10 atol = tol rtol = tol
     @test r.y ≈ [0, 0.25, -0.25] atol = tol rtol = tol
     @test r.z ≈ [1.25, 1, -0.75, 0.75, 1] atol = tol rtol = tol
 end
@@ -1455,7 +1455,7 @@ function matrixepipersquare1(T; options...)
 end
 
 function matrixepipersquare2(T; options...)
-    tol = 100 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (Xn, Xm) = (2, 3)
     for is_complex in (false, true)
@@ -1490,7 +1490,7 @@ function matrixepipersquare2(T; options...)
 end
 
 function matrixepipersquare3(T; options...)
-    tol = 5 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (Xn, Xm) = (3, 4)
     for is_complex in (false, true)
@@ -1878,8 +1878,8 @@ function hyporootdettri2(T; options...)
 end
 
 function hyporootdettri3(T; options...)
-    # max u: u <= rootdet(W) where W is not full rank
-    tol = eps(T)^0.15
+    # max u: u <= rootdet(W) where W is not full rank, so there is no interior point
+    tol = test_tol(T)
     rt2 = sqrt(T(2))
     Random.seed!(1)
     side = 3
@@ -1897,7 +1897,7 @@ function hyporootdettri3(T; options...)
         cones = Cone{T}[Cones.HypoRootdetTri{T, R}(dim)]
 
         r = build_solve_check(c, A, b, G, h, cones, tol; options...)
-        @test r.status == Solvers.Optimal
+        @test r.status in (Solvers.Optimal, Solvers.NearOptimal)
         @test r.primal_obj ≈ 0 atol = tol rtol = tol
         @test r.x[1] ≈ zero(T) atol = tol rtol = tol
     end
