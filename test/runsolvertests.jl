@@ -5,7 +5,6 @@ This Julia package Hypatia.jl is released under the MIT license; see LICENSE
 file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
 
-
 #=
 tests of the solver on small models, for data that are given in unusual forms, options, the setup, modified models,
 statuses, and linear systems
@@ -156,7 +155,10 @@ end
                 ((c, I, b, G, h), "`A` has size (2, 2) but `b` has length 1 and `c` has"),
                 ((c, A, b, sparse(G'), h), "`G` has size (2, 3) but `h` has length 3"),
                 ((c, A, b, -I, h), "`G` has size (2, 2) but `h` has length 3"),
-                ((c, A, b, ones(T, 4, 2), ones(T, 4)), "cones sum to 3 but `h` has length 4"),
+                (
+                    (c, A, b, ones(T, 4, 2), ones(T, 4)),
+                    "cones sum to 3 but `h` has length 4",
+                ),
             )
                 err = @test_throws DimensionMismatch Hypatia.Models.Model{T}(data..., cones)
                 @test occursin(message, err.value.msg)
@@ -241,8 +243,15 @@ end
             # minimize x₁ + 2x₂ + 3 subject to x₁ + x₂ = 1 and x ≥ 0
             T = Float64
             cones = Cone{T}[Cones.Nonnegative{T}(2)]
-            model =
-                Hypatia.Models.Model{T}(1:2, [1 1], [1], -I, spzeros(2), cones, obj_offset = 3)
+            model = Hypatia.Models.Model{T}(
+                1:2,
+                [1 1],
+                [1],
+                -I,
+                spzeros(2),
+                cones,
+                obj_offset = 3,
+            )
             solver = Solvers.Solver{T}(verbose = false)
             Solvers.load(solver, model)
             Solvers.solve(solver)
@@ -332,7 +341,8 @@ end
             # Stored zero in the last column, two orthant rows, then two shared scales set by
             # the middle row of G and the last entry of h.
             G = sparse([1, 2, 4, 3, 6], [1, 4, 3, 2, 1], T[-4, -0.0, -64, -4, -1], 7, 4)
-            cones = [Cones.Nonnegative{T}(2), Cones.EpiNormEucl{T}(3), Cones.EpiNormEucl{T}(2)]
+            cones =
+                [Cones.Nonnegative{T}(2), Cones.EpiNormEucl{T}(3), Cones.EpiNormEucl{T}(2)]
             minscale = sqrt(sqrt(eps(T)))
             for (Am, Gm) in ((A, G), (Matrix(A), G), (A, Matrix(G)))
                 model = Hypatia.Models.Model{T}(c, Am, b, Gm, h, cones)
@@ -376,12 +386,20 @@ end
             end
             # the entries have type T after rescaling
             for G in (sparse(fill(-1e40, 1, 1)), fill(-1e40, 1, 1), -1e40 * I),
-                syssolver in
-                (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
+                syssolver in (
+                    Solvers.QRCholDenseSystemSolver{T}(),
+                    Solvers.SymIndefDenseSystemSolver{T}(),
+                )
 
                 cones = Cone{T}[Cones.Nonnegative{T}(1)]
-                model =
-                    Hypatia.Models.Model{T}(T[1e20], zeros(T, 0, 1), T[], G, T[-1e20], cones)
+                model = Hypatia.Models.Model{T}(
+                    T[1e20],
+                    zeros(T, 0, 1),
+                    T[],
+                    G,
+                    T[-1e20],
+                    cones,
+                )
                 solver = Solvers.Solver{T}(; verbose = false, syssolver)
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
@@ -405,8 +423,10 @@ end
                     (T[1 1 1], Diagonal(-ones(T, 3))),
                     (sparse(T[1, 1, 1])', Diagonal(-ones(T, 3))),
                 ),
-                syssolver in
-                (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
+                syssolver in (
+                    Solvers.QRCholDenseSystemSolver{T}(),
+                    Solvers.SymIndefDenseSystemSolver{T}(),
+                )
 
                 # minimize x₁ + 2 x₂ + 3 x₃ subject to sum(x) = 1 and x >= 0
                 cones = Cone{T}[Cones.Nonnegative{T}(3)]
@@ -427,7 +447,14 @@ end
                 G = -one(T) * I
                 Solvers.load(
                     solver,
-                    Hypatia.Models.Model{T}(1:10, zeros(T, 0, 10), T[], G, -ones(T, 10), cones),
+                    Hypatia.Models.Model{T}(
+                        1:10,
+                        zeros(T, 0, 10),
+                        T[],
+                        G,
+                        -ones(T, 10),
+                        cones,
+                    ),
                 )
                 Solvers.solve(solver)
                 @test Solvers.get_status(solver) == Solvers.Optimal
@@ -454,7 +481,8 @@ end
             # a solve that reuses the setup starts from the same state as the first solve
             cones = Cone{T}[Cones.EpiNormEucl{T}(3)]
             (A, b) = (T[1 1 1], T[4])
-            model = Hypatia.Models.Model{T}(T[4, 2, 1], A, b, -one(T) * I, zeros(T, 3), cones)
+            model =
+                Hypatia.Models.Model{T}(T[4, 2, 1], A, b, -one(T) * I, zeros(T, 3), cones)
             solver = Solvers.Solver{T}(verbose = false)
             Solvers.load(solver, model)
             Solvers.solve(solver)
@@ -481,9 +509,16 @@ end
 
                 dep == 1 && (modified || !preprocess) && continue
                 data = map(M -> type(hcat(M, M[:, 1:dep])), (A, G))
-                model =
-                    Hypatia.Models.Model{T}(vcat(c, c[1:dep]), data[1], b, data[2], h, cones)
-                options = (; verbose = false, rescale = false, preprocess, syssolver = S{T}())
+                model = Hypatia.Models.Model{T}(
+                    vcat(c, c[1:dep]),
+                    data[1],
+                    b,
+                    data[2],
+                    h,
+                    cones,
+                )
+                options =
+                    (; verbose = false, rescale = false, preprocess, syssolver = S{T}())
                 solver = Solvers.Solver{T}(; iter_limit = 0, options...)
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
@@ -544,8 +579,10 @@ end
             (A, G) = (T[1 1 2; 2 2 4], T[-1 0 -1; 0 -1 -1])
             for type in (Matrix, sparse),
                 rescale in (false, true),
-                syssolver in
-                (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}()),
+                syssolver in (
+                    Solvers.QRCholDenseSystemSolver{T}(),
+                    Solvers.SymIndefDenseSystemSolver{T}(),
+                ),
                 (b2, c3, status) in (
                     (2, 3, Solvers.Optimal),
                     (3, 3, Solvers.PrimalInconsistent),
@@ -586,7 +623,8 @@ end
             # the initial x satisfies the equalities also without preprocessing
             (A_1, b_1) = (ones(T, 1, 3), T[1])
             model = Hypatia.Models.Model{T}(T[1, 2, 3], A_1, b_1, G, zeros(T, 3), cones)
-            solver = Solvers.Solver{T}(; verbose = false, preprocess = false, iter_limit = 0)
+            solver =
+                Solvers.Solver{T}(; verbose = false, preprocess = false, iter_limit = 0)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test A_1 * Solvers.get_x(solver) ≈ b_1 atol = test_tol(T)
@@ -634,7 +672,8 @@ end
             ) where {T <: Real}
                 for S in setup_syssolvers
                     cones = Cone{T}[Cones.Nonnegative{T}(length(h))]
-                    solver = Solvers.Solver{T}(; verbose = false, rescale, syssolver = S{T}())
+                    solver =
+                        Solvers.Solver{T}(; verbose = false, rescale, syssolver = S{T}())
                     Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
                     Solvers.solve(solver)
                     @test Solvers.get_status(solver) == status
@@ -772,7 +811,8 @@ end
             T = Float64
             cones = Cone{T}[Cones.Nonnegative{T}(1)]
             model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1;;], T[0], cones)
-            solver = Solvers.Solver{T}(verbose = false, syssolver = FailingSystemSolver{T}())
+            solver =
+                Solvers.Solver{T}(verbose = false, syssolver = FailingSystemSolver{T}())
             Solvers.load(solver, model)
             @test_throws "load failed" Solvers.solve(solver)
             # the setup is repeated, not reused
@@ -946,8 +986,12 @@ end
 
                 syssolver = FailingLHSSystemSolver{T}(inner())
                 stepper = stepper()
-                solver =
-                    Solvers.Solver{T}(; verbose = false, near_factor = 1, stepper, syssolver)
+                solver = Solvers.Solver{T}(;
+                    verbose = false,
+                    near_factor = 1,
+                    stepper,
+                    syssolver,
+                )
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
                 @test Solvers.get_status(solver) == Solvers.NumericalFailure
@@ -969,7 +1013,8 @@ end
                 ]
                 A = sparse(T[1 1 1 0])
                 G = sparse(T[-1 0 0 0; 0 -1 0 0; 0 0 -1 0; 0 0 0 -1; 0 1 0 0])
-                model = Hypatia.Models.Model{T}(T[1, 2, 3, 1], A, T[2], G, zeros(T, 5), cones)
+                model =
+                    Hypatia.Models.Model{T}(T[1, 2, 3, 1], A, T[2], G, zeros(T, 5), cones)
                 syssolver = Solvers.SymIndefSparseSystemSolver{T}()
                 solver = Solvers.Solver{T}(;
                     verbose = false,
@@ -983,7 +1028,8 @@ end
                 point.s .= [1, del, 1, 1 - del, 0]
                 point.z .= [del, 1, 1, del - 1, 0]
                 solver.mu = del
-                for (cone, s_k, z_k) in zip(solver.model.cones, point.s_views, point.z_views)
+                for (cone, s_k, z_k) in
+                    zip(solver.model.cones, point.s_views, point.z_views)
                     primal_k = (Cones.use_dual_barrier(cone) ? z_k : s_k)
                     Cones.load_point(cone, primal_k, inv(sqrt(del)))
                     Cones.reset_data(cone)
@@ -1063,8 +1109,10 @@ end
                 return sol
             end
             for perturb! in (scale_x!, make_nonfinite!)
-                syssolver =
-                    InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), perturb!)
+                syssolver = InaccurateSystemSolver{T}(
+                    Solvers.SymIndefDenseSystemSolver{T}(),
+                    perturb!,
+                )
                 solver = Solvers.Solver{T}(; verbose = false, syssolver)
                 Solvers.load(solver, model())
                 Solvers.solve(solver)
@@ -1086,9 +1134,12 @@ end
                     sol.kap[] = floatmax(T)
                     return sol
                 end
-                syssolver =
-                    InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), spoil!)
-                solver = Solvers.Solver{T}(; verbose = false, stepper = stepper(), syssolver)
+                syssolver = InaccurateSystemSolver{T}(
+                    Solvers.SymIndefDenseSystemSolver{T}(),
+                    spoil!,
+                )
+                solver =
+                    Solvers.Solver{T}(; verbose = false, stepper = stepper(), syssolver)
                 Solvers.load(solver, model())
                 Solvers.solve(solver)
                 @test Solvers.get_status(solver) == Solvers.NumericalFailure
@@ -1114,7 +1165,8 @@ end
         if Hypatia.USE_GPL_LIBS
             @testset "singular sparse matrix" begin
                 cache = Hypatia.UMFPACKNonSymCache{Float64}()
-                matrix(d) = sparse([1, 2, 2, 3, 3], [1, 1, 2, 2, 3], [1.0, 2, 1, 1, d], 3, 3)
+                matrix(d) =
+                    sparse([1, 2, 2, 3, 3], [1, 1, 2, 2, 3], [1.0, 2, 1, 1, d], 3, 3)
                 (nonsingular, singular) = (matrix(4), matrix(0))
                 b = [1.0, 3, 5]
                 for A in (singular, nonsingular, singular, singular, nonsingular)
@@ -1144,7 +1196,8 @@ end
                 @test Hypatia.fact_ops(cache, sparse(tril(ones(n, n)))) == sum(abs2, 1:n)
                 # no fill if the dense column is eliminated last
                 arrow = sparse([1:n; fill(k, n)], [1:n; 1:n], 1.0)
-                @test Hypatia.fact_ops(cache, sparse(tril(arrow + arrow'))) == 4 * (n - 1) + 1
+                @test Hypatia.fact_ops(cache, sparse(tril(arrow + arrow'))) ==
+                      4 * (n - 1) + 1
             end
         end
 
@@ -1159,7 +1212,8 @@ end
                 Solvers.SymIndefDenseSystemSolver,
             )
                 options = (; verbose = false, preprocess = false, rescale = false)
-                solver = Solvers.Solver{T}(; iter_limit = 30, options..., syssolver = S{T}())
+                solver =
+                    Solvers.Solver{T}(; iter_limit = 30, options..., syssolver = S{T}())
                 r = build_solve_check(c, A, b, -I, h, cones, 1e-6; solver)
                 @test r.status == Solvers.Optimal
                 @test r.primal_obj ≈ n atol = 1e-6
@@ -1313,7 +1367,8 @@ end
                 (q + 4, 4),
             )
                 M = T[
-                    3 * (i == j) + cospi(T(i * j) / 7 + T(i) / 5) for i in 1:(p + q), j in 1:n
+                    3 * (i == j) + cospi(T(i * j) / 7 + T(i) / 5) for
+                    i in 1:(p + q), j in 1:n
                 ]
                 for use_dual_form in (nothing, false, true)
                     (A, G) = (M[1:p, :], M[(p + 1):end, :])
@@ -1457,7 +1512,14 @@ end
             cones = Cone{T}[Cones.Nonnegative{T}(n)]
             G = T[-(i == j) - cos(i * j) / 2n for i in 1:n, j in 1:n]
             @test Solvers.choose_syssolver(
-                Hypatia.Models.Model{T}(ones(T, n), zeros(T, 0, n), T[], G, -ones(T, n), cones),
+                Hypatia.Models.Model{T}(
+                    ones(T, n),
+                    zeros(T, 0, n),
+                    T[],
+                    G,
+                    -ones(T, n),
+                    cones,
+                ),
             ) isa Solvers.QRCholDenseSystemSolver{T}
         end
 

@@ -18,6 +18,7 @@ insts["various"] = vcat(
     insts["fast"],
     [
         ((8, false), :SOCExpPSD),
+        # SymIndefDense reaches the default tolerances, but the default system solver does not
         ((10, true), nothing, (default_tol_relax = 1000,)),
         ((10, false), :SOCExpPSD),
     ],
