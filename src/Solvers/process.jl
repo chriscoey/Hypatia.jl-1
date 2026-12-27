@@ -31,11 +31,6 @@ function LinearAlgebra.lmul!(
     return copyto!(x, lmul!(Qt.Q.Q', x[Qt.Q.prow]))
 end
 
-# G Q, where a very inefficient method is used for sparse G and sparse QR
-# see https://github.com/JuliaLang/julia/issues/31124#issuecomment-501540818
-mul_G_Q(G, Q) = G * Q
-mul_G_Q(G::AbstractMatrix, Q::RowPermutedQ) = G[:, Q.prow] * Q.Q
-
 # Q factor and column permutation of a pivoted QR factorization
 get_Q_piv(qr_fact::QRPivoted) = (qr_fact.Q, qr_fact.p)
 @static if USE_GPL_LIBS
@@ -62,6 +57,15 @@ function Base.:\(F::IndependentQR{T}, b::Vector{T}) where {T <: Real}
     Qb = lmul!(F.Q', copy(b))
     return ldiv!(F.R, Qb[axes(F.R, 1)])
 end
+
+# solution of A x = r with the least norm, for independent rows of A, from a QR factorization of A' or
+# by an iterative method
+function least_norm(F::IndependentQR{T}, A, r::Vector{T}) where {T <: Real}
+    x = zeros(T, size(A, 2))
+    x[axes(F.R, 1)] = F.R' \ r
+    return lmul!(F.Q, x)
+end
+least_norm(::Any, A, r::Vector) = IterativeSolvers.lsqr(LinearMaps.LinearMap(A), r)
 
 # largest residual of the equalities Σₖ Mₖ xₖ = rhs, each relative to the magnitude of its
 # own right-hand side if that exceeds 1, for checking the consistency of the equalities. Those
@@ -238,7 +242,7 @@ function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# update data for b, c, h from dual equality preprocessing/reduction
+# update data for c from dual equality preprocessing
 # and return initial x as least squares solution to Ax = b, Gx = h - s
 function update_dual_eq(solver::Solver{T}, init_s::Vector{T}) where {T <: Real}
     model = solver.model
@@ -305,12 +309,7 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
 
     if Ap_rank < p
         # some dependent primal equalities, so check if they are consistent
-        # x_sub = Q * vcat((R' \ b_sub), zeros(n - Ap_rank))
-        x_sub = zeros(T, model.n)
-        @views x_sub1 = x_sub[1:Ap_rank]
-        @views copyto!(x_sub1, model.b[y_keep_idxs])
-        ldiv!(Ap_fact.R', x_sub1)
-        lmul!(Ap_fact.Q, x_sub)
+        x_sub = least_norm(Ap_fact, A, model.b[y_keep_idxs])
         residual_max = max_rel_residual((A,), (x_sub,), model.b, y_keep_idxs)
         if residual_max > solver.tol_inconsistent
             if solver.verbose
@@ -328,69 +327,26 @@ function handle_primal_eq(solver::Solver{T}) where {T <: Real}
         end
     end
 
+    # modify model to remove/reorder some dual variables y
+    model.A = A[y_keep_idxs, :]
+    model.p = Ap_rank
     solver.y_keep_idxs = y_keep_idxs
-
-    if !solver.config.reduce
-        # not reducing
-        # modify model to remove/reorder some dual variables y
-        model.A = A[y_keep_idxs, :]
-        model.p = Ap_rank
-        return
-    end
-
-    # reduce
-    model.n -= Ap_rank
-
-    # [GQ1 GQ2] = G0 * Q
-    GQ = mul_G_Q(convert(Matrix{T}, model.G), Ap_fact.Q)
-    solver.reduction = Reduction{T}(GQ[:, 1:Ap_rank], zeros(T, Ap_rank), zeros(T, Ap_rank))
-    # G = GQ2
-    model.G = GQ[:, (Ap_rank + 1):end]
-
-    # A is empty; b is needed until `update_primal_eq` empties it
-    model.p = 0
-    model.A = zeros(T, 0, model.n)
     return
 end
 
-# update data for b, c, h from primal equality preprocessing/reduction
+# update data for b from primal equality preprocessing
 # and return initial y as least squares solution to A'y = -c - G'z
 function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real}
     model = solver.model
-    isempty(model.b) && return zeros(T, 0) # model.p may already be zero
+    model.b = model.b[solver.y_keep_idxs]
+    isempty(model.b) && return zeros(T, 0)
 
-    if isnothing(solver.reduction)
-        # not reducing
-        model.b = model.b[solver.y_keep_idxs]
-
-        rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
-        if solver.init_use_indirect
-            # use indirect method TODO pick lsqr or lsmr
-            return IterativeSolvers.lsqr(model.A', rhs_y)
-        end
-        return solver.Ap_fact \ rhs_y
+    rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
+    if solver.init_use_indirect
+        # use indirect method TODO pick lsqr or lsmr
+        return IterativeSolvers.lsqr(model.A', rhs_y)
     end
-
-    # reduce
-    # [cQ1 cQ2] = c0' * Q
-    # c = cQ2
-    (; GQ1, cQ1, Rpib0) = solver.reduction
-    Ap_rank = length(Rpib0)
-    cQ = lmul!(solver.Ap_fact.Q', copy(model.c))
-    @views copyto!(cQ1, cQ[1:Ap_rank])
-    model.c = cQ[(Ap_rank + 1):end]
-
-    @views copyto!(Rpib0, model.b[solver.y_keep_idxs])
-    ldiv!(solver.Ap_fact.R', Rpib0)
-    # offset = offset0 + cQ1 * (R' \ b0)
-    model.obj_offset += dot(cQ1, Rpib0)
-
-    model.b = zeros(T, 0)
-
-    # h = h0 - GQ1 * (R' \ b0)
-    model.h = mul!(copy(model.h), GQ1, Rpib0, -1, true)
-
-    return zeros(T, 0)
+    return solver.Ap_fact \ rhs_y
 end
 
 # (pivoted) QR factorizations are usually rank-revealing but may be unreliable
@@ -427,12 +383,8 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     # undo the preprocessing of x and y
     result.x .= 0
     result.y .= 0
-    if isnothing(solver.reduction)
-        @views @. result.x[solver.x_keep_idxs] = point.x / scale
-        @views @. result.y[solver.y_keep_idxs] = point.y / scale
-    else
-        unreduce!(result, solver, scale, is_solution)
-    end
+    @views @. result.x[solver.x_keep_idxs] = point.x / scale
+    @views @. result.y[solver.y_keep_idxs] = point.y / scale
 
     if solver.used_rescaling
         # unscale result
@@ -446,23 +398,5 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t)
     solver.has_result = true
 
-    return
-end
-
-# recover x and y from the variables of the reduced model and z in result
-function unreduce!(result::Point, solver::Solver, scale::Real, is_solution::Bool)
-    (; GQ1, cQ1, Rpib0) = solver.reduction
-
-    # x = Q * [(R' \ b0), x]
-    Ap_rank = length(Rpib0)
-    is_solution && @views copyto!(result.x[1:Ap_rank], Rpib0)
-    @views @. result.x[(Ap_rank + 1):end][solver.x_keep_idxs] = solver.point.x / scale
-    lmul!(solver.Ap_fact.Q, result.x)
-
-    # y = R \ (-cQ1' - GQ1' * z)
-    y = GQ1' * result.z
-    is_solution && (y .+= cQ1)
-    ldiv!(solver.Ap_fact.R, y)
-    @views @. result.y[solver.y_keep_idxs] = -y
     return
 end
