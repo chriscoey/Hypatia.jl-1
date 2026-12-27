@@ -78,15 +78,16 @@ function apply_lhs_k(
 end
 
 include("blocks.jl")
+include("nullspace.jl")
 include("qrchol.jl")
+
+# these eliminate tau too, with methods of solve_subsystem3 that solve for x, y, z, and possibly s,
+# with tau = 0
+const ElimTauSystemSolver{T} = Union{SymIndefSystemSolver{T}, QRCholDenseSystemSolver{T}}
 
 # reduce to 4x4 subsystem
 function solve_system(
-    syssolver::Union{
-        NaiveElimSystemSolver{T},
-        SymIndefSystemSolver{T},
-        QRCholSystemSolver{T},
-    },
+    syssolver::Union{NaiveElimSystemSolver{T}, ElimTauSystemSolver{T}},
     solver::Solver{T},
     sol::Point{T},
     rhs::Point{T},
@@ -97,9 +98,7 @@ function solve_system(
     tau = sol.tau[]
 
     # lift to get s and kap
-    # s = -G*x + h*tau - zrhs
-    @. sol.s = model.h * tau - rhs.z
-    mul!(sol.s, model.G, sol.x, -1, true)
+    solve_s(syssolver, model, sol, rhs)
 
     # kap = -mu/taubar^2*tau + kaprhs
     taubar = solver.point.tau[]
@@ -108,49 +107,36 @@ function solve_system(
     return sol
 end
 
+# s = -G*x + h*tau - zrhs
+function solve_s(::SystemSolver, model::Models.Model, sol::Point, rhs::Point)
+    @. sol.s = model.h * sol.tau[] - rhs.z
+    mul!(sol.s, model.G, sol.x, -1, true)
+    return
+end
+
 # reduce to 3x3 subsystem
 function solve_subsystem4(
-    syssolver::Union{SymIndefSystemSolver{T}, QRCholSystemSolver{T}},
+    syssolver::ElimTauSystemSolver{T},
     solver::Solver{T},
     sol::Point{T},
     rhs::Point{T},
 ) where {T <: Real}
     model = solver.model
-    rhs_sub = syssolver.rhs_sub
-    sol_sub = syssolver.sol_sub
-
-    @. rhs_sub.x = rhs.x
-    @. rhs_sub.y = -rhs.y
-    for (k, cone_k) in enumerate(model.cones)
-        setup_rhs3_k(syssolver, cone_k, k, rhs, sol, rhs_sub)
-    end
-
-    solve_subsystem3(syssolver, solver, sol_sub, rhs_sub)
+    (; sol_sub, sol_const) = syssolver
+    solve_subsystem3(syssolver, solver, sol_sub, rhs)
 
     # lift to get tau
-    sol_const = syssolver.sol_const
     tau_num = rhs.tau[] + rhs.kap[] + dot_obj(model, sol_sub)
     taubar = solver.point.tau[]
     tau_denom = solver.mu / taubar / taubar - dot_obj(model, sol_const)
     sol_tau = tau_num / tau_denom
 
-    dim3 = length(sol_sub.vec)
-    @. sol.vec[1:dim3] = sol_sub.vec + sol_tau * sol_const.vec
+    # these solutions can have s too
+    idxs = eachindex(sol_sub.vec)
+    @. sol.vec[idxs] = sol_sub.vec + sol_tau * sol_const.vec
     sol.tau[] = sol_tau
 
     return sol
-end
-
-function setup_point_sub(
-    syssolver::Union{SymIndefSystemSolver{T}, QRCholSystemSolver{T}},
-    model::Models.Model{T},
-) where {T <: Real}
-    syssolver.sol_sub = point_sub(model, false)
-    syssolver.rhs_sub = point_sub(model, false)
-    syssolver.rhs_const = point_sub(model, false)
-    syssolver.sol_const = point_sub(model, false)
-    set_point_sub_rhs(syssolver, model)
-    return
 end
 
 function setup_point_sub(
@@ -159,6 +145,18 @@ function setup_point_sub(
 ) where {T <: Real}
     syssolver.sol_sub = point_sub(model, true)
     syssolver.rhs_sub = point_sub(model, true)
+    return
+end
+
+function setup_point_sub(
+    syssolver::SymIndefSystemSolver{T},
+    model::Models.Model{T},
+) where {T <: Real}
+    syssolver.sol_sub = point_sub(model, false)
+    syssolver.rhs_sub = point_sub(model, false)
+    syssolver.sol_const = point_sub(model, false)
+    syssolver.rhs_const = Point(model)
+    set_point_sub_rhs(syssolver, model)
     return
 end
 
@@ -175,13 +173,13 @@ function point_sub(model::Models.Model{T}, has_tau::Bool) where {T <: Real}
 end
 
 function set_point_sub_rhs(
-    syssolver::Union{QRCholSystemSolver{T}, SymIndefSystemSolver{T}},
+    syssolver::ElimTauSystemSolver{T},
     model::Models.Model{T},
 ) where {T <: Real}
     rhs_const = syssolver.rhs_const
     @. rhs_const.x = -model.c
-    @. rhs_const.y = model.b
-    @. rhs_const.z = model.h
+    @. rhs_const.y = -model.b
+    @. rhs_const.z = -model.h
     return
 end
 
