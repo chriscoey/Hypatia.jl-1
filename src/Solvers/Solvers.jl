@@ -38,6 +38,8 @@ const BoolOrNothing = Union{Bool, Nothing}
 
 include("point.jl")
 
+include("scaling.jl")
+
 # solver termination status codes
 @enum Status begin
     NotLoaded
@@ -203,6 +205,7 @@ mutable struct Solver{T <: Real}
     # model to solve, after rescaling and preprocessing, and its preprocessing data
     model::Models.Model{T}
     used_dense_model::Bool # the option, or chosen if that is `nothing`
+    scaling::Union{Nothing, Scaling{T}} # nothing if the model was not rescaled
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
@@ -230,12 +233,6 @@ mutable struct Solver{T <: Real}
     res_norm_cutoff::T # desired worst-case residual norm (inf) on direction
     max_ref_steps::Int # maximum number of steps in each cycle of iterative refinement
     worst_dir_res::T # largest residual norm (inf) on the directions of the last step
-
-    # data scaling
-    used_rescaling::Bool
-    b_scale::Vector{T}
-    c_scale::Vector{T}
-    h_scale::Vector{T}
 
     function Solver{T}(;
         verbose::Bool = true,
@@ -491,7 +488,14 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     solver.result = Point(model)
     use_dense_model = solver.used_dense_model
     Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
-    solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
+    solver.scaling = nothing
+    if solver.rescale && model.A isa AbstractMatrix && model.G isa AbstractMatrix
+        solver.time_rescale = @elapsed begin
+            solver.scaling = Scaling(model)
+            scale_matrices!(model, solver.scaling)
+            scale_vectors!(model, solver.scaling)
+        end
+    end
     Models.convert_matrices!(model, use_dense_model)
 
     # do not keep data from an earlier setup
@@ -525,12 +529,8 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     model.c = copy(orig_model.c)
     model.b = copy(orig_model.b)
     model.h = copy(orig_model.h)
-    if solver.used_rescaling
-        # rescale using scalings computed during first load
-        model.c ./= solver.c_scale
-        model.b ./= solver.b_scale
-        model.h ./= solver.h_scale
-    end
+    # use the scales of the loaded model
+    isnothing(solver.scaling) || scale_vectors!(model, solver.scaling)
 
     setup_point(solver, false)
 
