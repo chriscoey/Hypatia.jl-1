@@ -84,76 +84,6 @@ function max_rel_residual(
     return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
 end
 
-# rescale the rows and columns of the conic data to get an equivalent conic problem
-function rescale_data(solver::Solver{T}) where {T <: Real}
-    solver.rescale || return false
-    (A, G) = (solver.model.A, solver.model.G)
-    if !isa(A, AbstractMatrix) || !isa(G, AbstractMatrix)
-        return false
-    end
-    return rescale_data(solver, A, G)
-end
-
-# separate method so that A and G have concrete types
-function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
-    model = solver.model
-    (c, b, h) = (model.c, model.b, model.h)
-
-    minval = sqrt(eps(T))
-    maxabsmin(v::AbstractVecOrMat) = mapreduce(abs, max, v; init = minval)
-    # absolute maxima of the columns (dims = 1) or rows (dims = 2), at least minval;
-    # O(nnz + rows + columns) time for a SparseMatrixCSC
-    # float first since abs(typemin(Int)) is negative
-    absfloat(x) = abs(float(x))
-    maxabsmin(v::Diagonal, ::Int, ::Int) = max.(absfloat.(v.diag), minval)
-    function maxabsmin(v::AbstractMatrix, dims::Int, len::Int)
-        # keep any wider entry type until the square root
-        R = promote_type(T, eltype(v))
-        r = fill!(Matrix{R}(undef, dims == 1 ? (1, len) : (len, 1)), minval)
-        return vec(maximum!(absfloat, r, v; init = false))
-    end
-    A_cols = maxabsmin(A, 1, model.n)
-    A_rows = maxabsmin(A, 2, model.p)
-    G_cols = maxabsmin(G, 1, model.n)
-    G_rows = maxabsmin(G, 2, model.q)
-
-    @inbounds solver.c_scale =
-        c_scale = T[sqrt(max(abs(c[j]), A_cols[j], G_cols[j])) for j in eachindex(c)]
-    @inbounds solver.b_scale =
-        b_scale = T[sqrt(max(abs(b[i]), A_rows[i])) for i in eachindex(b)]
-
-    h_scale = solver.h_scale = ones(T, model.q)
-    for (k, cone) in enumerate(model.cones)
-        idxs = model.cone_idxs[k]
-        if cone isa Cones.Nonnegative
-            for i in idxs
-                @inbounds h_scale[i] = sqrt(max(abs(h[i]), G_rows[i]))
-            end
-        else
-            # TODO store single scale value only?
-            @inbounds @views h_scale[idxs] .=
-                sqrt(max(maxabsmin(h[idxs]), maxabsmin(G_rows[idxs])))
-        end
-    end
-
-    # if a scale is not finite, keep the data unchanged, since a division by it would turn
-    # entries that are too large for T into zeros, which the check of the data does not find
-    all(scale -> all(isfinite, scale), (c_scale, b_scale, h_scale)) || return false
-
-    c_diag = Diagonal(c_scale)
-    model.c = c_diag \ c
-    model.A = A / c_diag
-    model.G = G / c_diag
-    b_diag = Diagonal(b_scale)
-    model.b = b_diag \ b
-    ldiv!(b_diag, model.A)
-    h_diag = Diagonal(h_scale)
-    model.h = h_diag \ h
-    ldiv!(h_diag, model.G)
-
-    return true
-end
-
 function handle_dual_eq(solver::Solver{T}) where {T <: Real}
     model = solver.model
     n = model.n
@@ -390,14 +320,7 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     @views @. result.x[solver.x_keep_idxs] = point.x / scale
     @views @. result.y[solver.y_keep_idxs] = point.y / scale
 
-    if solver.used_rescaling
-        # unscale result
-        result.s .*= solver.h_scale
-        result.z ./= solver.h_scale
-        result.y ./= solver.b_scale
-        result.x ./= solver.c_scale
-    end
-
+    isnothing(solver.scaling) || unscale!(result, solver.scaling)
     solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t)
     solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t)
     solver.has_result = true
