@@ -6,272 +6,233 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
 
 #=
-QR+Cholesky linear system solver
-requires precomputed QR factorization of A'
+null space method for the system of SymIndef, with QR factorizations in the setup and a Cholesky
+factorization of a smaller positive definite matrix at each point
 
-solves linear system in naive.jl by first eliminating s, kap, and tau via the
-method in the symindef solver, then reducing the 3x3 symmetric indefinite system
-to a series of low-dimensional operations via a procedure similar to that
-described by S10.3 of
-http://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf
-
-TODO iterative refinement for 3x3 solution
+without the equation for tau, and with tau = 0 and kap eliminated, the system in common.jl is
+A'*y + G'*z = xrhs
+A*x = -yrhs
+G*x + s = -zrhs
+(pr bar) z_k + mu*H_k*s_k = srhs_k
+(du bar) mu*H_k*z_k + s_k = srhs_k
+these are the optimality conditions of a convex quadratic problem in x with the constraints
+A*x = -yrhs, and of its dual problem in (y, z) with the constraints A'*y + G'*z = xrhs. Either has the
+form
+C'*w = r, t = a - L*w, u = the solution of the equations of the cones for t, C*l = f - L'*u
+- primal: w = x, l = y, C = A', L = G, t = s, u = z, r = -yrhs, a = -zrhs, f = xrhs
+- dual: w = (y, z), l = x, C = -[A; G], L = [0 -I], t = z, u = s, r = -xrhs, a = 0, f = (yrhs, zrhs)
+If w changes by N*v, for a basis N of the null space of C', then u changes by W*B*v, where B is L*N and
+W_k is mu*H_k or its inverse. So from any solution w of C'*w = r, and u for this w, we get v from
+B'*W*B*v = N'*f - B'*u
+and then the multipliers l. We use the form with the smaller matrix, of dimension n - p or p + q - n.
+The first is described by S10.3 of http://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf
 =#
 
-abstract type QRCholSystemSolver{T <: Real} <: SystemSolver{T} end
-
-# per-cone part of the subsystem 3 right-hand side, separate so the cone has a concrete type
-function setup_rhs3_k(
-    ::QRCholSystemSolver{T},
-    cone_k::Cones.Cone{T},
-    k::Int,
-    rhs::Point{T},
-    sol::Point{T},
-    rhs_sub::Point{T},
-) where {T <: Real}
-    rhs_z_k = rhs.z_views[k]
-    rhs_s_k = rhs.s_views[k]
-    rhs_sub_z_k = rhs_sub.z_views[k]
-    if Cones.use_dual_barrier(cone_k)
-        z_temp_k = sol.z_views[k]
-        @. z_temp_k = -rhs_z_k - rhs_s_k
-        Cones.inv_hess_prod!(rhs_sub_z_k, z_temp_k, cone_k)
-    else
-        Cones.hess_prod!(rhs_sub_z_k, rhs_z_k, cone_k)
-        axpby!(-1, rhs_s_k, -1, rhs_sub_z_k)
-    end
-    return
-end
-
-function solve_subsystem3(
-    syssolver::QRCholSystemSolver{T},
-    solver::Solver{T},
-    sol::Point{T},
-    rhs::Point{T},
-) where {T <: Real}
-    model = solver.model
-    copyto!(sol.vec, rhs.vec)
-    x = sol.x
-    y = sol.y
-    z = sol.z
-
-    copyto!(syssolver.QpbxGHbz, x)
-    mul!(syssolver.QpbxGHbz, model.G', z, true, true)
-
-    if !iszero(model.p)
-        lmul!(solver.Ap_fact.Q', syssolver.QpbxGHbz)
-        ldiv!(solver.Ap_fact.R', y)
-        @views copyto!(sol.vec[1:(model.p)], y)
-
-        if !isempty(syssolver.Q2div)
-            mul!(syssolver.GQ1x, syssolver.GQ1, y)
-            for (k, cone_k) in enumerate(model.cones)
-                block_hess_prod_k!(syssolver.HGQ1x_k, syssolver.GQ1x_k, k, cone_k)
-            end
-            mul!(syssolver.Q2div, syssolver.GQ2', syssolver.HGQ1x, -1, true)
-        end
-    end
-
-    if !isempty(syssolver.Q2div)
-        @views x_sub2 = sol.vec[(model.p + 1):(model.n)]
-        ldiv!(x_sub2, syssolver.fact, syssolver.Q2div)
-    end
-
-    iszero(model.p) || lmul!(solver.Ap_fact.Q, x)
-
-    mul!(syssolver.Gx, model.G, x)
-    for (k, cone_k) in enumerate(model.cones)
-        block_hess_prod_k!(syssolver.HGx_k, syssolver.Gx_k, k, cone_k)
-    end
-
-    axpby!(true, syssolver.HGx, -1, z)
-
-    if !iszero(model.p)
-        copyto!(y, syssolver.Q1pbxGHbz)
-        mul!(y, syssolver.GQ1', syssolver.HGx, -1, true)
-        ldiv!(solver.Ap_fact.R, y)
-    end
-
-    return sol
-end
-
-function block_hess_prod!(
-    prod_k::AbstractVecOrMat{T},
-    arr_k::AbstractVecOrMat{T},
-    cone_k::Cones.Cone{T},
-) where {T <: Real}
-    if Cones.use_dual_barrier(cone_k)
-        Cones.inv_hess_prod!(prod_k, arr_k, cone_k)
-    else
-        Cones.hess_prod!(prod_k, arr_k, cone_k)
-    end
-    return
-end
-
-# block_hess_prod! on the k-th views, taking the vectors of views so that the views
-# are not allocated to pass them to a call that dispatches on the cone type
-function block_hess_prod_k!(
-    prods::Vector{<:AbstractMatrix{T}},
-    arrs::Vector{<:AbstractMatrix{T}},
-    k::Int,
-    cone_k::Cones.Cone{T},
-) where {T <: Real}
-    block_hess_prod!(prods[k], arrs[k], cone_k)
-    return
-end
-
-#=
-direct dense
-=#
-
-# rows of a dense matrix for one cone
+# rows of a dense matrix, or of a vector, for one cone
 const BlockView{T} =
     SubArray{T, 2, Matrix{T}, Tuple{UnitRange{Int}, Base.Slice{Base.OneTo{Int}}}, false}
+const VecView{T} = SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
 
-mutable struct QRCholDenseSystemSolver{T <: Real} <: QRCholSystemSolver{T}
-    lhs_sub::Symmetric{T, Matrix{T}}
-    lhs_sub_fact::Symmetric{T, Matrix{T}}
+mutable struct QRCholDenseSystemSolver{T <: Real} <: SystemSolver{T}
+    const use_dual_form::Union{Nothing, Bool} # by default, use the form with the smaller matrix
+    is_dual::Bool
+    space::NullSpace{T}
+    L::AbstractMatrix{T}
+    v::Vector{T}
+    t::Vector{T}
+    t_k::Vector{VecView{T}}
+    Bv::Vector{T}
+    Bv_k::Vector{VecView{T}}
+    temp::Vector{T}
+    temp_k::Vector{VecView{T}}
+
+    # B'*W*B
+    B::Matrix{T}
+    B_k::Vector{BlockView{T}}
+    WB::Matrix{T}
+    WB_k::Vector{BlockView{T}}
+    lhs::Symmetric{T, Matrix{T}}
+    lhs_fact::Symmetric{T, Matrix{T}}
     fact::Factorization{T}
 
-    rhs_sub::Point{T}
     sol_sub::Point{T}
     sol_const::Point{T}
     rhs_const::Point{T}
 
-    use_sqrt_hess_cones::Vector{Bool}
-    GQ1::AbstractMatrix{T}
-    GQ2::AbstractMatrix{T}
-    QpbxGHbz::Vector{T}
-    Q1pbxGHbz::SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
-    Q2div::SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
-    GQ1x::Vector{T}
-    HGQ1x::Vector{T}
-    HGQ2::Matrix{T}
-    Gx::Vector{T}
-    HGx::Vector{T}
-    HGQ1x_k::Vector{BlockView{T}}
-    GQ1x_k::Vector{BlockView{T}}
-    HGQ2_k::Vector{BlockView{T}}
-    GQ2_k::Vector
-    HGx_k::Vector{BlockView{T}}
-    Gx_k::Vector{BlockView{T}}
-
-    function QRCholDenseSystemSolver{T}() where {T <: Real}
-        syssolver = new{T}()
-        return syssolver
+    function QRCholDenseSystemSolver{T}(;
+        use_dual_form::Union{Nothing, Bool} = nothing,
+    ) where {T <: Real}
+        return new{T}(use_dual_form)
     end
 end
 
 function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T <: Real}
     model = solver.model
-    (n, p, q) = (model.n, model.p, model.q)
-    nmp = n - p
-    cone_idxs = model.cone_idxs
+    (; n, p, q, A, G, cone_idxs) = model
+    is_dual = syssolver.is_dual = something(syssolver.use_dual_form, n - p > p + q - n)
 
-    syssolver.lhs_sub = Symmetric(zeros(T, nmp, nmp), :U)
-    syssolver.lhs_sub_fact = zero(syssolver.lhs_sub)
-
-    syssolver.use_sqrt_hess_cones = falses(length(cone_idxs))
-
-    GQ = (iszero(p) ? model.G : mul_G_Q(model.G, solver.Ap_fact.Q))
-
-    syssolver.GQ2 = (iszero(p) ? GQ : GQ[:, (p + 1):end])
-    syssolver.HGQ2 = zeros(T, q, nmp)
-    syssolver.QpbxGHbz = zeros(T, n)
-    syssolver.Q2div = view(syssolver.QpbxGHbz, (p + 1):n)
-    syssolver.Gx = zeros(T, q)
-    syssolver.HGx = zeros(T, q)
-    syssolver.HGQ2_k = [view(syssolver.HGQ2, idxs, :) for idxs in cone_idxs]
-    syssolver.GQ2_k = [view(syssolver.GQ2, idxs, :) for idxs in cone_idxs]
-    syssolver.HGx_k = [view(syssolver.HGx, idxs, :) for idxs in cone_idxs]
-    syssolver.Gx_k = [view(syssolver.Gx, idxs, :) for idxs in cone_idxs]
-
-    if !iszero(p)
-        syssolver.GQ1 = GQ[:, 1:p]
-        syssolver.Q1pbxGHbz = view(syssolver.QpbxGHbz, 1:p)
-        syssolver.GQ1x = zeros(T, q)
-        syssolver.HGQ1x = zeros(T, q)
-        syssolver.HGQ1x_k = [view(syssolver.HGQ1x, idxs, :) for idxs in cone_idxs]
-        syssolver.GQ1x_k = [view(syssolver.GQ1x, idxs, :) for idxs in cone_idxs]
+    if is_dual
+        # A*x = -yrhs has no residual, as if the equalities were eliminated
+        rows = (iszero(p) ? nothing : p .+ (1:q))
+        syssolver.space = NullSpace(-[A; G], rows)
+        syssolver.L = [spzeros(T, q, p) -sparse(one(T) * I, q, q)]
+    else
+        syssolver.space = NullSpace(A')
+        syssolver.L = G
     end
+    B = syssolver.B = Matrix{T}(syssolver.L * syssolver.space.N)
+    syssolver.B_k = [view(B, idxs, :) for idxs in cone_idxs]
+    dim = size(B, 2)
 
-    setup_point_sub(syssolver, model)
+    syssolver.v = zeros(T, dim)
+    t = syssolver.t = zeros(T, q)
+    syssolver.t_k = [view(t, idxs) for idxs in cone_idxs]
+    Bv = syssolver.Bv = zeros(T, q)
+    syssolver.Bv_k = [view(Bv, idxs) for idxs in cone_idxs]
+    temp = syssolver.temp = zeros(T, q)
+    syssolver.temp_k = [view(temp, idxs) for idxs in cone_idxs]
 
+    WB = syssolver.WB = zeros(T, q, dim)
+    syssolver.WB_k = [view(WB, idxs, :) for idxs in cone_idxs]
+    syssolver.lhs = Symmetric(zeros(T, dim, dim), :U)
+    syssolver.lhs_fact = zero(syssolver.lhs)
+
+    syssolver.sol_sub = Point(model)
+    syssolver.sol_const = Point(model)
+    syssolver.rhs_const = Point(model)
+    set_point_sub_rhs(syssolver, model)
     return syssolver
+end
+
+# whether W_k is mu*H_k, not its inverse
+function is_hess(syssolver::QRCholDenseSystemSolver, cone_k::Cones.Cone)
+    return (Cones.use_dual_barrier(cone_k) == syssolver.is_dual)
+end
+
+function W_prod!(prod, arr, syssolver::QRCholDenseSystemSolver, cone_k::Cones.Cone)
+    if is_hess(syssolver, cone_k)
+        Cones.hess_prod!(prod, arr, cone_k)
+    else
+        Cones.inv_hess_prod!(prod, arr, cone_k)
+    end
+    return prod
 end
 
 function update_lhs(
     syssolver::QRCholDenseSystemSolver{T},
     solver::Solver{T},
 ) where {T <: Real}
-    model = solver.model
-
-    # update LHS and factorization
-    if !isempty(syssolver.Q2div)
-        update_lhs_fact(syssolver, solver) || return false
+    if !isempty(syssolver.v)
+        set_lhs(syssolver, solver.model.cones)
+        solver.time_upfact +=
+            @elapsed syssolver.fact = posdef_fact_copy!(syssolver.lhs_fact, syssolver.lhs)
+        issuccess(syssolver.fact) || return false
     end
-
-    # update solution for fixed c,b,h part
-    rhs_const = syssolver.rhs_const
-    @inbounds for (k, cone_k) in enumerate(model.cones)
-        @views h_k = model.h[model.cone_idxs[k]]
-        block_hess_prod!(rhs_const.z_views[k], h_k, cone_k)
-    end
-    solve_subsystem3(syssolver, solver, syssolver.sol_const, rhs_const)
-
+    solve_subsystem3(syssolver, solver, syssolver.sol_const, syssolver.rhs_const)
     return true
 end
 
-function update_lhs_fact(
-    syssolver::QRCholDenseSystemSolver{T},
-    solver::Solver{T},
-) where {T <: Real}
-    model = solver.model
-    lhs = syssolver.lhs_sub.data
-    cones = model.cones
-    use_sqrt_hess_cones = syssolver.use_sqrt_hess_cones
-    HGQ2 = syssolver.HGQ2
-    GQ2_k = syssolver.GQ2_k
-    HGQ2_k = syssolver.HGQ2_k
-
-    nmp = size(lhs, 1)
-    @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] = Cones.use_sqrt_hess_oracles(nmp, cones[k])
-    end
+function set_lhs(syssolver::QRCholDenseSystemSolver, cones::Vector{<:Cones.Cone})
+    (; B_k, WB, WB_k) = syssolver
+    lhs = syssolver.lhs.data
+    use_sqrt = Cones.use_sqrt_hess_oracles.(size(lhs, 1), cones)
 
     # sqrt cones
-    if any(use_sqrt_hess_cones)
-        idx = 1
-        @inbounds for k in eachindex(cones)
-            use_sqrt_hess_cones[k] || continue
-            cone_k = cones[k]
-            arr_k = GQ2_k[k]
-            q_k = length(model.cone_idxs[k])
-            @views prod_k = HGQ2[idx:(idx + q_k - 1), :]
-            if Cones.use_dual_barrier(cone_k)
-                Cones.inv_sqrt_hess_prod!(prod_k, arr_k, cone_k)
+    idx = 0
+    for k in findall(use_sqrt)
+        q_k = size(B_k[k], 1)
+        F_prod! = (
+            if is_hess(syssolver, cones[k])
+                Cones.sqrt_hess_prod!
             else
-                Cones.sqrt_hess_prod!(prod_k, arr_k, cone_k)
+                Cones.inv_sqrt_hess_prod!
             end
-            idx += q_k
-        end
-        @views outer_prod!(HGQ2[1:(idx - 1), :], lhs, true, false)
+        )
+        @views F_prod!(WB[idx .+ (1:q_k), :], B_k[k], cones[k])
+        idx += q_k
+    end
+    if idx > 0
+        @views outer_prod!(WB[1:idx, :], lhs, true, false)
     else
         fill!(lhs, 0)
     end
 
     # not sqrt cones
-    @inbounds for k in eachindex(cones)
-        use_sqrt_hess_cones[k] && continue
-        arr_k = GQ2_k[k]
-        prod_k = HGQ2_k[k]
-        block_hess_prod!(prod_k, arr_k, cones[k])
-        mul!(lhs, arr_k', prod_k, true, true)
+    for k in findall(!, use_sqrt)
+        W_prod!(WB_k[k], B_k[k], syssolver, cones[k])
+        mul!(lhs, B_k[k]', WB_k[k], true, true)
+    end
+    return
+end
+
+# solve for x, y, z, and s with tau = 0
+function solve_subsystem3(
+    syssolver::QRCholDenseSystemSolver{T},
+    solver::Solver{T},
+    sol::Point{T},
+    rhs::Point{T},
+) where {T <: Real}
+    (; is_dual, space, L, B, v, t, t_k, Bv, Bv_k, temp, temp_k) = syssolver
+    (; n, p, q, cones) = solver.model
+    yz_idxs = n .+ (1:(p + q))
+    if is_dual
+        (w, l, u, u_k) = (view(sol.vec, yz_idxs), sol.x, sol.s, sol.s_views)
+        (r, f) = (-rhs.x, view(rhs.vec, yz_idxs))
+        fill!(t, 0)
+    else
+        (w, l, u, u_k) = (sol.x, sol.y, sol.z, sol.z_views)
+        (r, f) = (-rhs.y, rhs.x)
+        @. t = -rhs.z
     end
 
-    # TODO try equilibration, iterative refinement etc like posvx/sysvx
-    solver.time_upfact += @elapsed syssolver.fact =
-        posdef_fact_copy!(syssolver.lhs_sub_fact, syssolver.lhs_sub)
+    particular!(w, space, r)
+    iszero(w) || mul!(t, L, w, -1, true)
+    solve_cones(syssolver, cones, u_k, t_k, rhs.s_views)
 
-    return issuccess(syssolver.fact)
+    if !isempty(v)
+        mul!(v, space.N', f)
+        mul!(v, B', u, -1, true)
+        ldiv!(syssolver.fact, v)
+        # update t and u by the change of w. If we computed them from the new w, then its rounding
+        # error would be multiplied by large Hessians, in linear equations
+        mul!(w, space.N, v, true, true)
+        mul!(Bv, B, v)
+        t .-= Bv
+        for (k, cone_k) in enumerate(cones)
+            W_prod!(temp_k[k], Bv_k[k], syssolver, cone_k)
+        end
+        u .+= temp
+    end
+    is_dual || copyto!(sol.s, t)
+
+    isempty(l) && return sol
+    g = mul!(copy(f), L', u, -1, true)
+    multiplier!(l, space, g)
+    return sol
 end
+
+# solve the equations of the cones for u given t
+function solve_cones(syssolver::QRCholDenseSystemSolver, cones, u_k, t_k, srhs_k)
+    for (k, cone_k) in enumerate(cones)
+        is_hess_k = is_hess(syssolver, cone_k)
+        solve_cone(u_k[k], t_k[k], srhs_k[k], syssolver.temp_k[k], cone_k, is_hess_k)
+    end
+    return
+end
+
+function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
+    if is_hess_k
+        copyto!(u, srhs)
+        iszero(t) && return
+        Cones.hess_prod!(temp, t, cone_k)
+        u .-= temp
+    else
+        temp .= srhs .- t
+        Cones.inv_hess_prod!(u, temp, cone_k)
+    end
+    return
+end
+
+# the solutions for tau = 0 have s already. If we computed it from x or z, then their rounding errors
+# would be multiplied by large Hessians, in the equations of the cones or in G*x + s = h*tau - zrhs
+solve_s(::QRCholDenseSystemSolver, ::Models.Model, ::Point, ::Point) = nothing

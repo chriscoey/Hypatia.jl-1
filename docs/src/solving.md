@@ -37,7 +37,7 @@ nothing # hide
 ```
 
 Now we load the model, solve it and query the solution.
-The log gives the size of the loaded model and, since the equality constraints are eliminated here, the size that is solved:
+The log starts with the size of the model:
 
 ```@repl native
 solver = Solvers.Solver{T}(verbose = true);
@@ -48,6 +48,9 @@ Solvers.get_primal_obj(solver)
 Solvers.get_dual_obj(solver)
 Solvers.get_x(solver)
 ```
+
+`Solvers.has_result(solver)` is `true` if there is a solution or certificate for the current model, which may be inaccurate, depending on the status.
+Otherwise, for example after inconsistent equality constraints or after modifying the model, the objective values are `NaN`, and `get_x`, `get_y`, `get_z` and `get_s` throw an error.
 
 ## MathOptInterface and JuMP
 
