@@ -79,7 +79,7 @@ function step(stepper::PredOrCentStepper{T}, solver::Solver{T}) where {T <: Real
     cones = model.cones
 
     # update linear system solver factorization
-    solver.time_upsys += @elapsed is_factorized = update_lhs(solver.syssolver, solver)
+    solver.time_upsys += @elapsed is_factorized = update_lhs(solver.used_syssolver, solver)
     if !is_factorized
         solver.verbose && println("linear system factorization failed")
         return false
