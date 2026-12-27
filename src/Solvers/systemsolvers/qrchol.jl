@@ -100,7 +100,7 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.sol_sub = Point(model)
     syssolver.sol_const = Point(model)
     syssolver.rhs_const = Point(model)
-    set_point_sub_rhs(syssolver, model)
+    set_vectors(syssolver, model)
     return syssolver
 end
 
