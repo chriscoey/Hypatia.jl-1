@@ -21,10 +21,9 @@ abstract type SparseNonSymCache{T <: Real} end
 
 abstract type SparseSymCache{T <: Real} end
 
-# helper for symmetric solvers that need nonzero diagonal
+# size of the shift of the diagonal, for symmetric factorizations without pivoting
 diag_min(::SparseSymCache{T}) where {T} = zero(T)
 
-# CHOLMOD needs nonzero diagonal
 diag_min(::SparseSymCache{Float64}) = sqrt(eps())
 
 # sparse cache interface, also implemented by the HSL and Pardiso extensions
@@ -106,10 +105,6 @@ symmetric
             cache.analyzed = true
         else
             ldlt!(cache.cholmod, A_symm, check = false)
-        end
-
-        if !issuccess(cache.cholmod)
-            ldlt!(cache.cholmod, A_symm, shift = 1e-4, check = false)
         end
         return issuccess(cache.cholmod)
     end

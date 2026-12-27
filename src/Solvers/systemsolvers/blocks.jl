@@ -74,7 +74,9 @@ struct BlockSystem{T <: Real}
     cone_blocks::Vector{ConeBlock{T}}
     # row and column of mu/(taubar^2), or nothing if tau is eliminated
     tau_entry::Union{Nothing, Tuple{Int, Int}}
-    # signs of the zero diagonals of a symmetric system, for factorizations that shift them
+    # signs of the diagonal blocks of a symmetric system, for factorizations that shift them: with
+    # any shift that has these signs, the matrix is quasidefinite, so it has an LDL' factorization
+    # with a diagonal D for every order of the rows
     diag_signs::Vector{Pair{UnitRange{Int}, Int}}
 end
 
@@ -162,7 +164,7 @@ function block_system(::SymIndef, model::Models.Model{T}) where {T <: Real}
         use_inv = !Cones.use_dual_barrier(cone_k)
         push!(cone_blocks, ConeBlock{T}(z[idxs_k], z[idxs_k], -1, cone_k, use_inv, I))
     end
-    diag_signs = [x => 1, y => -1]
+    diag_signs = [x => 1, y => -1, z => -1]
     return BlockSystem{T}(n + p + q, true, data_blocks, cone_blocks, nothing, diag_signs)
 end
 
@@ -311,6 +313,14 @@ end
 function update(solver::Sparse{T}, system::BlockSystem{T}, tau_val::T) where {T <: Real}
     for block in system.cone_blocks
         set_block!(solver.lhs, block, block.cone)
+    end
+    if system.is_symmetric
+        # the diagonals of the cone blocks need their shift again
+        (; colptr, nzval) = solver.lhs
+        shift = T(diag_min(solver.fact_cache))
+        for (; cols, sgn) in system.cone_blocks, col in cols
+            nzval[colptr[col]] += sgn * shift # the first entry of the lower triangle
+        end
     end
     isnothing(system.tau_entry) || (solver.lhs.nzval[solver.tau_idx] = tau_val)
     return
@@ -517,4 +527,40 @@ function solve_subsystem3(
     rhs_sub.z .*= -1
     solve_blocks(syssolver.block_solver, sol.vec, rhs_sub.vec)
     return sol
+end
+
+# The shift of the diagonal leaves a residual in the solved system. With s = -G*x + h*tau - zrhs,
+# the equations of the cones would have this residual times the Hessians, which are large near the
+# boundary, so get s from the equations of the cones instead.
+function solve_s(
+    syssolver::SymIndefSparseSystemSolver,
+    model::Models.Model,
+    sol::Point,
+    rhs::Point,
+)
+    temp = syssolver.rhs_sub # not needed anymore
+    for (k, cone_k) in enumerate(model.cones)
+        solve_s_k(sol.s_views[k], sol.z_views[k], rhs.s_views[k], temp.z_views[k], cone_k)
+    end
+    return
+end
+
+# separate so that the cone has a concrete type
+function solve_s_k(
+    s_k::AbstractVector{T},
+    z_k::AbstractVector{T},
+    rhs_k::AbstractVector{T},
+    temp_k::AbstractVector{T},
+    cone_k::Cones.Cone{T},
+) where {T <: Real}
+    if Cones.use_dual_barrier(cone_k)
+        # H*z + s = srhs
+        Cones.hess_prod!(temp_k, z_k, cone_k)
+        @. s_k = rhs_k - temp_k
+    else
+        # z + H*s = srhs
+        @. temp_k = rhs_k - z_k
+        Cones.inv_hess_prod!(s_k, temp_k, cone_k)
+    end
+    return
 end
