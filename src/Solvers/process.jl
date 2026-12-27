@@ -132,6 +132,10 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
         end
     end
 
+    # if a scale is not finite, the data stay unchanged, so that the entries that are NaN,
+    # infinite or too large for T are found after the conversion to T
+    all(scale -> all(isfinite, scale), (c_scale, b_scale, h_scale)) || return false
+
     c_diag = Diagonal(c_scale)
     model.c = c_diag \ c
     model.A = A / c_diag
