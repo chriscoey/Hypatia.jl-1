@@ -21,7 +21,7 @@ import Hypatia.USE_GPL_LIBS
 import Hypatia.outer_prod!
 import Hypatia.update_eigen!
 import Hypatia.spectral_outer!
-import Hypatia.posdef_fact_copy!
+import Hypatia.posdef_fact!
 import Hypatia.inv_fact!
 import Hypatia.ldiv_tri!
 import Hypatia.independent_cols_qr!
@@ -229,9 +229,9 @@ end
 function use_sqrt_hess_oracles(arr_dim::Int, cone::Cone)
     if !cone.hess_fact_updated
         (arr_dim < dimension(cone)) && return false # array is small
-        update_hess_fact(cone) || return false
+        update_hess_fact(cone)
     end
-    return (cone.hess_fact isa Cholesky)
+    return issuccess(cone.hess_fact)
 end
 
 # only use if use_sqrt_hess_oracles is true
@@ -488,8 +488,8 @@ function update_hess_fact(cone::Cone{T}) where {T <: Real}
         cone.hess_fact_mat = zero(cone.hess)
     end
 
-    # do not modify the hessian during recovery
-    cone.hess_fact = posdef_fact_copy!(cone.hess_fact_mat, cone.hess, false)
+    # if rounding makes the Hessian indefinite, this fails, and the line search rejects the point
+    cone.hess_fact = posdef_fact!(copyto!(cone.hess_fact_mat, cone.hess))
 
     cone.hess_fact_updated = true
     return issuccess(cone.hess_fact)

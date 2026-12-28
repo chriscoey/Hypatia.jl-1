@@ -2456,8 +2456,7 @@ function test_barrier(C::Type{Cones.EpiTrRelEntropyTri{T, R}}) where {T, R}
     Cones.load_point(cone, T[5 * 2.0 ^ -58, 1, 1])
     @test Cones.is_feas(cone)
     Cones.grad(cone)
-    @test Cones.update_hess_fact(cone)
-    @test !(cone.hess_fact.S_fact isa Cholesky)
+    @test !Cones.update_hess_fact(cone)
     @test !Cones.use_sqrt_hess_oracles(3, cone)
     # equal eigenvalues whose squares overflow
     point = fill(T(2)^512, 3)
@@ -2589,8 +2588,7 @@ function test_oracles(C::Type{Cones.WSOSInterpEpiNormOne{T}}) where {T}
         test_oracles(C(1 + ds, d, Ps), init_tol = Inf)
     end
 
-    # Cholesky of a diagonal Hessian block can fail numerically near the boundary;
-    # negate one so the inverse Hessian product takes the fallback factorization
+    # Cholesky of a diagonal Hessian block can fail numerically near the boundary; negate one
     cone = C(3, rand_interp(1, 1, T)...)
     Cones.setup_data!(cone)
     point = Cones.set_initial_point!(zeros(T, Cones.dimension(cone)), cone)
@@ -2602,10 +2600,8 @@ function test_oracles(C::Type{Cones.WSOSInterpEpiNormOne{T}}) where {T}
     Cones.hess_prod!(prod_vec, point, cone)
     cone.hess_blocks[2] .*= -1
     cone.hess_blocks[3] .*= -1
-    Cones.inv_hess_prod!(prod_vec, point, cone)
-    @test !isa(cone.hess_diag_facts[1], Cholesky)
+    @test all(isnan, Cones.inv_hess_prod!(prod_vec, point, cone))
     @test !Cones.use_sqrt_hess_oracles(1, cone)
-    @test Cones.hess_prod!(zero(point), prod_vec, cone) ≈ point
 
     # near the boundary, where the Hessian block at x₁ - x₂ is much larger than at x₁ + x₂
     gap = eps(T)^(T(3) / 8)
