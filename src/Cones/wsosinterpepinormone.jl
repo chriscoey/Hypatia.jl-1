@@ -296,11 +296,8 @@ function update_inv_hess_prod(cone::WSOSInterpEpiNormOne)
         (Hp, Hm) = (blocks[2 * r - 2], blocks[2 * r - 1])
         @. UU = Hp + Hm
         fact =
-            cone.hess_diag_facts[r - 1] = posdef_fact_copy!(
-                Symmetric(cone.hess_diags[r - 1], :U),
-                Symmetric(UU, :U),
-                false,
-            )
+            cone.hess_diag_facts[r - 1] =
+                posdef_fact_copy!(Symmetric(cone.hess_diags[r - 1], :U), Symmetric(UU, :U))
         @views Diz = cone.hess_Diz[block_idxs(U, r - 1), :]
         issuccess(fact) ? ldiv!(Diz, fact, Hm) : fill!(Diz, NaN)
         mul!(schur, Hp, Diz, 4, true)
@@ -310,7 +307,7 @@ function update_inv_hess_prod(cone::WSOSInterpEpiNormOne)
     end
 
     cone.hess_schur_fact =
-        posdef_fact_copy!(Symmetric(cone.hess_schur, :U), Symmetric(schur, :U), false)
+        posdef_fact_copy!(Symmetric(cone.hess_schur, :U), Symmetric(schur, :U))
 
     cone.inv_hess_prod_updated = true
     return
