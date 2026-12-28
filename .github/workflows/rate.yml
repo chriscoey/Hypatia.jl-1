@@ -1,7 +1,7 @@
 name: Rate
 on:
   push:
-    branches: [scratch/rate-3]
+    branches: [scratch/rate-4]
 permissions:
   contents: read
 jobs:
@@ -29,16 +29,16 @@ jobs:
           grep -m1 "model name" /proc/cpuinfo
           master=5c9a707e8f13839c4268e58fba3bfc20755be12e
           pr980=f33cf194c05c3f46137673d7ea77c7a12f6df06f
-          fix=3e77763db704deda8e8f36ca0235fd30dc2dbdff
+          fix=042e761e89cddd88351574d26b7aaffe1a0f30e6
           both=f637f1502d51b23b8ea11d4be95e1e00568c2069
-          for sha in $master $pr980 $fix $both; do
+          for sha in $master $fix; do
             git worktree add -q ../$sha $sha
             mkdir ../env-$sha
             julia --startup-file=no --project=../env-$sha -e 'using Pkg; Pkg.develop(path = ARGS[1]); Pkg.add(["DynamicPolynomials", "LinearMaps", "CliqueTrees", "GenericLinearAlgebra"]); Pkg.precompile()' ../$sha > ../$sha.log 2>&1 || tail -20 ../$sha.log
           done
-          for v in "master $master" "pr980 $pr980" "fix $fix" "both $both"; do
+          for v in "master $master" "fix $fix"; do
             set -- $v
-            (for i in 1 2; do TAG=$1-$i julia --startup-file=no --check-bounds=yes --project=../env-$2 .github/rate.jl wsosinterpepinormeucl$i ${{ matrix.copy }} 60 > ../$1-$i.out 2>&1; done) &
+            (for i in 1 2; do TAG=$1-$i julia --startup-file=no --check-bounds=yes --project=../env-$2 .github/rate.jl wsosinterpepinormeucl$i ${{ matrix.copy }} $((i * 120 - 60)) > ../$1-$i.out 2>&1; done) &
           done
           wait
           cat ../*.out | grep -v "^ *│\|^┌\|^└"
