@@ -475,7 +475,7 @@ function update_hess_fact(
 
     @. K *= zi * Λ / rtD'
     mul!(S, K, K', -1, true)
-    S_fact = posdef_fact_copy!(cone.hess_fact_mat, Symmetric(S, :U), false)
+    S_fact = posdef_fact_copy!(cone.hess_fact_mat, Symmetric(S, :U))
     cone.hess_fact = EpiTrRelEntropyTriHessFact(
         cone.z,
         copyto!(cone.fact_dzdV, cone.dzdV),

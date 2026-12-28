@@ -488,8 +488,7 @@ function update_hess_fact(cone::Cone{T}) where {T <: Real}
         cone.hess_fact_mat = zero(cone.hess)
     end
 
-    # do not modify the hessian during recovery
-    cone.hess_fact = posdef_fact_copy!(cone.hess_fact_mat, cone.hess, false)
+    cone.hess_fact = posdef_fact_copy!(cone.hess_fact_mat, cone.hess)
 
     cone.hess_fact_updated = true
     return issuccess(cone.hess_fact)

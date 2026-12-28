@@ -939,12 +939,11 @@ end
     end
 
     @testset "singular Hessian of a cone, $T" for T in all_reals
-        # the barriers depend only on sums of some variables, and the entries of the Hessians at
-        # the initial points are powers of 4, for which the factorizations have no rounding
+        # the barriers do not depend on some variables, so the Hessians have rows of zeros
         for use_dual in (false, true),
             cone in (
-                Cones.LinMatrixIneq{T, T}(fill(Matrix{T}(I, 4, 4), 2); use_dual),
-                Cones.WSOSInterpEpiNormOne{T}(2, 4, fill(ones(T, 4, 1), 2); use_dual),
+                Cones.LinMatrixIneq{T, T}([Matrix{T}(I, 4, 4), zeros(T, 4, 4)]; use_dual),
+                Cones.WSOSInterpEpiNormOne{T}(2, 4, [T[1; 1; 1; 0;;]]; use_dual),
             )
 
             Cones.setup_data!(cone)
@@ -956,7 +955,9 @@ end
             @test all(isnan, Cones.inv_hess(cone))
             @test !Cones.check_numerics(cone)
 
-            # a solve ends with a status, which depends on the rounding
+            # a solve ends with a status, which depends on the rounding. It needs an initial point in
+            # the interior of the dual cone, which the second cone does not have
+            cone isa Cones.LinMatrixIneq || continue
             (c, A, G) = (T[1], zeros(T, 0, 1), -point[:, :])
             model = Hypatia.Models.Model{T}(c, A, T[], G, point, Cone{T}[cone])
             syssolvers = Solvers.SystemSolver{T}[Solvers.SymIndefDenseSystemSolver{T}()]
