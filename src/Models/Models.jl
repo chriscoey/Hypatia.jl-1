@@ -12,7 +12,7 @@ module Models
 
 using DocStringExtensions
 using LinearAlgebra
-import SparseArrays: sparse
+using SparseArrays: SparseMatrixCSC, sparse
 import Hypatia.Cones
 
 """
@@ -143,6 +143,13 @@ end
 function convert_matrices!(model::Model{T}, use_dense::Bool) where {T <: Real}
     matrix_type = (use_dense ? Matrix{T} : AbstractMatrix{T})
     convert_matrix(M::AbstractMatrix) = convert(matrix_type, M)
+    # a narrower index type may not suffice for the matrices that we make from M
+    convert_matrix(M::SparseMatrixCSC) =
+        convert(use_dense ? Matrix{T} : SparseMatrixCSC{T, Int}, M)
+    # copy the adjoint of a vector to a matrix, since its own adjoint is not a matrix
+    convert_matrix(
+        M::Union{Adjoint{<:Any, V}, Transpose{<:Any, V}},
+    ) where {V <: AbstractVector} = convert_matrix(M[1:1, :])
     convert_matrix(M) = M
     model.A = convert_matrix(model.A)
     model.G = convert_matrix(model.G)
