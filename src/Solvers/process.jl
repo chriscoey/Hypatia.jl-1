@@ -178,9 +178,8 @@ end
 
 # solutions from a factorization of the independent columns of M = vcat(Ms...), or by an iterative method
 # without one: x with the smallest residual of M x = r, and v with the smallest norm that satisfies
-# M' v = r. Solutions from M'M are corrected once by their own residuals, which makes them about as
-# accurate as from a QR factorization of M, and so is v always because it decides about consistency.
-# Dependent columns that are kept get zeros in x, and their equalities in M' v = r are ignored
+# M' v = r. v is corrected once by its own residual because it decides about consistency. Dependent
+# columns that are kept get zeros in x, and their equalities in M' v = r are ignored
 function least_squares(fact::IndependentQR{T}, Ms::Tuple, r::Vector{T}) where {T <: Real}
     x = zeros(T, size(Ms[1], 2))
     x[fact.col_perm] = fact.R \ (fact.Q' * r[fact.row_perm])[axes(fact.R, 1)]
@@ -188,9 +187,7 @@ function least_squares(fact::IndependentQR{T}, Ms::Tuple, r::Vector{T}) where {T
 end
 function least_squares(fact::Factorization, Ms::Tuple, r::Vector)
     scale = power_of_2(r)
-    r = r / scale
-    x = fact \ transpose_product(Ms, r)
-    return scale * (x + fact \ transpose_product(Ms, r - product(Ms, x)))
+    return scale * (fact \ transpose_product(Ms, r / scale))
 end
 least_squares(::Nothing, Ms::Tuple, r::Vector) = IterativeSolvers.lsqr(linear_map(Ms), r)
 
