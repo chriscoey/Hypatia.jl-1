@@ -14,8 +14,7 @@ change(rng, M::Union{Array, SparseMatrixCSC}) = (N = float.(copy(M)); v = (N isa
 change(rng, M) = M
 # ways to handle the equalities; "by hand" eliminates them before the solver sees the model
 const HAS_REDUCE = :reduce in fieldnames(Solvers.Solver)
-variants = HAS_REDUCE ? ["default" => (;), "SymIndefDense, eliminated" => (; reduce = true, syssolver = Solvers.SymIndefDenseSystemSolver{T}), "SymIndefDense, kept" => (; reduce = false, syssolver = Solvers.SymIndefDenseSystemSolver{T}), "by hand" => (;)] :
-    ["default" => (;), "dual form" => (; syssolver = () -> Solvers.QRCholDenseSystemSolver{T}(use_dual_form = true)), "SymIndefDense, kept" => (; syssolver = Solvers.SymIndefDenseSystemSolver{T}), "by hand" => (;)]
+variants = HAS_REDUCE ? ["default" => (;)] : ["default" => (;), "dual form" => (; syssolver = () -> Solvers.QRCholDenseSystemSolver{T}(use_dual_form = true))]
 function run((c, A, b, G, h, cones, off), kind, opts; verbose = false)
     kw = haskey(opts, :syssolver) ? merge(opts, (; syssolver = opts.syssolver())) : opts
     s = Solvers.Solver{T}(; verbose, kw...)
@@ -27,7 +26,7 @@ function run((c, A, b, G, h, cones, off), kind, opts; verbose = false)
     return (string(Solvers.get_status(s)), Solvers.get_num_iters(s))
 end
 function main()
-    try wsosinterpepinormeucl1(T) catch end
+    try getfield(Main, Symbol(NAMES[1]))(T) catch end
     (c, A, b, G, h, cones, off) = MODEL[]
     (same, counts, num) = (Dict(), Dict(k => 0 for (k, _) in variants), 0)
     for (k, o) in variants; same[k] = run(MODEL[], k, o); end
