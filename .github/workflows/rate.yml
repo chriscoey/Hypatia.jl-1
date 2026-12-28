@@ -1,7 +1,7 @@
 name: Rate
 on:
   push:
-    branches: [scratch/rate-1]
+    branches: [scratch/rate-2]
 permissions:
   contents: read
 jobs:
@@ -12,8 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['1.10', '1']
-        copy: [1, 2, 3, 4]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        version: ['1.10']
+        include:
+          - {version: '1', copy: 1}
+          - {version: '1', copy: 2}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,7 +27,6 @@ jobs:
       - name: measure
         run: |
           grep -m1 "model name" /proc/cpuinfo
-          names=wsosinterpepinormeucl1,wsosinterpepinormeucl2,wsosinterpepinormeucl3,wsosinterpepinormone1,wsosinterpepinormone2,wsosinterpepinormone3,wsosinterppossemideftri1,wsosinterppossemideftri2,wsosinterpnonnegative1,wsosinterpnonnegative3,epinormeucl1,epinormspectral1,hypoperlog1,power1,linmatrixineq1,possemideftri1
           master=5c9a707e8f13839c4268e58fba3bfc20755be12e
           pr980=f33cf194c05c3f46137673d7ea77c7a12f6df06f
           for sha in $master $pr980; do
@@ -34,8 +36,7 @@ jobs:
           done
           for v in "master $master" "pr980 $pr980"; do
             set -- $v
-            TAG=$1-plain julia --startup-file=no --check-bounds=yes --project=../env-$2 .github/rate.jl $names ${{ matrix.copy }} 12 > ../$1-plain.out 2>&1 &
-            TAG=$1-cov julia --startup-file=no --check-bounds=yes --code-coverage=@$(realpath ../$2) --project=../env-$2 .github/rate.jl $names ${{ matrix.copy }} 12 > ../$1-cov.out 2>&1 &
+            TAG=$1 julia --startup-file=no --check-bounds=yes --project=../env-$2 .github/rate.jl x ${{ matrix.copy }} 100 > ../$1.out 2>&1 &
           done
           wait
-          cat ../*.out | grep -E "RATE|ERROR" -A 3
+          cat ../*.out | grep -v "^ *│\|^┌\|^└"

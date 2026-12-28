@@ -12,26 +12,36 @@ function build_solve_check(c::Vector{T}, A, b::Vector{T}, G, h::Vector{T}, cones
 end
 change(rng, M::Union{Array, SparseMatrixCSC}) = (N = float.(copy(M)); v = (N isa Array ? N : N.nzval); v .*= (1 .+ 4 * eps(T) .* (2 .* rand(rng, T, size(v)...) .- 1)); N)
 change(rng, M) = M
-function run((c, A, b, G, h, cones, off))
-    s = Solvers.Solver{T}(; verbose = false)
+# ways to handle the equalities; "by hand" eliminates them before the solver sees the model
+const HAS_REDUCE = :reduce in fieldnames(Solvers.Solver)
+variants = HAS_REDUCE ? ["default" => (;), "SymIndefDense, eliminated" => (; reduce = true, syssolver = Solvers.SymIndefDenseSystemSolver{T}), "SymIndefDense, kept" => (; reduce = false, syssolver = Solvers.SymIndefDenseSystemSolver{T}), "by hand" => (;)] :
+    ["default" => (;), "dual form" => (; syssolver = () -> Solvers.QRCholDenseSystemSolver{T}(use_dual_form = true)), "SymIndefDense, kept" => (; syssolver = Solvers.SymIndefDenseSystemSolver{T}), "by hand" => (;)]
+function run((c, A, b, G, h, cones, off), kind, opts; verbose = false)
+    kw = haskey(opts, :syssolver) ? merge(opts, (; syssolver = opts.syssolver())) : opts
+    s = Solvers.Solver{T}(; verbose, kw...)
+    if kind == "by hand" # A x = 0 means that all entries of x are equal
+        (c, G, A, b) = ([sum(c)], sum(G; dims = 2), zeros(T, 0, 1), T[])
+    end
     Solvers.load(s, Models.Model{T}(c, A, b, G, h, cones; obj_offset = off))
     Solvers.solve(s)
     return (string(Solvers.get_status(s)), Solvers.get_num_iters(s))
 end
-function rate(name)
-    MODEL[] = nothing
-    try getfield(Main, Symbol(name))(T) catch end
-    isnothing(MODEL[]) && return println("RATE ", name, " no model")
+function main()
+    try wsosinterpepinormeucl1(T) catch end
     (c, A, b, G, h, cones, off) = MODEL[]
-    rng = MersenneTwister(SEED)
-    same = run(MODEL[])
-    (counts, iters, num, t0) = (Dict{String, Int}(), 0, 0, time())
-    while time() - t0 < LIMIT * (name == "wsosinterpepinormeucl1" ? 4 : 1)
-        (st, it) = run((change(rng, c), A, b, change(rng, G), change(rng, h), cones, off))
-        counts[st] = get(counts, st, 0) + 1
-        iters += it
+    (same, counts, num) = (Dict(), Dict(k => 0 for (k, _) in variants), 0)
+    for (k, o) in variants; same[k] = run(MODEL[], k, o); end
+    (rng, t0) = (MersenneTwister(SEED), time())
+    while time() - t0 < LIMIT # the same changed data for all variants
+        data = (change(rng, c), A, b, change(rng, G), change(rng, h), cones, off)
         num += 1
+        for (k, o) in variants; counts[k] += (run(data, k, o)[1] != "Optimal"); end
     end
-    return println("RATE ", ENV["TAG"], " ", VERSION, " ", Sys.CPU_NAME, " ", name, " same ", same[1], " ", same[2], " | ", num, " ", join(("$k=$v" for (k, v) in sort(collect(counts))), " "), " iters ", round(iters / num; digits = 2))
+    for (k, _) in variants
+        println("RATE ", ENV["TAG"], " ", VERSION, " ", Sys.CPU_NAME, " ", rpad(k, 26), " same ", same[k][1], " ", same[k][2], " | ", num, " bad ", counts[k], " ", round(100 * counts[k] / num; digits = 2), "%")
+    end
+    if same["default"][1] != "Optimal"
+        println("RATE trace of the unchanged data"); run(MODEL[], "default", (;); verbose = true)
+    end
 end
-foreach(rate, NAMES)
+main()
