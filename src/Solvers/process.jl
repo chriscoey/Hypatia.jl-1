@@ -187,8 +187,10 @@ function least_squares(fact::IndependentQR{T}, Ms::Tuple, r::Vector{T}) where {T
     return x
 end
 function least_squares(fact::Factorization, Ms::Tuple, r::Vector)
+    scale = power_of_2(r)
+    r = r / scale
     x = fact \ transpose_product(Ms, r)
-    return x + fact \ transpose_product(Ms, r - product(Ms, x))
+    return scale * (x + fact \ transpose_product(Ms, r - product(Ms, x)))
 end
 least_squares(::Nothing, Ms::Tuple, r::Vector) = IterativeSolvers.lsqr(linear_map(Ms), r)
 
@@ -204,7 +206,17 @@ function solve_least_norm(fact::IndependentQR{T}, ::Tuple, r::Vector{T}) where {
     v[fact.row_perm] = fact.Q * v
     return v
 end
-solve_least_norm(fact::Factorization, Ms::Tuple, r::Vector) = product(Ms, fact \ r)
+function solve_least_norm(fact::Factorization, Ms::Tuple, r::Vector)
+    scale = power_of_2(r)
+    return scale * product(Ms, fact \ (r / scale))
+end
+
+# the power of 2 below the largest absolute value in r. The solutions from M'M divide r by it, which is
+# exact, because their products with M and M'M can overflow or underflow if r is very large or small
+function power_of_2(r::Vector{T}) where {T <: Real}
+    r_max = max(norm(r, Inf), floatmin(T))
+    return r_max / significand(r_max)
+end
 
 linear_map(Ms::Tuple) = reduce(vcat, LinearMaps.LinearMap.(Ms))
 
