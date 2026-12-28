@@ -2,7 +2,7 @@ name: Documentation
 on:
   push:
     branches:
-      - master
+      - scratch/ci-setup-9
     tags: '*'
   pull_request:
 jobs:
