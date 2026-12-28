@@ -524,6 +524,25 @@ end
         @test Solvers.get_primal_obj(solver) ≈ 1
         @test Solvers.get_dual_obj(solver) ≈ 1
 
+        # the solutions from a Cholesky factorization are accurate, although c a overflows or a b underflows
+        solver = Solvers.Solver{T}(verbose = false, rescale = false, preprocess = false)
+        a = T(2)^(e ÷ 2 - 5)
+        (small, large) = (floatmin(T), inv(floatmin(T)))
+        for (c, a, b) in ((large, a, a / large), (inv(a) / small, inv(a), small))
+            model = Hypatia.Models.Model{T}([c], [a;;], [b], zeros(T, 0, 1), T[], Cone{T}[])
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ 1
+            @test Solvers.get_dual_obj(solver) ≈ 1
+        end
+
+        # the correction of a solution with the smallest norm does not overflow
+        M = T[1 T(2)^(e ÷ 4 + 1); 0 T(2)^(e ÷ 4 + 1)]
+        fact = Solvers.independent_cholesky((M,), eps(T))
+        r = T(2)^(2 * e - 10)
+        @test Solvers.least_norm(fact, (M,), [r, 0]) ≈ [r, -r]
+
         # an infinite value does not prove infeasibility
         point = solver.point
         (point.tau[], point.kap[]) = (0, 1)
@@ -581,9 +600,9 @@ end
     end
 
     @testset "initial point that is not finite" begin
-        # minimize a x subject to a x = b and a x ≥ b - 2⁹⁵⁰
+        # minimize a x subject to a x = b and a x ≥ b - 2⁹⁵⁰, where b / a is too large for T
         T = Float64
-        (a, b) = (T(2)^-40, T(2)^980)
+        (a, b) = (T(2)^-40, T(2)^1000)
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         model = Hypatia.Models.Model{T}([a], [a;;], [b], [-a;;], [T(2)^950 - b], cones)
         solver = Solvers.Solver{T}(verbose = false, rescale = false)
