@@ -206,17 +206,26 @@ posdef_fact!(A::Symmetric{T, Matrix{T}}) where {T <: Real} = cholesky!(A, check 
 function posdef_fact_copy!(
     mat2::Symmetric{T, Matrix{T}},
     mat::Symmetric{T, Matrix{T}},
-    try_shift::Bool = true,
+    try_large_shift::Bool = true,
 ) where {T <: Real}
     copyto!(mat2, mat)
     fact = posdef_fact!(mat2)
+
+    if !issuccess(fact)
+        # the exact matrix is positive definite, but mat may not be because of the rounding
+        # errors in its entries, for which a relative shift of this size almost always suffices
+        shift = size(mat, 1) * eps(T)
+        copyto!(mat2, mat)
+        @views mat2.data[diagind(mat2)] .*= 1 + shift
+        fact = posdef_fact!(mat2)
+    end
 
     if !issuccess(fact)
         # try using symmetric factorization instead
         copyto!(mat2, mat)
         fact = symm_fact!(mat2)
 
-        if try_shift && !issuccess(fact)
+        if try_large_shift && !issuccess(fact)
             copyto!(mat2, mat)
             increase_diag!(mat2.data)
             fact = symm_fact!(mat2)

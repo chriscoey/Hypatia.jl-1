@@ -182,7 +182,12 @@ function check_cone_prox(
            aggfun(agg_proxsqr, Cones.proxsqr_lower_bound(cone_k, irtmu)) >= proxsqr_bound
        ) &&
        Cones.check_numerics(cone_k)
-        proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
+        # with a factorization of a Hessian whose diagonal was increased, the first value can be
+        # much too small, but the lower bound does not depend on that change
+        proxsqr_k = max(
+            Cones.get_proxsqr(cone_k, irtmu, use_max_prox),
+            Cones.proxsqr_lower_bound(cone_k, irtmu),
+        )
         agg_proxsqr = T(aggfun(agg_proxsqr, proxsqr_k))
         in_prox_k = (agg_proxsqr < proxsqr_bound)
         # if the exact check factorized the Hessian, try the cheaper lower bound first

@@ -563,7 +563,7 @@ end
 
 # lower bound on the squared proximity r'H⁻¹r that does not form or factorize the current
 # Hessian H: with r = irtmu * dual_point + grad, r'H⁻¹r ≥ (u'r)² / u'Hu for any u, and
-# u'Hu = x'dder3(u); u = H₀⁻¹r for the cone's previous Hessian factorization H₀ is exact
+# u'Hu = x'dder3(u); u = H₀⁻¹r for the cone's last Hessian factorization H₀ is exact
 # when H₀ = H; reltol is an empirical margin for rounding in dder3
 function proxsqr_lower_bound(
     cone::Cone{T},
