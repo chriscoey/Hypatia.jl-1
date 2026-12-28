@@ -938,6 +938,32 @@ end
         end
     end
 
+    @testset "Optimal only if the objective values agree, $T" for (T, a) in (
+        (Float32, 1000),
+        (Float64, 10^6),
+    )
+        # the ill-conditioned equalities determine x1 and x2, and make 3a x1 - 4a x2 equal to 1, so
+        # the optimal value is 2, but small residuals do not imply an accurate objective value
+        A = T[(3a + 4) (3 - 4a) 0; 3a (-4a) 0]
+        (b, c, G, h) = (T[100a, 1], T[3a, -4a, 1], T[0 0 -1], T[-1])
+        model = Hypatia.Models.Model{T}(c, A, b, G, h, Cone{T}[Cones.Nonnegative{T}(1)])
+        for syssolver in (
+            Solvers.QRCholDenseSystemSolver{T}(),
+            Solvers.SymIndefDenseSystemSolver{T}(),
+            Solvers.NaiveElimDenseSystemSolver{T}(),
+            Solvers.NaiveDenseSystemSolver{T}(),
+        )
+            solver = Solvers.Solver{T}(; verbose = false, syssolver, iter_limit = 200)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            if Solvers.get_status(solver) == Solvers.Optimal
+                (primal, dual) =
+                    (Solvers.get_primal_obj(solver), Solvers.get_dual_obj(solver))
+                @test primal ≈ dual rtol = 2 * sqrt(eps(T)) atol = 2 * sqrt(eps(T))
+            end
+        end
+    end
+
     @testset "singular Hessian of a cone, $T" for T in all_reals
         # the barriers depend only on sums of some variables, and the entries of the Hessians at
         # the initial points are powers of 4, for which the factorizations have no rounding

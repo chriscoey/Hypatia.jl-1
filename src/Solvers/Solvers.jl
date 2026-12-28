@@ -126,8 +126,9 @@ does not change. The values used are printed above the iteration log.
   - `verbose::Bool = true`: print the iteration log and status messages.
   - `iter_limit::Int = 1000`: maximum number of iterations.
   - `time_limit::Real = Inf`: time limit in seconds.
-  - `tol_rel_opt`: relative optimality gap tolerance; default `eps(T)^p`.
-  - `tol_abs_opt`: absolute optimality gap tolerance; default `eps(T)^(1.5 p)`.
+  - `tol_rel_opt`: relative tolerance for the difference of the primal and dual
+    objective values; default `eps(T)^p`.
+  - `tol_abs_opt`: absolute tolerance for this difference; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
   - `tol_infeas`: tolerance for detecting primal or dual infeasibility; default
     `eps(T)^(1.5 p)`.
@@ -813,10 +814,13 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
 
     # check optimality
     if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
-        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt)
-        worst_gap = min(m.gap * tau, abs(primal_obj_t - dual_obj_t))
+        # with x_res, y_res, z_res the residuals, the difference of the objectives is
+        # (s'z - x'x_res - y'y_res - z'z_res) / tau^2, so a small s'z does not suffice if the
+        # variables are large
+        obj_diff = abs(primal_obj_t - dual_obj_t)
+        is_abs_opt = (obj_diff <= near_factor * solver.tol_abs_opt * tau)
         max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        is_rel_opt = (worst_gap <= near_factor * solver.tol_rel_opt * max_tau_obj)
+        is_rel_opt = (obj_diff <= near_factor * solver.tol_rel_opt * max_tau_obj)
         if is_abs_opt || is_rel_opt
             return (near ? NearOptimal : Optimal)
         end
