@@ -99,6 +99,26 @@ sep_spectral_funs = [
         test_check_numerics()
     end
 
+    # near the boundary the Cholesky factorization of the Hessian can fail because of rounding errors,
+    # but the inverse must stay positive definite
+    @testset "inverse Hessian near the boundary" begin
+        T = Float64
+        (U, pts, Ps) = PolyUtils.interpolate(PolyUtils.BoxDomain{T}([-one(T)], [one(T)]), 1)
+        cone = Cones.WSOSInterpEpiNormEucl{T}(2, U, Ps)
+        Cones.setup_data!(cone)
+        @testset "slack 1e-$k" for k in 8:14
+            Cones.load_point(cone, vcat(fill(1 + T(10)^-k, U), abs2.(pts[:, 1])))
+            Cones.reset_data(cone)
+            @test Cones.is_feas(cone)
+            Cones.grad(cone)
+            y = zeros(T, 2U)
+            @test all(1:(2U)) do j
+                e = T.(1:(2U) .== j)
+                return Cones.inv_hess_prod!(y, e, cone)[j] > 0
+            end
+        end
+    end
+
     # at x = (h(w) + s, 1, w) with w the ones vector or the identity, b = (0, 1, w) satisfies
     # b'H⁻¹b = ν - 1 for any slack s; check it through the inverse and both roots
     @testset "separable spectral metrics" begin

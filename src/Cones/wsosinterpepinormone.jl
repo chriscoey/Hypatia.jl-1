@@ -316,6 +316,8 @@ function update_inv_hess_prod(cone::WSOSInterpEpiNormOne)
     return
 end
 
+factorizes_hess(::WSOSInterpEpiNormOne) = true
+
 function update_inv_hess(cone::WSOSInterpEpiNormOne)
     isdefined(cone, :inv_hess) || alloc_inv_hess!(cone)
     Hi = cone.inv_hess.data

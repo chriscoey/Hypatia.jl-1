@@ -214,6 +214,8 @@ function update_hess(cone::LinMatrixIneq)
     return cone.hess
 end
 
+factorizes_hess(cone::LinMatrixIneq) = !cone.is_independent
+
 # if the matrices are linearly independent, the R factor of K is a Cholesky factor of K' K up
 # to row signs, without the squared condition number of K' K; otherwise K' K is singular, so
 # use the generic factorization, which does not need it to be positive definite
