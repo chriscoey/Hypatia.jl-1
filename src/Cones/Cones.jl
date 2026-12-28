@@ -557,9 +557,18 @@ function get_proxsqr(
     inv_hess_prod!(vec2, vec1, cone)
     prox_sqr = dot(vec2, vec1)
     (prox_sqr < -negtol * length(g)) && return T(Inf) # should be positive
+    prox_sqr = abs(prox_sqr)
 
-    return abs(prox_sqr)
+    if factorizes_hess(cone) && use_dder3(cone)
+        # a factorization of a Hessian with an increased diagonal makes prox_sqr too small
+        prox_sqr = max(prox_sqr, proxsqr_lower_bound!(vec2, prox_sqr, cone))
+    end
+    return prox_sqr
 end
+
+# whether products with the inverse Hessian use a factorization that needs the entries of the
+# Hessian or of its blocks, which can have large relative errors near the boundary of the cone
+factorizes_hess(cone::Cone) = hasproperty(cone, :hess_fact)
 
 # lower bound on the squared proximity r'H⁻¹r that does not form or factorize the current
 # Hessian H: with r = irtmu * dual_point + grad, r'H⁻¹r ≥ (u'r)² / u'Hu for any u, and
@@ -578,7 +587,16 @@ function proxsqr_lower_bound(
 
     @. r = irtmu * cone.dual_point + g
     ldiv!(cone.hess_fact, copyto!(u, r))
-    ru = dot(r, u)
+    return proxsqr_lower_bound!(u, dot(r, u), cone, reltol)
+end
+
+# the lower bound for the direction u with ru = r'u, overwrites u
+function proxsqr_lower_bound!(
+    u::Vector{T},
+    ru::T,
+    cone::Cone{T},
+    reltol::T = sqrt(sqrt(eps(T))),
+) where {T <: Real}
     ru > 0 || return zero(T)
     # scaling u to u'H₀u = 1 keeps x'dder3(u), which is quadratic in u, near 1 when H₀ is
     # near H
