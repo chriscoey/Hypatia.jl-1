@@ -1,7 +1,7 @@
 name: Rate
 on:
   push:
-    branches: [scratch/rate-3]
+    branches: [scratch/rate-5]
 permissions:
   contents: read
 jobs:
@@ -29,8 +29,8 @@ jobs:
           grep -m1 "model name" /proc/cpuinfo
           master=5c9a707e8f13839c4268e58fba3bfc20755be12e
           pr980=f33cf194c05c3f46137673d7ea77c7a12f6df06f
-          fix=3e77763db704deda8e8f36ca0235fd30dc2dbdff
-          both=f637f1502d51b23b8ea11d4be95e1e00568c2069
+          fix=fe8b70a7266758e751f8f061ed80abafec32da95
+          both=46b0e7956fe4daf324094251bb53d890cb7d0ce4
           for sha in $master $pr980 $fix $both; do
             git worktree add -q ../$sha $sha
             mkdir ../env-$sha
