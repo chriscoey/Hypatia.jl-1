@@ -30,7 +30,7 @@ jobs:
           master=5c9a707e8f13839c4268e58fba3bfc20755be12e
           pr980=f33cf194c05c3f46137673d7ea77c7a12f6df06f
           fix=3e77763db704deda8e8f36ca0235fd30dc2dbdff
-          both=c95025310dfd6a1761bc1a484ab3b44e55bc6cdc
+          both=f637f1502d51b23b8ea11d4be95e1e00568c2069
           for sha in $master $pr980 $fix $both; do
             git worktree add -q ../$sha $sha
             mkdir ../env-$sha
