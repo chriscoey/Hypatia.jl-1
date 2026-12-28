@@ -1,0 +1,36 @@
+name: Rate
+on:
+  push:
+    branches: [scratch/rate-1]
+permissions:
+  contents: read
+jobs:
+  rate:
+    name: Julia ${{ matrix.version }} - ${{ matrix.copy }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.10', '1']
+        copy: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - name: measure
+        run: |
+          grep -m1 "model name" /proc/cpuinfo
+          for sha in 5c9a707e8f13839c4268e58fba3bfc20755be12e f33cf194c05c3f46137673d7ea77c7a12f6df06f a15c06d668466b0bb9f02b260a9190515ac242cd f1ff57de4f5aaa8cf5af61ca1b93308856bb1606; do
+            git worktree add -q ../$sha $sha
+            mkdir ../env-$sha
+            julia --startup-file=no --project=../env-$sha -e 'using Pkg; Pkg.develop(path = ARGS[1]); Pkg.add("DynamicPolynomials"); Pkg.precompile()' ../$sha > ../$sha.log 2>&1 || tail -20 ../$sha.log
+          done
+          for sha in 5c9a707e8f13839c4268e58fba3bfc20755be12e f33cf194c05c3f46137673d7ea77c7a12f6df06f a15c06d668466b0bb9f02b260a9190515ac242cd f1ff57de4f5aaa8cf5af61ca1b93308856bb1606; do
+            SHA=$sha julia --startup-file=no --check-bounds=yes --project=../env-$sha .github/rate.jl wsosinterpepinormeucl1 ${{ matrix.copy }} 120 > ../$sha.out 2>&1 &
+          done
+          wait
+          cat ../*.out | grep -E "RATE|ERROR" -A 3
