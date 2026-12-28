@@ -421,6 +421,36 @@ end
         @test MOI.get(opt, MOI.VariablePrimal(), index_map[x]) ≈ 2 rtol = 1e-6
     end
 
+    @testset "NaN or infinite data" begin
+        (src, x, ci) = lp_src()
+        opt = Hypatia.Optimizer()
+        MOI.set(opt, MOI.Silent(), true)
+        index_map = MOI.copy_to(opt, src)
+        for constant in (NaN, -2.0, -Inf, -3.0)
+            MOI.modify(opt, index_map[ci], MOI.VectorConstantChange([constant]))
+            MOI.optimize!(opt)
+            if isfinite(constant)
+                @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+                x_val = MOI.get(opt, MOI.VariablePrimal(), index_map[x])
+                @test x_val ≈ -constant rtol = 1e-6
+            else
+                @test MOI.get(opt, MOI.TerminationStatus()) == MOI.INVALID_MODEL
+                @test MOI.get(opt, MOI.RawStatusString()) == "NonfiniteData"
+                @test MOI.get(opt, MOI.ResultCount()) == 0
+                @test MOI.get(opt, MOI.PrimalStatus()) == MOI.NO_SOLUTION
+                @test MOI.get(opt, MOI.DualStatus()) == MOI.NO_SOLUTION
+            end
+        end
+        # an objective is ignored with feasibility sense
+        MOI.set(src, MOI.ObjectiveSense(), MOI.FEASIBILITY_SENSE)
+        index_map = MOI.copy_to(opt, src)
+        obj_attr = MOI.ObjectiveFunction{MOI.ScalarAffineFunction{Float64}}()
+        MOI.modify(opt, obj_attr, MOI.ScalarConstantChange(Inf))
+        MOI.modify(opt, obj_attr, MOI.ScalarCoefficientChange(index_map[x], NaN))
+        MOI.optimize!(opt)
+        @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OPTIMAL
+    end
+
     @testset "optimize again without the dense model option" begin
         opt = Hypatia.Optimizer()
         MOI.set(opt, MOI.Silent(), true)
@@ -528,6 +558,43 @@ end
             @test MOI.supports(opt, attr)
             @test isnothing(MOI.set(opt, attr, value))
             @test MOI.get(opt, attr) === value
+        end
+    end
+
+    @testset "unsupported data" begin
+        T = Float64
+        # the error from copying a model with one variable x ≥ 0 after `change`
+        function test_copy_throws(change, err)
+            src = MOI.Utilities.UniversalFallback(MOI.Utilities.Model{T}())
+            x = MOI.add_variable(src)
+            f = MOI.Utilities.operate(vcat, T, one(T) * x)
+            ci = MOI.add_constraint(src, f, MOI.Nonnegatives(1))
+            change(src, x, ci)
+            @test_throws err MOI.copy_to(Hypatia.Optimizer{T}(), src)
+        end
+
+        attr = MOI.ObjectiveFunction{MOI.ScalarQuadraticFunction{T}}()
+        for sense in (MOI.FEASIBILITY_SENSE, MOI.MIN_SENSE)
+            test_copy_throws(MOI.UnsupportedAttribute(attr)) do src, x, _
+                MOI.set(src, MOI.ObjectiveSense(), sense)
+                MOI.set(src, attr, one(T) * x * x)
+            end
+        end
+        attr = MOI.Test.UnknownModelAttribute()
+        test_copy_throws(MOI.UnsupportedAttribute(attr)) do src, _, _
+            MOI.set(src, attr, 1)
+        end
+        attr = MOI.Test.UnknownVariableAttribute()
+        test_copy_throws(MOI.UnsupportedAttribute(attr)) do src, x, _
+            MOI.set(src, attr, x, 1)
+        end
+        attr = MOI.Test.UnknownConstraintAttribute()
+        test_copy_throws(MOI.UnsupportedAttribute(attr)) do src, _, ci
+            MOI.set(src, attr, ci, 1)
+        end
+        (F, S) = (MOI.VariableIndex, MOI.GreaterThan{T})
+        test_copy_throws(MOI.UnsupportedConstraint{F, S}) do src, x, _
+            MOI.add_constraint(src, x, S(0))
         end
     end
 
