@@ -24,13 +24,18 @@ jobs:
       - name: measure
         run: |
           grep -m1 "model name" /proc/cpuinfo
-          for sha in 5c9a707e8f13839c4268e58fba3bfc20755be12e f33cf194c05c3f46137673d7ea77c7a12f6df06f a15c06d668466b0bb9f02b260a9190515ac242cd f1ff57de4f5aaa8cf5af61ca1b93308856bb1606; do
+          names=wsosinterpepinormeucl1,wsosinterpepinormeucl2,wsosinterpepinormeucl3,wsosinterpepinormone1,wsosinterpepinormone2,wsosinterpepinormone3,wsosinterppossemideftri1,wsosinterppossemideftri2,wsosinterpnonnegative1,wsosinterpnonnegative3,epinormeucl1,epinormspectral1,hypoperlog1,power1,linmatrixineq1,possemideftri1
+          master=5c9a707e8f13839c4268e58fba3bfc20755be12e
+          pr980=f33cf194c05c3f46137673d7ea77c7a12f6df06f
+          for sha in $master $pr980; do
             git worktree add -q ../$sha $sha
             mkdir ../env-$sha
             julia --startup-file=no --project=../env-$sha -e 'using Pkg; Pkg.develop(path = ARGS[1]); Pkg.add(["DynamicPolynomials", "LinearMaps", "CliqueTrees", "GenericLinearAlgebra"]); Pkg.precompile()' ../$sha > ../$sha.log 2>&1 || tail -20 ../$sha.log
           done
-          for sha in 5c9a707e8f13839c4268e58fba3bfc20755be12e f33cf194c05c3f46137673d7ea77c7a12f6df06f a15c06d668466b0bb9f02b260a9190515ac242cd f1ff57de4f5aaa8cf5af61ca1b93308856bb1606; do
-            SHA=$sha julia --startup-file=no --check-bounds=yes --project=../env-$sha .github/rate.jl wsosinterpepinormeucl1 ${{ matrix.copy }} 120 > ../$sha.out 2>&1 &
+          for v in "master $master" "pr980 $pr980"; do
+            set -- $v
+            TAG=$1-plain julia --startup-file=no --check-bounds=yes --project=../env-$2 .github/rate.jl $names ${{ matrix.copy }} 12 > ../$1-plain.out 2>&1 &
+            TAG=$1-cov julia --startup-file=no --check-bounds=yes --code-coverage=@$(realpath ../$2) --project=../env-$2 .github/rate.jl $names ${{ matrix.copy }} 12 > ../$1-cov.out 2>&1 &
           done
           wait
           cat ../*.out | grep -E "RATE|ERROR" -A 3
