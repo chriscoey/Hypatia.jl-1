@@ -206,7 +206,6 @@ posdef_fact!(A::Symmetric{T, Matrix{T}}) where {T <: Real} = cholesky!(A, check 
 function posdef_fact_copy!(
     mat2::Symmetric{T, Matrix{T}},
     mat::Symmetric{T, Matrix{T}},
-    try_shift::Bool = true,
 ) where {T <: Real}
     copyto!(mat2, mat)
     fact = posdef_fact!(mat2)
@@ -216,7 +215,7 @@ function posdef_fact_copy!(
         copyto!(mat2, mat)
         fact = symm_fact!(mat2)
 
-        if try_shift && !issuccess(fact)
+        if !issuccess(fact)
             copyto!(mat2, mat)
             increase_diag!(mat2.data)
             fact = symm_fact!(mat2)

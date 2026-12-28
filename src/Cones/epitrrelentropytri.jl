@@ -475,7 +475,7 @@ function update_hess_fact(
 
     @. K *= zi * Λ / rtD'
     mul!(S, K, K', -1, true)
-    S_fact = posdef_fact_copy!(cone.hess_fact_mat, Symmetric(S, :U), false)
+    S_fact = posdef_fact!(copyto!(cone.hess_fact_mat, Symmetric(S, :U)))
     cone.hess_fact = EpiTrRelEntropyTriHessFact(
         cone.z,
         copyto!(cone.fact_dzdV, cone.dzdV),
@@ -496,8 +496,7 @@ function use_sqrt_hess_oracles(arr_dim::Int, cone::EpiTrRelEntropyTri)
         (arr_dim < dimension(cone)) && return false # array is small
         update_hess_fact(cone)
     end
-    # S_fact is a Cholesky factorization only if it succeeded
-    return (cone.hess_fact.S_fact isa Cholesky)
+    return issuccess(cone.hess_fact)
 end
 
 function inv_fact!(mat::Matrix{T}, F::EpiTrRelEntropyTriHessFact{T}) where {T <: Real}

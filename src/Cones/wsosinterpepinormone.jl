@@ -296,11 +296,8 @@ function update_inv_hess_prod(cone::WSOSInterpEpiNormOne)
         (Hp, Hm) = (blocks[2 * r - 2], blocks[2 * r - 1])
         @. UU = Hp + Hm
         fact =
-            cone.hess_diag_facts[r - 1] = posdef_fact_copy!(
-                Symmetric(cone.hess_diags[r - 1], :U),
-                Symmetric(UU, :U),
-                false,
-            )
+            cone.hess_diag_facts[r - 1] =
+                posdef_fact!(Symmetric(copyto!(cone.hess_diags[r - 1], UU), :U))
         @views Diz = cone.hess_Diz[block_idxs(U, r - 1), :]
         issuccess(fact) ? ldiv!(Diz, fact, Hm) : fill!(Diz, NaN)
         mul!(schur, Hp, Diz, 4, true)
@@ -309,8 +306,7 @@ function update_inv_hess_prod(cone::WSOSInterpEpiNormOne)
         @views Diz[diagind(Diz)] .+= 1
     end
 
-    cone.hess_schur_fact =
-        posdef_fact_copy!(Symmetric(cone.hess_schur, :U), Symmetric(schur, :U), false)
+    cone.hess_schur_fact = posdef_fact!(Symmetric(copyto!(cone.hess_schur, schur), :U))
 
     cone.inv_hess_prod_updated = true
     return
@@ -356,8 +352,7 @@ end
 # near the boundary, where the Hessian is too ill-conditioned for two factorizations to agree
 function use_sqrt_hess_oracles(::Int, cone::WSOSInterpEpiNormOne)
     cone.inv_hess_prod_updated || update_inv_hess_prod(cone)
-    return cone.hess_schur_fact isa Cholesky &&
-           all(fact -> fact isa Cholesky, cone.hess_diag_facts)
+    return issuccess(cone.hess_schur_fact) && all(issuccess, cone.hess_diag_facts)
 end
 
 function sqrt_hess_prod!(

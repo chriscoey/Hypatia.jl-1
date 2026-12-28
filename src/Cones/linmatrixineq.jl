@@ -215,8 +215,8 @@ function update_hess(cone::LinMatrixIneq)
 end
 
 # if the matrices are linearly independent, the R factor of K is a Cholesky factor of K' K up
-# to row signs, without the squared condition number of K' K; otherwise K' K is singular, so
-# use the generic factorization, which does not need it to be positive definite
+# to row signs, without the squared condition number of K' K; otherwise K' K is singular, and
+# the generic factorization fails unless rounding makes it positive definite
 function update_hess_fact(cone::LinMatrixIneq)
     cone.hess_fact_updated && return issuccess(cone.hess_fact)
     # entries of a sparse K can underflow, so it can still have too few rows
