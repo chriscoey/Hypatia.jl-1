@@ -397,6 +397,25 @@ end
         @test MOI.get(opt, MOI.BarrierIterations()) == 0
     end
 
+    @testset "statuses of ill-posed models" begin
+        # the primal result proves that the dual is ill-posed, and the reverse
+        opt = Hypatia.Optimizer(verbose = false)
+        MOI.copy_to(opt, lp_src()[1])
+        MOI.optimize!(opt)
+        unknown = MOI.UNKNOWN_RESULT_STATUS
+        for (status, primal_status, dual_status) in (
+            (Hypatia.Solvers.PrimalIllPosed, unknown, MOI.REDUCTION_CERTIFICATE),
+            (Hypatia.Solvers.DualIllPosed, MOI.REDUCTION_CERTIFICATE, unknown),
+            (Hypatia.Solvers.NearPrimalIllPosed, unknown, MOI.NEARLY_REDUCTION_CERTIFICATE),
+            (Hypatia.Solvers.NearDualIllPosed, MOI.NEARLY_REDUCTION_CERTIFICATE, unknown),
+        )
+            opt.solver.status = status
+            @test MOI.get(opt, MOI.TerminationStatus()) == MOI.OTHER_LIMIT
+            @test MOI.get(opt, MOI.PrimalStatus()) == primal_status
+            @test MOI.get(opt, MOI.DualStatus()) == dual_status
+        end
+    end
+
     @testset "discarded iterate then modify and solve" begin
         (src, x, ci) = lp_src()
         opt = Hypatia.Optimizer()

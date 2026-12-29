@@ -423,7 +423,7 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     (tau <= 0 || any(isnan, point.vec)) && return # there is no result
 
     # a solution is normalized by tau, but a certificate is not
-    is_solution = !in(solver.status, infeas_statuses)
+    is_solution = !in(solver.status, certificate_statuses)
     scale = (is_solution ? tau : one(T))
     @. result.s = point.s / scale
     @. result.z = point.z / scale
