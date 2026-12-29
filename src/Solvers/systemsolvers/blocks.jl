@@ -426,6 +426,10 @@ const SymIndefDenseSystemSolver{T} = BlockSystemSolver{T, SymIndef, Dense{T}}
 const SymIndefSparseSystemSolver{T} = BlockSystemSolver{T, SymIndef, Sparse{T}}
 const SymIndefIndirectSystemSolver{T} = BlockSystemSolver{T, SymIndef, Indirect{T}}
 
+keeps_operators(::SymIndefIndirectSystemSolver) = true
+
+uses_sparse(::BlockSystemSolver{T, E, S}) where {T, E, S} = !(S <: Dense)
+
 function solver_name(::BlockSystemSolver{T, E, S}) where {T, E, S}
     return "$(nameof(E))$(nameof(S))SystemSolver"
 end
