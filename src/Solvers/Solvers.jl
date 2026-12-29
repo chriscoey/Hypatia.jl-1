@@ -736,7 +736,8 @@ function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
     z_norm_res_t = norm(z_residual, Inf)
     @. z_residual -= model.h * tau
     z_norm_res = norm(z_residual, Inf) / tau
-    z_feas = maximum(((r, v),) -> abs(r) * v, zip(z_residual, z_scales); init = zero(T)) / tau
+    z_feas =
+        maximum(((r, v),) -> abs(r) * v, zip(z_residual, z_scales); init = zero(T)) / tau
 
     # tau_residual = c'*x + b'*y + h'*z + kap
     primal_obj_t = dot(model.c, point.x)
