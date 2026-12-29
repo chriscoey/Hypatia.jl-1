@@ -50,11 +50,13 @@ include("point.jl")
     Optimal
     PrimalInfeasible
     DualInfeasible
-    IllPosed
+    PrimalIllPosed
+    DualIllPosed
     NearOptimal
     NearPrimalInfeasible
     NearDualInfeasible
-    NearIllPosed
+    NearPrimalIllPosed
+    NearDualIllPosed
     SlowProgress
     IterationLimit
     TimeLimit
@@ -62,8 +64,17 @@ include("point.jl")
     UnknownStatus
 end
 
-const infeas_statuses =
-    (PrimalInfeasible, DualInfeasible, NearPrimalInfeasible, NearDualInfeasible)
+# statuses whose result is a certificate instead of a solution
+const certificate_statuses = (
+    PrimalInfeasible,
+    DualInfeasible,
+    PrimalIllPosed,
+    DualIllPosed,
+    NearPrimalInfeasible,
+    NearDualInfeasible,
+    NearPrimalIllPosed,
+    NearDualIllPosed,
+)
 
 # statuses for which near-convergence should be checked
 const check_near_statuses = (SlowProgress, IterationLimit, TimeLimit, NumericalFailure)
@@ -140,8 +151,10 @@ does not change. The values used are printed above the iteration log.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
-  - `tol_illposed`: tolerance for detecting ill-posedness; default
-    `eps(T)^(1.5 p)`.
+  - `tol_illposed`: with `PrimalIllPosed`, the result proves that the rescaled and
+    preprocessed model has no strictly feasible point after a change of at most this value
+    in each entry of one row of `G` and `h`; with `DualIllPosed`, that its dual has none
+    after such a change of one column of `c'`, `A` and `G`; default `eps(T)^(1.5 p)`.
   - `default_tol_power`: the power `p` in the default tolerances above; default
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
@@ -818,6 +831,12 @@ function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
     return improv
 end
 
+# bound on the rounding error of dot(u, v)
+function dot_error(u::AbstractVector{T}, v::AbstractVector{T}) where {T <: Real}
+    abs_sum = sum(abs(u[i] * v[i]) for i in eachindex(u, v); init = zero(T))
+    return length(u) * eps(T) * abs_sum
+end
+
 # status of the current iterate if it meets the convergence criteria, with relaxed tolerances
 # if near, or nothing if it does not
 function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
@@ -852,9 +871,29 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
-    # check ill-posedness
-    if max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed
-        return (near ? NearIllPosed : IllPosed)
+    # check primal or dual ill-posedness. If tau or kappa is not small, the point can still
+    # become a solution or a certificate of infeasibility. The objective values can be only
+    # rounding error, so its bound is added. The inequalities are strict to exclude infinity
+    (; c, b, h) = solver.model
+    (; x, y, z, s, kap) = solver.point
+    tau_kap = max(tau, kap[])
+    tol = near_factor * solver.tol_illposed
+
+    # if A'y + G'z = 0 and b'y + h'z = 0, every feasible s has s'z = 0, so it is not in the
+    # interior of the cone; a change of the row of [G h] with the largest entry of z, by at
+    # most tol in each entry, makes both exact
+    dual_obj_err = dot_error(b, y) + dot_error(h, z)
+    if max(m.x_norm_res_t, abs(dual_obj_t) + dual_obj_err, tau_kap) < tol * norm(z, Inf)
+        return (near ? NearPrimalIllPosed : PrimalIllPosed)
+    end
+
+    # if Ax = 0, Gx + s = 0 and c'x = 0, every dual feasible z has s'z = 0; a change of the
+    # column of [c'; A; G] with the largest entry of x makes them exact
+    yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
+    primal_obj_err = dot_error(c, x)
+    xs_norm = min(norm(x, Inf), norm(s, Inf))
+    if max(yz_res, abs(primal_obj_t) + primal_obj_err, tau_kap) < tol * xs_norm
+        return (near ? NearDualIllPosed : DualIllPosed)
     end
 
     return nothing
