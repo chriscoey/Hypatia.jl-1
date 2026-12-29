@@ -222,6 +222,9 @@ function reset_data(cone::Cone)
     if hasproperty(cone, :hess_fact_updated)
         cone.hess_fact_updated = false
     end
+    if hasproperty(cone, :use_hess_prod_slow_updated)
+        cone.use_hess_prod_slow_updated = false
+    end
     return
 end
 
@@ -467,9 +470,8 @@ function midrange(v::AbstractVector)
 end
 
 function update_use_hess_prod_slow(cone::Cone{T}) where {T <: Real}
-    cone.hess_updated || update_hess(cone)
-    @assert cone.hess_updated
-    rel_viol = abs(1 - dot(cone.point, cone.hess, cone.point) / get_nu(cone))
+    Hx = hess_prod!(cone.vec1, cone.point, cone)
+    rel_viol = abs(1 - dot(cone.point, Hx) / get_nu(cone))
     # TODO tune
     cone.use_hess_prod_slow = (rel_viol > dimension(cone) * sqrt(eps(T)))
     # cone.use_hess_prod_slow && println("switching to slow hess prod")

@@ -43,6 +43,8 @@ mutable struct WSOSInterpEpiNormEucl{T <: Real} <: Cone{T}
     inv_hess::Symmetric{T, Matrix{T}}
     hess_fact_mat::Symmetric{T, Matrix{T}}
     hess_fact::Factorization{T}
+    use_hess_prod_slow::Bool
+    use_hess_prod_slow_updated::Bool
 
     mat::Vector{Matrix{T}}
     matfact::Vector{Cholesky{T, Matrix{T}}}
@@ -291,6 +293,68 @@ function update_hess(cone::WSOSInterpEpiNormEucl)
 
     cone.hess_updated = true
     return cone.hess
+end
+
+function hess_prod_slow!(
+    prod::AbstractVecOrMat,
+    arr::AbstractVecOrMat,
+    cone::WSOSInterpEpiNormEucl,
+)
+    cone.use_hess_prod_slow_updated || update_use_hess_prod_slow(cone)
+    @assert cone.hess_updated
+    cone.use_hess_prod_slow || return hess_prod!(prod, arr, cone)
+
+    @assert cone.grad_updated
+    prod .= 0
+    U = cone.U
+    @inbounds @views for k in eachindex(cone.Ps), j in 1:size(arr, 2)
+        X = cone.matLiP[k]
+        Y = cone.ΛLiPs_edge[k]
+        Z = cone.Λ11LiP[k]
+        scaled_col = cone.tempLU_vec[k]
+        LUk = cone.tempLU[k]
+        LUk2 = cone.tempLU2[k]
+        LLk = cone.tempLL[k]
+        arr_1 = arr[1:U, j]
+        prod_1 = prod[1:U, j]
+
+        partial_lambda!(LUk, arr_1, LLk, Z)
+        for u in 1:U
+            prod_1[u] += dot(Z[:, u], LUk[:, u])
+        end
+
+        # LLk and then LLr are the head block and an edge block of ΛLi * D * ΛLi', where ΛLi
+        # is half an arrow and D is the arrow of arr
+        LLk .= 0
+        mul!(LUk, X, Diagonal(arr_1))
+        for r in 2:(cone.R)
+            arr_r = arr[block_idxs(U, r), j]
+            mul!(LUk, Y[r - 1], Diagonal(arr_r), true, true)
+            mul!(scaled_col[r - 1], X, Diagonal(arr_r))
+            mul!(scaled_col[r - 1], Y[r - 1], Diagonal(arr_1), true, true)
+            mul!(LLk, scaled_col[r - 1], Y[r - 1]', true, true)
+        end
+        mul!(LLk, LUk, X', true, true)
+        mul!(LUk, Hermitian(LLk), X)
+        for u in 1:U
+            prod_1[u] += dot(X[:, u], LUk[:, u])
+        end
+
+        for r in 2:(cone.R)
+            Yr = Y[r - 1]
+            LLr = cone.tempLL_vec[k][r - 1]
+            prod_r = prod[block_idxs(U, r), j]
+            mul!(LLr, scaled_col[r - 1], Z')
+            edge_half = mul!(scaled_col[r - 1], LLr, Z)
+            mul!(LUk2, Hermitian(LLk), Yr)
+            for u in 1:U
+                prod_1[u] += dot(Yr[:, u], LUk2[:, u]) + 2 * dot(Yr[:, u], edge_half[:, u])
+                prod_r[u] += 2 * (dot(Yr[:, u], LUk[:, u]) + dot(X[:, u], edge_half[:, u]))
+            end
+        end
+    end
+
+    return prod
 end
 
 function dder3(cone::WSOSInterpEpiNormEucl, dir::AbstractVector)
