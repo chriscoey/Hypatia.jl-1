@@ -96,7 +96,7 @@ end
     # of the solution, which is the point divided by tau
     primal_obj::T
     dual_obj::T
-    gap::T # absolute difference of the objectives
+    gap::T # largest difference of the objectives, also those of the nearby model
     worst_norm_res::T # largest residual
     x_feas::T # residuals relative to the magnitudes of c, b and h
     y_feas::T
@@ -126,9 +126,13 @@ does not change. The values used are printed above the iteration log.
   - `verbose::Bool = true`: print the iteration log and status messages.
   - `iter_limit::Int = 1000`: maximum number of iterations.
   - `time_limit::Real = Inf`: time limit in seconds.
-  - `tol_rel_opt`: relative tolerance for the difference of the primal and dual
-    objective values; default `eps(T)^p`.
-  - `tol_abs_opt`: absolute tolerance for this difference; default `eps(T)^(1.5 p)`.
+  - `tol_rel_opt`: relative tolerance for the largest difference between four values: the
+    primal and dual objective values of the solution for the given model, and those for
+    the nearby model with `c`, `b` and `h` changed by the residuals, for which the
+    solution is feasible; default `eps(T)^p`. The status `Optimal` means that the first
+    two are within this tolerance of the optimal value of the nearby model.
+  - `tol_abs_opt`: absolute tolerance for this difference, which is `abs_gap` in the
+    iteration log; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
   - `tol_infeas`: tolerance for detecting primal or dual infeasibility; default
     `eps(T)^(1.5 p)`.
@@ -772,6 +776,16 @@ function calc_measures(solver::Solver{T}, feas_scales::NTuple{3, T}) where {T <:
     dual_obj_t = -dot(model.b, point.y) - dot(model.h, point.z)
     solver.tau_residual = primal_obj_t - dual_obj_t + point.kap[]
 
+    # the solution is feasible for the nearby model with c + x_residual / tau,
+    # b + y_residual / tau and h + z_residual / tau, and its objectives there differ by
+    # s'z / tau^2, so the optimal value of the nearby model is between them
+    nearby_primal_obj_t = primal_obj_t + dot(point.x, x_residual) / tau
+    nearby_dual_obj_t =
+        dual_obj_t - (dot(point.y, y_residual) + dot(point.z, z_residual)) / tau
+    gap_t =
+        max(primal_obj_t, dual_obj_t, nearby_primal_obj_t) -
+        min(primal_obj_t, dual_obj_t, nearby_dual_obj_t)
+
     measures = Measures{T}(;
         solver.mu,
         primal_obj_t,
@@ -782,7 +796,7 @@ function calc_measures(solver::Solver{T}, feas_scales::NTuple{3, T}) where {T <:
         tau_feas = abs(solver.tau_residual),
         primal_obj = primal_obj_t / tau + model.obj_offset,
         dual_obj = dual_obj_t / tau + model.obj_offset,
-        gap = abs(primal_obj_t - dual_obj_t) / tau,
+        gap = gap_t / tau,
         worst_norm_res = max(x_norm_res, y_norm_res, z_norm_res),
         x_feas = x_norm_res * x_scale,
         y_feas = y_norm_res * y_scale,
@@ -814,14 +828,9 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
 
     # check optimality
     if max(m.x_feas, m.y_feas, m.z_feas) <= near_factor * solver.tol_feas
-        # a small s'z does not suffice: with x_res, y_res, z_res the residuals, the difference of
-        # the objectives is (s'z - x'x_res - y'y_res - z'z_res) / tau^2, and the variables can
-        # be large
-        is_abs_opt = (m.gap <= near_factor * solver.tol_abs_opt)
-        obj_diff = abs(primal_obj_t - dual_obj_t)
-        max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        is_rel_opt = (obj_diff <= near_factor * solver.tol_rel_opt * max_tau_obj)
-        if is_abs_opt || is_rel_opt
+        # then both objectives are within gap of the optimal value of the nearby model
+        max_obj = max(1, min(abs(primal_obj_t), abs(dual_obj_t)) / tau)
+        if m.gap <= near_factor * max(solver.tol_abs_opt, solver.tol_rel_opt * max_obj)
             return (near ? NearOptimal : Optimal)
         end
     end

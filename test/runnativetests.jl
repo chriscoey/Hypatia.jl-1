@@ -959,6 +959,30 @@ end
         end
     end
 
+    @testset "objective values wrong by the same amount, $T" for T in all_reals
+        # minimize c x subject to x >= h: at the initial point, x = h + 1 / delta and z = delta,
+        # so s'z = 1, but the objective values c x and h z are both too large by about 1 and
+        # agree up to delta, because the small residual z - c = delta^2 is multiplied by x
+        delta = eps(T)^T(0.3)
+        c = delta * (1 - delta)
+        h = inv(delta)^2
+        cones = Cone{T}[Cones.Nonnegative{T}(1)]
+        model = Hypatia.Models.Model{T}([c], zeros(T, 0, 1), T[], T[-1;;], [-h], cones)
+        for syssolver in (
+            Solvers.QRCholDenseSystemSolver{T}(),
+            Solvers.SymIndefDenseSystemSolver{T}(),
+            Solvers.NaiveElimDenseSystemSolver{T}(),
+            Solvers.NaiveDenseSystemSolver{T}(),
+        )
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ c * h rtol = 2 * solver.tol_rel_opt
+            @test Solvers.get_dual_obj(solver) ≈ c * h rtol = 2 * solver.tol_rel_opt
+        end
+    end
+
     @testset "singular Hessian of a cone, $T" for T in all_reals
         # the barriers depend only on sums of some variables, and the entries of the Hessians at
         # the initial points are powers of 4, for which the factorizations have no rounding
