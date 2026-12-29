@@ -114,9 +114,7 @@ function test_oracles(
     Cones.reset_data(cone)
     Cones.load_point(cone, point)
     @test Cones.is_feas(cone)
-    # near an infeasibility certificate, the dual point is interior but close to zero
-    Cones.load_dual_point(cone, eps(T)^T(0.75) * dual_point)
-    @test Cones.is_dual_feas(cone)
+    test_dual_feas(cone, dual_point, noise)
     Cones.load_dual_point(cone, dual_point)
     @test Cones.is_dual_feas(cone)
 
@@ -179,6 +177,59 @@ function test_oracles(
         @test dot(dder3, point) ≈ dot(dir, hess * dir) atol = tol rtol = tol
     end
 
+    return
+end
+
+# check that the dual feasibility test accepts the same points at every scale
+function test_dual_feas(
+    cone::Cones.Cone{T},
+    dual_point::Vector{T},
+    noise::T,
+) where {T <: Real}
+    dual_feas(point) = (Cones.load_dual_point(cone, point); Cones.is_dual_feas(cone))
+    # the dual points are close to zero near an infeasibility certificate or if tau is small
+    scales = eps(T) .^ T[1.25, 0.75, 0, -0.6]
+    @test all(scale -> dual_feas(scale * dual_point), scales)
+    # some cones accept every point and rely on the proximity test
+    dual_feas(-dual_point) && return
+
+    # bisect towards a point outside for the boundary
+    dir = perturb_scale!(-dual_point, noise, one(T)) - dual_point
+    (lower, upper) = (zero(T), one(T))
+    for _ in 1:50
+        mid = (lower + upper) / 2
+        dual_feas(dual_point + mid * dir) ? (lower = mid) : (upper = mid)
+    end
+    for scale in scales
+        @test dual_feas(scale * (dual_point + (1 - sqrt(eps(T))) * lower * dir))
+        @test !dual_feas(scale * (dual_point + (1 + sqrt(eps(T))) * upper * dir))
+    end
+    return
+end
+
+# the dual feasibility test neither accepts a point outside the dual cone nor throws if the
+# ratio of two entries overflows, or if a computed eigenvalue of a singular matrix is negative
+function test_dual_feas_extreme()
+    function dual_feas(cone, point)
+        Cones.setup_data!(cone)
+        Cones.load_dual_point(cone, point)
+        return Cones.is_dual_feas(cone)
+    end
+    @test !dual_feas(Cones.HypoPerLog{Float64}(3), [-1e-300, -1, 1e300])
+    @test !dual_feas(Cones.EpiRelEntropy{Float64}(3), [1e-300, 1e300, -1])
+    matrix_csqr = Cones.MatrixCSqr{Float64, Float64}
+    for h in sep_spectral_funs
+        for Q in (Cones.VectorCSqr{Float64}, matrix_csqr)
+            cone = Cones.EpiPerSepSpectral{Q, Float64}(h, 1)
+            @test !dual_feas(cone, [1e-300, -1, 1e300])
+        end
+        cone = Cones.EpiPerSepSpectral{matrix_csqr, Float64}(h, 3)
+        for _ in 1:100
+            a = randn(3)
+            w = Cones.smat_to_svec!(zeros(6), a * a', sqrt(2.0))
+            @test dual_feas(cone, vcat(1, 1, w)) isa Bool
+        end
+    end
     return
 end
 
