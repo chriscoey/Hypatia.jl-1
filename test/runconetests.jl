@@ -99,6 +99,11 @@ sep_spectral_funs = [
         test_check_numerics()
     end
 
+    @testset "dual feasibility at extreme points" begin
+        Random.seed!(1)
+        test_dual_feas_extreme()
+    end
+
     # at x = (h(w) + s, 1, w) with w the ones vector or the identity, b = (0, 1, w) satisfies
     # b'H⁻¹b = ν - 1 for any slack s; check it through the inverse and both roots
     @testset "separable spectral metrics" begin

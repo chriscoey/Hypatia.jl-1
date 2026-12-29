@@ -1179,6 +1179,36 @@ end
         end
     end
 
+    # with large data, tau and so the dual point are close to zero before the residuals are small
+    @testset "large right-hand side, $T" for T in all_reals
+        # minimize x₁ + 2x₂ + 3x₃ + x₄ subject to x₁ + x₂ + x₃ = β, x₁ + 2x₂ + x₄ = 2β, x ≥ 0
+        β = inv(sqrt(eps(T)))
+        (c, A, G) = (T[1, 2, 3, 1], T[1 1 1 0; 1 2 0 1], -one(T) * I)
+        cones = Cone{T}[Cones.Nonnegative{T}(4)]
+        model = Hypatia.Models.Model{T}(c, A, T[β, 2β], G, zeros(T, 4), cones)
+        solver = Solvers.Solver{T}(verbose = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_primal_obj(solver) ≈ 2β rtol = 2 * solver.tol_rel_opt
+    end
+
+    @testset "least squares with data near 110" begin
+        # minimize t subject to t ≥ Σᵢ (x - aᵢ)², where the solution x is the mean of a
+        T = Float64
+        a = 110 .+ T[0.3, -0.2, 0.1, 0.4, -0.5, 0.2, -0.1, 0.6, -0.3, 0.05]
+        G = T[0 0; -2sum(a) -1; -sqrt(20) 0]
+        h = T[1, -sum(abs2, a), 0]
+        cones = Cone{T}[Cones.EpiPerSquare{T}(3)]
+        model = Hypatia.Models.Model{T}(T[0, 1], zeros(T, 0, 2), T[], G, h, cones)
+        solver = Solvers.Solver{T}(verbose = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_primal_obj(solver) ≈ 1.02225 atol = 1e-6
+        @test Solvers.get_x(solver)[1] ≈ 110.055 atol = 1e-5
+    end
+
     @testset "dependent dual equalities, G a multiple of I" begin
         # minimize x₁ subject to x₁ = 1, where x₂ is free with zero cost
         T = Float64
