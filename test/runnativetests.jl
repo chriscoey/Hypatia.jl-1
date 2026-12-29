@@ -1015,6 +1015,28 @@ end
         end
     end
 
+    @testset "few iterations with a large right-hand side" begin
+        # minimize c x subject to A x = b, x >= 0, where b is large, so the initial point is far from
+        # x >= 0; this x is feasible and y = -1, z = 1 - x certifies that it is optimal
+        T = Float64
+        (m, n) = (10, 30)
+        A = T[1 + cos(i * j) for i in 1:m, j in 1:n]
+        x = T.(1:n .<= m)
+        c = (1 .- x) + vec(sum(A; dims = 1))
+        cones = Cone{T}[Cones.Nonnegative{T}(n)]
+        for f in (1e4, 1e6),
+            syssolver in
+            (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
+
+            model = Hypatia.Models.Model{T}(c, A, f * A * x, -one(T) * I, zeros(T, n), cones)
+            solver = Solvers.Solver{T}(; verbose = false, iter_limit = 19, syssolver)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ f * dot(c, x) rtol = 1e-7
+        end
+    end
+
     @testset "Optimal only if the objective values agree, $T" for T in all_reals
         # minimize c x subject to x >= 1 / c, for a small c: since x is large, the dual objective
         # value z / c is inaccurate even if the residual c - z is small
@@ -1074,7 +1096,7 @@ end
             m = solver.model
             (m.c[1], m.A[1], m.b[1], m.G[1], m.h[1]) = (c, A, b, G, h)
             solver.point.vec .= point
-            Solvers.calc_measures(solver, map(v -> inv(1 + abs(v)), (c, b, h)))
+            Solvers.calc_measures(solver, map(v -> inv.(1 .+ abs.(v)), (c, b, [h])))
             return Solvers.convergence_status(solver) == Solvers.Optimal
         end
         tol = solver.tol_rel_opt
