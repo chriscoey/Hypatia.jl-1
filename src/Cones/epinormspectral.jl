@@ -140,7 +140,7 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
     u = cone.point[1]
     cone.feas_updated = true
     cone.is_feas = false
-    (u > 0) || return false
+    (u > eps(T)) || return false
     @views W = vec_copyto!(cone.w1, cone.point[2:end])
 
     # fast bounds:
@@ -156,11 +156,11 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
 
     # lower bounds
     lb = max(max(frob, op1) / rtd1, opinf / rtd2)
-    (u - lb > 0) || return false
+    (u - lb > eps(T)) || return false
 
     # upper bounds
     ub = min(frob, sqrt(op1 * opinf))
-    if u - ub <= 0
+    if u - ub < eps(T)
         # use fast Cholesky-based feasibility check, rescale W*W' by inv(u)
         Z = mul!(cone.U1, W, W', -inv(u), false)
         @inbounds for i in 1:(cone.d1)
@@ -171,7 +171,7 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
 
     # compute SVD and final feasibility check
     cone.W_svd = svd(W, full = false) # TODO in place
-    cone.is_feas = (u - maximum(cone.W_svd.S) > 0)
+    cone.is_feas = (u - maximum(cone.W_svd.S) > eps(T))
 
     return cone.is_feas
 end

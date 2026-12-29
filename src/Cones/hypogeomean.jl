@@ -65,10 +65,10 @@ function update_feas(cone::HypoGeoMean{T}) where {T <: Real}
     @assert !cone.feas_updated
     @views w = cone.point[2:end]
 
-    if all(>(0), w)
+    if all(>(eps(T)), w)
         cone.ϕ = exp(cone.di * sum(log, w))
         cone.ζ = cone.ϕ - cone.point[1]
-        cone.is_feas = (cone.ζ > 0)
+        cone.is_feas = (cone.ζ > eps(T))
     else
         cone.is_feas = false
     end

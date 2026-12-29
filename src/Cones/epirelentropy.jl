@@ -99,10 +99,10 @@ function update_feas(cone::EpiRelEntropy{T}) where {T}
     @views v = cone.point[cone.v_idxs]
     @views w = cone.point[cone.w_idxs]
 
-    if all(>(0), v) && all(>(0), w)
+    if all(>(eps(T)), v) && all(>(eps(T)), w)
         @. cone.lwv = log(w / v)
         cone.z = u - dot(w, cone.lwv)
-        cone.is_feas = (cone.z > 0)
+        cone.is_feas = (cone.z > eps(T))
     else
         cone.is_feas = false
     end

@@ -47,7 +47,7 @@ set_initial_point!(arr::AbstractVector, cone::Nonnegative) = (arr .= 1)
 
 function update_feas(cone::Nonnegative{T}) where {T}
     @assert !cone.feas_updated
-    cone.is_feas = all(>(0), cone.point)
+    cone.is_feas = all(>(eps(T)), cone.point)
     cone.feas_updated = true
     return cone.is_feas
 end

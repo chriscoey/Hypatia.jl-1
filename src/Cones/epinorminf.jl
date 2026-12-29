@@ -111,10 +111,10 @@ function update_feas(cone::EpiNormInf{T}) where {T}
     @assert !cone.feas_updated
     u = cone.point[1]
 
-    if isfinite(u) && u > 0
+    if isfinite(u) && u > eps(T)
         @views vec_copyto!(cone.w, cone.point[2:end])
         _set_halves!(cone, u)
-        cone.is_feas = (2 * minimum(cone.Ah) > 0)
+        cone.is_feas = (2 * minimum(cone.Ah) > eps(T))
     else
         cone.is_feas = false
     end

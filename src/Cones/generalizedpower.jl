@@ -82,11 +82,11 @@ function update_feas(cone::GeneralizedPower{T}) where {T <: Real}
     @assert !cone.feas_updated
     @views u = cone.point[cone.u_idxs]
 
-    if all(>(0), u)
+    if all(>(eps(T)), u)
         cone.z = exp(2 * sum(α_i * log(u_i) for (α_i, u_i) in zip(cone.α, u)))
         @views cone.w2 = sum(abs2, cone.point[cone.w_idxs])
         cone.zw = cone.z - cone.w2
-        cone.is_feas = (cone.zw > 0)
+        cone.is_feas = (cone.zw > eps(T))
     else
         cone.is_feas = false
     end

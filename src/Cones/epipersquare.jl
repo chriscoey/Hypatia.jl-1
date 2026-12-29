@@ -75,10 +75,10 @@ function update_feas(cone::EpiPerSquare{T}) where {T}
     u = cone.point[1]
     v = cone.point[2]
 
-    if u > 0 && v > 0
+    if u > eps(T) && v > eps(T)
         @views w = cone.point[3:end]
         cone.dist = u * v - sum(abs2, w) / 2
-        cone.is_feas = (cone.dist > 0)
+        cone.is_feas = (cone.dist > eps(T))
     else
         cone.is_feas = false
     end

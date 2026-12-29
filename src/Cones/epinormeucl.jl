@@ -56,10 +56,10 @@ function update_feas(cone::EpiNormEucl{T}) where {T}
     @assert !cone.feas_updated
     u = cone.point[1]
 
-    if u > 0
+    if u > eps(T)
         @views w = cone.point[2:end]
         cone.dist = (abs2(u) - sum(abs2, w)) / 2
-        cone.is_feas = (cone.dist > 0)
+        cone.is_feas = (cone.dist > eps(T))
     else
         cone.is_feas = false
     end

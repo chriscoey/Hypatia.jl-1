@@ -79,11 +79,11 @@ function update_feas(cone::EpiPerSepSpectral{VectorCSqr{T}}) where {T}
     cache = get_cache(cone)
     v = cone.point[2]
 
-    if (v > 0) && all(>(0), cone.w_view)
+    if (v > eps(T)) && all(>(eps(T)), cone.w_view)
         @. cache.viw = cone.w_view / v
         cache.ϕ = h_val(cache.viw, cone.h)
         cache.ζ = cone.point[1] - v * cache.ϕ
-        cone.is_feas = (cache.ζ > 0)
+        cone.is_feas = (cache.ζ > eps(T))
     else
         cone.is_feas = false
     end

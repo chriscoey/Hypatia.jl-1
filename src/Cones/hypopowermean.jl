@@ -79,10 +79,10 @@ function update_feas(cone::HypoPowerMean{T}) where {T <: Real}
     u = cone.point[1]
     @views w = cone.point[2:end]
 
-    if all(>(0), w)
+    if all(>(eps(T)), w)
         cone.ϕ = exp(sum(α_i * log(w_i) for (α_i, w_i) in zip(cone.α, w)))
         cone.ζ = cone.ϕ - u
-        cone.is_feas = (cone.ζ > 0)
+        cone.is_feas = (cone.ζ > eps(T))
     else
         cone.is_feas = false
     end

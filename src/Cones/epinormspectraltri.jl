@@ -133,7 +133,7 @@ function update_feas(cone::EpiNormSpectralTri{T}) where {T <: Real}
     u = cone.point[1]
     cone.feas_updated = true
     cone.is_feas = false
-    (u > 0) || return false
+    (u > eps(T)) || return false
     @views W = svec_to_smat!(cone.V, cone.point[2:end], cone.rt2)
     copytri!(W, 'U', true)
 
@@ -146,11 +146,11 @@ function update_feas(cone::EpiNormSpectralTri{T}) where {T <: Real}
 
     # lower bounds
     lb = max(frob, op1) / rtd
-    (u - lb > 0) || return false
+    (u - lb > eps(T)) || return false
 
     # upper bounds
     ub = min(frob, op1)
-    if u - ub <= 0
+    if u - ub < eps(T)
         # use fast Cholesky-based feasibility check, rescale W*W' by inv(u)
         Z = mul!(cone.w1, W, W', -inv(u), false)
         @inbounds for i in 1:(cone.d)
@@ -161,7 +161,7 @@ function update_feas(cone::EpiNormSpectralTri{T}) where {T <: Real}
 
     # compute eigendecomposition and final feasibility check
     cone.s = update_eigen!(cone.V)
-    cone.is_feas = (u - maximum(abs, cone.s) > 0)
+    cone.is_feas = (u - maximum(abs, cone.s) > eps(T))
 
     return cone.is_feas
 end

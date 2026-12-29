@@ -107,7 +107,7 @@ function update_feas(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
     v = cone.point[2]
 
     cone.is_feas = false
-    if v > 0
+    if v > eps(T)
         w = viw_X = cache.viw_X
         # try cholesky before eigdecomp
         svec_to_smat!(w, cone.w_view, cache.rt2)
@@ -116,10 +116,10 @@ function update_feas(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}
             svec_to_smat!(w, cone.w_view, cache.rt2)
             w ./= v
             viw_λ = cache.viw_λ = update_eigen!(viw_X)
-            if all(>(0), viw_λ)
+            if all(>(eps(T)), viw_λ)
                 cache.ϕ = h_val(viw_λ, cone.h)
                 cache.ζ = cone.point[1] - v * cache.ϕ
-                cone.is_feas = (cache.ζ > 0)
+                cone.is_feas = (cache.ζ > eps(T))
             end
         end
     end

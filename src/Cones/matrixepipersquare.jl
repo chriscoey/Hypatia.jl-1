@@ -114,7 +114,7 @@ function update_feas(cone::MatrixEpiPerSquare{T}) where {T}
     @assert !cone.feas_updated
     v = cone.point[cone.v_idx]
 
-    if v > 0
+    if v > eps(T)
         @views svec_to_smat!(cone.Z.data, cone.point[cone.U_idxs], cone.rt2)
         @views W = vec_copyto!(cone.W, cone.point[cone.W_idxs])
         mul!(cone.Z.data, cone.W, cone.W', -1, 2 * v)

@@ -105,7 +105,7 @@ function update_feas(cone::HypoRootdetTri{T}) where {T <: Real}
     if isposdef(fact)
         cone.ϕ = exp(cone.di * logdet(fact))
         cone.ζ = cone.ϕ - cone.point[1]
-        cone.is_feas = (cone.ζ > 0)
+        cone.is_feas = (cone.ζ > eps(T))
     else
         cone.is_feas = false
     end
