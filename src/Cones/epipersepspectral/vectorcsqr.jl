@@ -94,13 +94,15 @@ end
 
 function is_dual_feas(cone::EpiPerSepSpectral{VectorCSqr{T}}) where {T}
     u = cone.dual_point[1]
-    (u < eps(T)) && return false
+    (u <= 0) && return false
     @views w = cone.dual_point[3:end]
+    # the ratios can overflow
+    all(wi -> isfinite(wi / u), w) || return false
 
-    h_conj_dom_pos(cone.h) && any(<(eps(T)), w) && return false
+    h_conj_dom_pos(cone.h) && any(<=(0), w) && return false
     uiw = get_cache(cone).w1
     @. uiw = w / u
-    return (cone.dual_point[2] - u * h_conj(uiw, cone.h) > eps(T))
+    return (cone.dual_point[2] - u * h_conj(uiw, cone.h) > 0)
 end
 
 function update_grad(cone::EpiPerSepSpectral{<:VectorCSqr})
