@@ -130,8 +130,10 @@ end
 
 function is_dual_feas(cone::EpiPerSepSpectral{MatrixCSqr{T, R}}) where {T, R}
     u = cone.dual_point[1]
-    (u < eps(T)) && return false
+    (u <= 0) && return false
     @views w = cone.dual_point[3:end]
+    # the ratios can overflow
+    all(wi -> isfinite(wi / u), w) || return false
 
     cache = get_cache(cone)
     uiw = cache.w1
@@ -145,7 +147,8 @@ function is_dual_feas(cone::EpiPerSepSpectral{MatrixCSqr{T, R}}) where {T, R}
     svec_to_smat!(uiw, w, cache.rt2)
     uiw ./= u
     uiw_λ = eigvals!(Hermitian(uiw, :U))
-    return (cone.dual_point[2] - u * h_conj(uiw_λ, cone.h) > eps(T))
+    h_conj_dom_pos(cone.h) && any(<=(0), uiw_λ) && return false
+    return (cone.dual_point[2] - u * h_conj(uiw_λ, cone.h) > 0)
 end
 
 function update_grad(cone::EpiPerSepSpectral{<:MatrixCSqr{T}}) where {T}

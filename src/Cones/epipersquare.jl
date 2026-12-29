@@ -91,9 +91,9 @@ function is_dual_feas(cone::EpiPerSquare{T}) where {T}
     u = cone.dual_point[1]
     v = cone.dual_point[2]
 
-    if u > eps(T) && v > eps(T)
+    if u > 0 && v > 0
         # not squared, since the dual point can be near zero
-        @views return (sqrt(2 * u * v) - norm(cone.dual_point[3:end]) > eps(T))
+        @views return (sqrt(2 * u * v) - norm(cone.dual_point[3:end]) > 0)
     end
 
     return false

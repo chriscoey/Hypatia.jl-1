@@ -70,7 +70,7 @@ end
 
 function is_dual_feas(cone::EpiNormEucl{T}) where {T}
     # not squared, since the dual point can be near zero
-    @views return (cone.dual_point[1] - norm(cone.dual_point[2:end]) > eps(T))
+    @views return (cone.dual_point[1] - norm(cone.dual_point[2:end]) > 0)
 end
 
 function update_grad(cone::EpiNormEucl)
