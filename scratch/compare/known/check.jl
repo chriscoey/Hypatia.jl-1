@@ -473,6 +473,21 @@ function judge(M, C::Claim, tol = TOL)
             used || continue
             isnan(m) ? (unproved = true) : says(m <= 1, "$name outside")
         end
+    elseif claim in (:PrimalIllPosed, :DualIllPosed)
+        # the certificate in the scaled model of the solver: every part relative to the largest entry of z, or of x and s
+        (big1, scl) = (v -> isempty(v) ? zero(B) : norm(v, Inf), (v, n) -> isempty(v) ? ones(B, n) : B.(v))
+        (cs, bs, hs) = (scl(C.cs, length(c)), scl(C.bs, length(b)), scl(C.hs, length(h)))
+        (x, y, s, z) = (B.(C.x), B.(C.y), B.(C.s), B.(C.z))
+        f = B(near ? tol.near : 1) * tol.infeas
+        (parts, size) = claim == :PrimalIllPosed ?
+            (max(big1((A' * y + G' * z) ./ cs), abs(dot(b, y) + dot(h, z))), big1(z .* hs)) :
+            (max(big1((A * x) ./ bs), big1((G * x + s) ./ hs), abs(dot(c, x))), min(big1(x .* cs), big1(s ./ hs)))
+        nums[:res] = size > 0 ? parts / (f * size) : Inf
+        says(nums[:res] <= SLACK, "ill-posed certificate")
+        (ms, mz) = memberships(M.ks, M.ud, M.ids, s, z)
+        (nums[:s], nums[:z]) = (ms, mz)
+        (m, name) = claim == :PrimalIllPosed ? (mz, "z") : (ms, "s")
+        isnan(m) ? (unproved = true) : says(m <= 1, "$name outside")
     elseif claim == :PrimalInconsistent
         says(!solvable(A, b), "equalities are consistent")
     elseif claim == :DualInconsistent
@@ -488,6 +503,12 @@ function judge(M, C::Claim, tol = TOL)
 
     # the claim against the planted answer
     best = hard ? T.right : T.kind == :feas ? (:Optimal,) : T.kind == :infe ? (:PrimalInfeasible, :PrimalInconsistent) : (:DualInfeasible, :DualInconsistent)
+    # an ill-posed claim is judged by its certificate, and is right where the planted answer names IllPosed
+    if claim in (:PrimalIllPosed, :DualIllPosed)
+        isempty(why) || return (:wrong, why, nums)
+        unproved && return (:undecided, ["membership"], nums)
+        return (:IllPosed in best && !near ? :right : :weaker, why, nums)
+    end
     claims = (:Optimal, :PrimalInfeasible, :DualInfeasible, :IllPosed, :PrimalInconsistent, :DualInconsistent, :NonfiniteData)
     claim in claims || return (:weaker, why, nums)
     hard && claim in T.within && return (isempty(why) ? :undecided : :wrong, why, nums)

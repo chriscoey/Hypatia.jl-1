@@ -1,7 +1,4 @@
 # name and commit, one per line; the first is the base. Each commit must be on a branch of this repository
 master d69ff269
-setup 5a53f189
-dual 81fdffec
-nullspace 7e4f88d8
-nullspace-dual ac4e5d0a
-nullspace-dual-ref 999348c9
+illposed 229994e1
+master-again d69ff269
