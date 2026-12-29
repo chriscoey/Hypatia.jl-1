@@ -2,7 +2,7 @@ name: FormatCheck
 on:
   push:
     branches:
-      - master
+      - scratch/ci-setup-merged
   pull_request:
     types: [opened, synchronize, reopened]
 jobs:
