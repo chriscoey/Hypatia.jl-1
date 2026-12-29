@@ -91,9 +91,9 @@ abstract type SystemSolver{T <: Real} end
     dual_obj::T
     gap::T # absolute difference of the objectives
     worst_norm_res::T # largest residual
-    x_feas::T # residuals relative to the magnitudes of c, b and h
+    x_feas::T # residuals relative to the magnitudes of c, b, h and G x
     y_feas::T
-    z_feas::T # of each row relative to its own scale
+    z_feas::T
 end
 
 """
@@ -600,12 +600,13 @@ end
 # return the status
 function run_iterations(solver::Solver{T}) where {T <: Real}
     (; model, stepper, point) = solver
-    # the residuals are relative to the magnitudes of c, b and h. The initial x satisfies A x = b, so a
-    # large b gives large residuals in the rows of G x + s = h with large entries of G x, whose
-    # magnitudes count too
-    (x_scale, y_scale, h_scale) =
+    # the residuals are relative to the magnitudes of c, b and h. The initial x satisfies A x = b,
+    # so with a large b the rows with a large entry of G x start far from h, and each of them is
+    # relative to that entry
+    (x_scale, y_scale, z_scale) =
         map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
-    z_scales = min.(h_scale, inv.(1 .+ abs.(mul!(zero(model.h), model.G, point.x))))
+    z_scales = mul!(zero(model.h), model.G, point.x)
+    @. z_scales = min(z_scale, inv(1 + abs(z_scales)))
     feas_scales = (x_scale, y_scale, z_scales)
     prev = nothing
     num_slow = 0 # consecutive slow iterations
@@ -677,7 +678,7 @@ function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
     z_norm_res_t = norm(z_residual, Inf)
     @. z_residual -= model.h * tau
     z_norm_res = norm(z_residual, Inf) / tau
-    z_feas = maximum(prod, zip(abs.(z_residual), z_scales); init = zero(T)) / tau
+    z_feas = maximum(((r, v),) -> abs(r) * v, zip(z_residual, z_scales); init = zero(T)) / tau
 
     # tau_residual = c'*x + b'*y + h'*z + kap
     primal_obj_t = dot(model.c, point.x)
