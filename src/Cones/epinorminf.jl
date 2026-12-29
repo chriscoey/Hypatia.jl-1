@@ -168,7 +168,7 @@ end
 function is_dual_feas(cone::EpiNormInf{T}) where {T}
     dp = cone.dual_point
     u = dp[1]
-    if u > eps(T)
+    if u > 0
         # compensated, since near many binding entries the terms are large and nearly equal
         if cone.is_complex
             # with each modulus's low part, which rounding the moduli would lose
@@ -181,7 +181,7 @@ function is_dual_feas(cone::EpiNormInf{T}) where {T}
         else
             margin = _add2_sum(i -> -abs(dp[1 + i]), u, 1:(cone.d))
         end
-        return (margin > eps(T))
+        return (margin > 0)
     end
     return false
 end
