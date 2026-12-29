@@ -548,7 +548,7 @@ end
         (point.tau[], point.kap[]) = (0, 1)
         for (v, w) in ((point.x, point.y), (point.y, point.x))
             (v .= -Inf, w .= 0)
-            Solvers.calc_measures(solver, (one(T), one(T), one(T)))
+            Solvers.calc_measures(solver, (one(T), one(T), ones(T, solver.model.q)))
             @test isnothing(Solvers.convergence_status(solver))
         end
     end
