@@ -98,10 +98,10 @@ end
 function is_dual_feas(cone::GeneralizedPower{T}) where {T <: Real}
     @views u = cone.dual_point[cone.u_idxs]
 
-    if all(>(eps(T)), u)
+    if all(>(0), u)
         # not squared, since the dual point can be near zero
         p = exp(sum(α_i * log(u_i / α_i) for (α_i, u_i) in zip(cone.α, u)))
-        @views return (p - norm(cone.dual_point[cone.w_idxs]) > eps(T))
+        @views return (p - norm(cone.dual_point[cone.w_idxs]) > 0)
     end
 
     return false
