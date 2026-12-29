@@ -13,3 +13,14 @@ for (i, (nm, add)) in enumerate(adds), sys in SYS, B in (1e2, 1e4, 1e6, 1e8, 1e1
     v = vs[k] === nothing ? nothing : i == 5 ? vs[k] + big(1e-3) * B : vs[k]
     run("bigm", "$nm $(nameof(sys)) $B $k", add(base(k), B); v, syssolver = sys())
 end
+# infeasible by 1 beside an entry M
+E(v...) = Matrix{T}(reduce(vcat, [collect(T, x)' for x in v]))
+kinds = (
+    "x = M, y = -1, (x, y) >= 0 (both in b)" => m -> M(zeros(2), E((1, 0), (0, 1)), [m, -1], E((-1, 0), (0, -1)), zeros(2), (nn(2),)),
+    "0 <= x <= M, 1 <= y <= 0 (both in h)" => m -> M(zeros(2), zeros(0, 2), T[], E((-1, 0), (1, 0), (0, -1), (0, 1)), [0, m, -1, 0], (nn(4),)),
+    "x = M, x >= 0, 1 <= y <= 0 (M in b, 1 in h)" => m -> M(zeros(2), E((1, 0),), [m], E((-1, 0), (0, -1), (0, 1)), [0.0, -1, 0], (nn(3),)),
+    "0 <= x <= M, y = -1, y >= 0 (M in h, 1 in b)" => m -> M(zeros(2), E((0, 1),), [-1.0], E((-1, 0), (1, 0), (0, -1)), [0, m, 0], (nn(3),)),
+    "x = M, x + y = M - 1, (x, y) >= 0 (coupled)" => m -> M(zeros(2), E((1, 0), (1, 1)), [m, m - 1], E((-1, 0), (0, -1)), zeros(2), (nn(2),)))
+for (nm, mk) in kinds, sys in SYS, k in 0:14
+    run("bigm-infeas", "$nm $(nameof(sys)) 1e$k", mk(10.0^k); expected = "PrimalInfeasible", syssolver = sys())
+end
