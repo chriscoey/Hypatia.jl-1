@@ -81,8 +81,9 @@ function is_dual_feas(cone::HypoGeoMean{T}) where {T <: Real}
     u = cone.dual_point[1]
     @views w = cone.dual_point[2:end]
 
-    if (u < -eps(T)) && all(>(eps(T)), w)
-        return (exp(cone.di * sum(log, w)) + cone.di * u > eps(T))
+    if u < 0 && all(>(0), w)
+        # logarithms of ratios, since rounding those of w depends on its scale
+        return (0 < sum(log(w_i / (-cone.di * u)) for w_i in w) < Inf)
     end
 
     return false

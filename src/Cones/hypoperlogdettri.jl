@@ -117,12 +117,15 @@ end
 function is_dual_feas(cone::HypoPerLogdetTri{T}) where {T <: Real}
     u = cone.dual_point[1]
 
-    if u < -eps(T)
+    if u < 0
         v = cone.dual_point[2]
         @views svec_to_smat!(cone.mat2, cone.dual_point[3:end], cone.rt2)
         fact = cholesky!(Hermitian(cone.mat2, :U), check = false)
         if isposdef(fact)
-            return (v - u * (logdet(fact) + cone.d * (1 - log(-u))) > eps(T))
+            # logarithms of ratios, since rounding the determinant depends on its scale
+            U = fact.factors
+            sumlog = sum(log(abs2(U[i, i]) / -u) for i in 1:(cone.d))
+            return (0 < v - u * (sumlog + cone.d) < Inf)
         end
     end
 
