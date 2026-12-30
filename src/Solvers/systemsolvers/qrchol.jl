@@ -237,11 +237,14 @@ function solve_subsystem3(
         solve_cone(u_k[k], t_k[k], srhs_k, temp_k[k], cone_k, is_hess(syssolver, cone_k))
     end
 
-    if !isempty(v)
-        # GQ2'*z = r2, or U2'*s = U2'*rz
+    # the equations of v, GQ2'*z = r2 or U2'*s = U2'*rz, with one step of iterative refinement. The
+    # rounding error of a solution v would stay in linear equations of the model, and these are
+    # tested relative to c or h, which can be much smaller than z or s
+    for _ in 1:(isempty(v) ? 0 : 2)
         is_dual ? mul!(v, B', rz) : copyto!(v, view(r, x2_idxs))
         mul!(v, B', u, -1, true)
         ldiv!(syssolver.fact, v)
+        is_dual || (x[x2_idxs] += v)
         # update u by its change. If we computed it from the new t, then the rounding error of t
         # would be multiplied by large Hessians, in linear equations
         mul!(Bv, B, v)
@@ -252,7 +255,7 @@ function solve_subsystem3(
         u .+= temp
     end
 
-    x[x2_idxs] = (is_dual ? GQ2_fact \ (rz - s) : v)
+    is_dual && (x[x2_idxs] = GQ2_fact \ (rz - s))
     lmul!(Q, x)
     y[col_perm] = R \ mul!(r[1:p], GQ1', z, -1, true)
     return sol
