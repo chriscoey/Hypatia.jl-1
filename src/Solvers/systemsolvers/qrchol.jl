@@ -313,7 +313,7 @@ function update_lhs_fact(
 
     # TODO try equilibration, iterative refinement etc like posvx/sysvx
     solver.time_upfact += @elapsed syssolver.fact =
-        posdef_fact_copy!(syssolver.lhs_sub_fact, syssolver.lhs_sub)
+        posdef_fact_copy!(syssolver.lhs_sub_fact, syssolver.lhs_sub, true, is_dual)
 
     return issuccess(syssolver.fact)
 end
