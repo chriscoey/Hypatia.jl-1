@@ -2,7 +2,7 @@ name: FormatCheck
 on:
   push:
     branches:
-      - master
+      - scratch/ci-infeas-0e81
   pull_request:
     types: [opened, synchronize, reopened]
 jobs:
