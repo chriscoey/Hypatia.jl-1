@@ -60,7 +60,10 @@ function set_initial_point!(arr::AbstractVector, cone::Cone) end
 $(SIGNATURES)
 
 Returns true if and only if the currently-loaded primal point is strictly
-feasible for the cone.
+feasible for the cone, up to rounding: a point can pass if relative changes of its entries
+by a few `eps(T)` make it strictly feasible. The changes can be larger for matrices with
+thousands of columns, and for powers, logarithms or matrix functions of entries that differ
+by many orders of magnitude.
 """
 is_feas(cone::Cone)::Bool = (cone.feas_updated ? cone.is_feas : update_feas(cone))
 
@@ -69,7 +72,8 @@ is_feas(cone::Cone)::Bool = (cone.feas_updated ? cone.is_feas : update_feas(cone
 
 Test whether the currently-loaded primal point is strictly feasible for the cone,
 store the result in `cone.is_feas`, set `cone.feas_updated` to true, and return the
-result. Each cone type defines this function, which [`is_feas`](@ref) calls.
+result. Each cone type defines this function, which [`is_feas`](@ref) calls. It needs no
+tolerance, only a sum that is accurate relative to the size of the point.
 """
 function update_feas end
 
@@ -77,7 +81,8 @@ function update_feas end
 $(SIGNATURES)
 
 Returns false only if the currently-loaded dual point is outside the interior of
-the cone's dual cone.
+the cone's dual cone, up to rounding. This test is only a quick one: a point that passes
+must also be close to the central path, and no point outside the dual cone is.
 """
 is_dual_feas(cone::Cone)::Bool = true
 
@@ -277,13 +282,27 @@ function _add2(s::T, c::T, a::T, r::T = zero(T)) where {T <: Real}
     return _two_sum(s, c + (err + r))
 end
 
-# init + Σ f(x) over xs, compensated, for sums of many large, nearly equal terms
-function _add2_sum(f::F, init::T, xs) where {F, T <: Real}
+# init + Σ f.(xs...), with an error of a few eps times the sum of the absolute terms for any
+# length: blocks of 16 terms are summed plainly, and the rounding errors of adding the blocks
+# are compensated
+function _block_sum(f::F, init::T, xs::Vararg{AbstractVector, N}) where {F, T <: Real, N}
     (s, c) = (init, zero(T))
-    @inbounds for x in xs
-        (s, c) = _add2(s, c, f(x))
+    inds = eachindex(xs...)
+    for i in first(inds):16:last(inds)
+        block = zero(T)
+        @simd for j in i:min(i + 15, last(inds))
+            block += f(map(x -> @inbounds(x[j]), xs)...)
+        end
+        (s, err) = _two_sum(s, block)
+        c += err
     end
     return s + c
+end
+
+# log(det(A / p)) for A with this Cholesky factorization and p > 0, compensated
+function _logdet_ratio(fact::Cholesky, p::T) where {T <: Real}
+    U = fact.factors
+    return _block_sum(j -> log(abs2(U[j, j]) / p), zero(T), axes(U, 1))
 end
 
 # Σ α - 1 from the pair sum (s, c), where s - 1 is exact for s near 1
@@ -311,6 +330,7 @@ function variance_root_inv_adj!(y::AbstractVector, b::AbstractVector, sumb, α, 
     return y
 end
 
+# Σ f.(args...), summed in pairs, so the error grows less with the length than in a dot product
 _bsum(f, args...) = sum(Broadcast.instantiate(Broadcast.broadcasted(f, args...)))
 
 # x0 y0 + x'y with compensated accuracy (Ogita, Rump and Oishi's Dot2), as the pair
@@ -561,7 +581,7 @@ function get_proxsqr(
 
     @. vec1 = irtmu * cone.dual_point + g
     inv_hess_prod!(vec2, vec1, cone)
-    prox_sqr = dot(vec2, vec1)
+    prox_sqr = _bsum(*, vec2, vec1) # near the boundary, large terms cancel
     (prox_sqr < -negtol * length(g)) && return T(Inf) # should be positive
 
     return abs(prox_sqr)

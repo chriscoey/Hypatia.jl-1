@@ -140,7 +140,7 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
     u = cone.point[1]
     cone.feas_updated = true
     cone.is_feas = false
-    (u > eps(T)) || return false
+    (u > 0) || return false
     @views W = vec_copyto!(cone.w1, cone.point[2:end])
 
     # fast bounds:
@@ -156,11 +156,11 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
 
     # lower bounds
     lb = max(max(frob, op1) / rtd1, opinf / rtd2)
-    (u - lb > eps(T)) || return false
+    (u > lb) || return false
 
     # upper bounds
     ub = min(frob, sqrt(op1 * opinf))
-    if u - ub < eps(T)
+    if u <= ub
         # use fast Cholesky-based feasibility check, rescale W*W' by inv(u)
         Z = mul!(cone.U1, W, W', -inv(u), false)
         @inbounds for i in 1:(cone.d1)
@@ -171,23 +171,23 @@ function update_feas(cone::EpiNormSpectral{T}) where {T <: Real}
 
     # compute SVD and final feasibility check
     cone.W_svd = svd(W, full = false) # TODO in place
-    cone.is_feas = (u - maximum(cone.W_svd.S) > eps(T))
+    cone.is_feas = (u > maximum(cone.W_svd.S))
 
     return cone.is_feas
 end
 
 function is_dual_feas(cone::EpiNormSpectral{T}) where {T <: Real}
     u = cone.dual_point[1]
-    (u > eps(T)) || return false
+    (u > 0) || return false
     @views W = vec_copyto!(cone.w1, cone.dual_point[2:end])
 
     # fast bounds: frob <= nuc <= frob * rtd1
     frob = norm(W, 2)
-    (u - sqrt(T(cone.d1)) * frob > eps(T)) && return true
-    (u - frob > eps(T)) || return false
+    (u > sqrt(T(cone.d1)) * frob) && return true
+    (u > frob) || return false
 
     # the eigenvalues of W * W' would lose the small singular values
-    return (u - sum(svdvals!(W)) > eps(T))
+    return (u > sum(svdvals!(W)))
 end
 
 function update_grad(cone::EpiNormSpectral{T}) where {T}
@@ -211,7 +211,7 @@ function update_grad(cone::EpiNormSpectral{T}) where {T}
     cone.cu = (cone.d1 - 1) / u
 
     # compensated, since near many tied singular values the terms are large and nearly equal
-    g[1] = _add2_sum(z_i -> -inv(z_i), cone.cu, zeta)
+    g[1] = _block_sum(z_i -> -inv(z_i), cone.cu, zeta)
     @. s1 = mu / zeta
     mul!(U1, U, Diagonal(s1))
     mul!(w1, U1, Vt)
@@ -253,7 +253,7 @@ function update_hess(cone::EpiNormSpectral{T, R}) where {T, R}
 
     # u, u
     ui = inv(u)
-    H[1, 1] = _add2_sum(z_i -> (inv(z_i) - ui) / z_i, -cone.cu / u, zeta)
+    H[1, 1] = _block_sum(z_i -> (inv(z_i) - ui) / z_i, -cone.cu / u, zeta)
 
     # u, w
     @. s1 = -inv(zeta)

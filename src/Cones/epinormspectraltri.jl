@@ -133,7 +133,7 @@ function update_feas(cone::EpiNormSpectralTri{T}) where {T <: Real}
     u = cone.point[1]
     cone.feas_updated = true
     cone.is_feas = false
-    (u > eps(T)) || return false
+    (u > 0) || return false
     @views W = svec_to_smat!(cone.V, cone.point[2:end], cone.rt2)
     copytri!(W, 'U', true)
 
@@ -146,11 +146,11 @@ function update_feas(cone::EpiNormSpectralTri{T}) where {T <: Real}
 
     # lower bounds
     lb = max(frob, op1) / rtd
-    (u - lb > eps(T)) || return false
+    (u > lb) || return false
 
     # upper bounds
     ub = min(frob, op1)
-    if u - ub < eps(T)
+    if u <= ub
         # use fast Cholesky-based feasibility check, rescale W*W' by inv(u)
         Z = mul!(cone.w1, W, W', -inv(u), false)
         @inbounds for i in 1:(cone.d)
@@ -161,24 +161,24 @@ function update_feas(cone::EpiNormSpectralTri{T}) where {T <: Real}
 
     # compute eigendecomposition and final feasibility check
     cone.s = update_eigen!(cone.V)
-    cone.is_feas = (u - maximum(abs, cone.s) > eps(T))
+    cone.is_feas = (u > maximum(abs, cone.s))
 
     return cone.is_feas
 end
 
 function is_dual_feas(cone::EpiNormSpectralTri{T}) where {T <: Real}
     u = cone.dual_point[1]
-    (u > eps(T)) || return false
+    (u > 0) || return false
     @views W = svec_to_smat!(cone.w1, cone.dual_point[2:end], cone.rt2)
     copytri!(W, 'U', true)
 
     # fast bounds: frob <= nuc <= frob * rtd
     frob = norm(W, 2)
-    (u - sqrt(T(cone.d)) * frob > eps(T)) && return true
-    (u - frob > eps(T)) || return false
+    (u > sqrt(T(cone.d)) * frob) && return true
+    (u > frob) || return false
 
     # final feasibility check
-    return (u - sum(abs, eigvals!(Hermitian(W, :U))) > eps(T))
+    return (u > sum(abs, eigvals!(Hermitian(W, :U))))
 end
 
 function update_grad(cone::EpiNormSpectralTri{T}) where {T}
@@ -201,7 +201,7 @@ function update_grad(cone::EpiNormSpectralTri{T}) where {T}
     cone.cu = (cone.d - 1) / u
 
     # compensated, since near many tied eigenvalues the terms are large and nearly equal
-    g[1] = _add2_sum(z_i -> -inv(z_i), cone.cu, zeta)
+    g[1] = _block_sum(z_i -> -inv(z_i), cone.cu, zeta)
     @. s1 = mu / zeta
     mul!(w1, V, Diagonal(s1))
     mul!(w2, w1, V')
@@ -262,7 +262,7 @@ function update_hess(cone::EpiNormSpectralTri{T}) where {T}
     eig_dot_kron!(Hww, umzzzi, cone.V, w1, w2, cone.w3, cone.rt2)
 
     # u, u
-    H[1, 1] = _add2_sum(j -> umzzzi[j, j], -cone.cu / u, 1:(cone.d))
+    H[1, 1] = _block_sum(j -> umzzzi[j, j], -cone.cu / u, 1:(cone.d))
 
     cone.hess_updated = true
     return cone.hess
