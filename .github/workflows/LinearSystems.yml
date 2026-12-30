@@ -1,0 +1,35 @@
+name: Times of the parts of a solve
+on:
+  push:
+    branches: ['scratch/ci-linear-systems']
+env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell}
+permissions: {actions: write, contents: read}
+jobs:
+  solve:
+    name: part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: actions/checkout@v7
+        with: {repository: vsdp/SDPLIB, ref: fa11b45c1d8c896a6abad2648d5dad46d8ecefaa, path: sdplib-src}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1.13'}
+      - uses: julia-actions/cache@v3
+        with: {include-matrix: 'false'}
+      - run: bash scratch/linear-systems/setup.sh
+      - run: |
+          mkdir -p /tmp/models rows
+          python3 -I scratch/linear-systems/fetch.py sdplib-src/data /tmp/models ${{ matrix.part }} 20
+      - run: |
+          sudo sysctl kernel.perf_event_paranoid=1 || true
+          nproc; free -g; lscpu | grep 'Model name'
+          python3 -I scratch/linear-systems/drive.py /tmp/models rows/part${{ matrix.part }}.tsv ${{ matrix.part }} 20
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "rows-${{ matrix.part }}", path: rows}
