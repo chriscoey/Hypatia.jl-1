@@ -17,6 +17,7 @@ case $set in
     options2) option r01 default_tol_relax=0.01; option t10 tol_rel_opt=1e-10 tol_feas=1e-10 tol_abs_opt=1e-12 ;;
     large1) run "$D/large/sweep.jl"; run "$D/large/bigbx.jl" ;;
     large2) run "$D/large/bigm.jl"; run "$D/large/infeas.jl" ;;
+    known32-*) last=$((5 * ${set#known32-})); run "$D/known/run.jl" $((last - 4)) "$last" Float32 ;;
     known*) last=$((5 * ${set#known})); run "$D/known/run.jl" $((last - 4)) "$last" ;;
     examples*) run "$D/examples/run.jl" "${set#examples}" 6 ;;
 esac

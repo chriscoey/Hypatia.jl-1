@@ -343,13 +343,13 @@ Base.@kwdef struct Claim
     its::Vector{<:Real} = Float64[] # the last iterate itself, before it is divided by tau and unscaled
     itz::Vector{<:Real} = Float64[]
 end
-const TOL = (feas = eps()^0.5, rel = eps()^0.5, abs = eps()^0.75, infeas = eps()^0.75, near = 1000)
+const TOL = (feas = eps(FT)^0.5, rel = eps(FT)^0.5, abs = eps(FT)^0.75, infeas = eps(FT)^0.75, near = 1000)
 const SLACK = 2 # allowed for the rounding with which the solver itself evaluates its tests
 # A residual is at rounding level if it is removed by a change of the data, x and y relative to each entry and of s and z
 # relative to the largest entry in each cone, by at most ROUND eps times the number of terms of the sums (n + p + q).
 # `rel` gives the size of this change in units of eps.
 const ROUND = 10
-rel(res, terms) = maximum(((r, t),) -> iszero(r) ? 0.0 : Float64(abs(r) / t) / eps(), zip(res, terms); init = 0.0)
+rel(res, terms) = maximum(((r, t),) -> iszero(r) ? 0.0 : Float64(abs(r) / t) / eps(FT), zip(res, terms); init = 0.0)
 
 # 0 if x is strictly inside, else the smallest power of ten t for which x + t |x| e is inside; NaN if undecided
 function outside(test, x, e)
@@ -371,7 +371,7 @@ function memberships(ks, ud, ids, s, z)
     side(x, hint, dual) = worst(map(eachindex(ks)) do i
         (k, xi, hi) = (ks[i], B.(x[ids[i]]), B.(hint[ids[i]]))
         d = dual[i]
-        outside(v -> d ? inD(k, v, hi) : yes(inK(k, v)), xi, d ? dualpoint(k) : ctr(k)) / (dim(k) * eps())
+        outside(v -> d ? inD(k, v, hi) : yes(inK(k, v)), xi, d ? dualpoint(k) : ctr(k)) / (dim(k) * eps(FT))
     end)
     return (side(s, z, ud), side(z, s, .!ud))
 end
@@ -443,8 +443,8 @@ function judge(M, C::Claim, tol = TOL)
             back = maximum(rel.((rx, ry, rz), (abs.(c) + aA' * ay + aG' * az, aA * ax + abs.(b), aG * ax + as + abs.(h))))
             nums[:back] = back
             says(nums[:res] <= SLACK || back <= round, "residual")
-            says(nums[:gap] <= SLACK || abs(po - du) <= round * eps() * (tp + td), "gap")
-            says(nums[:obj] <= 10 || nums[:obj] * tol.rel * f <= round * eps() * (tp + td), "reported value")
+            says(nums[:gap] <= SLACK || abs(po - du) <= round * eps(FT) * (tp + td), "gap")
+            says(nums[:obj] <= 10 || nums[:obj] * tol.rel * f <= round * eps(FT) * (tp + td), "reported value")
             v = max(T.lo - min(po, du), max(po, du) - T.hi, 0) / max(1, abs(T.lo)) # distance to the known value
             if T.kind == :feas
                 nums[:value] = v / (f * tol.rel)
