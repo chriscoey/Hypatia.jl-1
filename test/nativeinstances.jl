@@ -35,6 +35,24 @@ sep_spectral_funs = [
 
 test_tol(::Type{T}) where {T} = sqrt(sqrt(eps(T)))
 
+# whether y and z prove that the primal model has no feasible s in the interior of the cones,
+# after a change of each entry of G and h by at most tol relative to the size of its row
+function proves_primal_illposed(model, y, z, tol)
+    (; A, b, G, h) = model
+    (_, sizes) = Solvers.data_sizes(model)
+    return norm(A' * y + G' * z, Inf) <= tol * dot(sizes, abs.(z)) &&
+           abs(dot(b, y) + dot(h, z)) <= tol * dot(max.(sizes, abs.(h)), abs.(z))
+end
+
+# whether x and s prove that the dual model has no feasible z in the interior of the dual cones,
+# after a change of each entry of c, A and G by at most tol relative to the size of its column
+function proves_dual_illposed(model, x, s, tol)
+    (; c, A, G) = model
+    (sizes, _) = Solvers.data_sizes(model)
+    return max(norm(A * x, Inf), norm(G * x + s, Inf)) <= tol * norm(s, Inf) &&
+           abs(dot(c, x)) <= tol * dot(max.(sizes, abs.(c)), abs.(x))
+end
+
 # build model, solve, test conic certificates, and return solve information
 function build_solve_check(
     c::Vector{T},
@@ -88,8 +106,10 @@ function build_solve_check(
         @test -Inf < cert_obj < 0
         @test norm(G * x + s, Inf) <= tol * -cert_obj
         @test norm(A * x, Inf) <= tol * -cert_obj
-    elseif status == Solvers.IllPosed
-        # TODO primal vs dual ill-posed statuses and conditions
+    elseif status == Solvers.PrimalIllPosed
+        @test !iszero(z) && proves_primal_illposed(model, y, z, tol)
+    elseif status == Solvers.DualIllPosed
+        @test !iszero(s) && proves_dual_illposed(model, x, s, tol)
     end
 
     solve_time = Solvers.get_solve_time(solver)
@@ -1899,8 +1919,8 @@ function hyporootdettri3(T; options...)
         cones = Cone{T}[Cones.HypoRootdetTri{T, R}(dim)]
 
         r = build_solve_check(c, A, b, G, h, cones, tol; options...)
-        # W is singular, so there is no interior point and tau can become very small
-        @test r.status in (Solvers.Optimal, Solvers.NearOptimal, Solvers.IllPosed)
+        # W is singular, so there is no interior point
+        @test r.status in (Solvers.Optimal, Solvers.NearOptimal, Solvers.PrimalIllPosed)
         @test r.primal_obj ≈ 0 atol = tol rtol = tol
         @test r.x[1] ≈ zero(T) atol = tol rtol = tol
     end

@@ -50,11 +50,13 @@ include("point.jl")
     Optimal
     PrimalInfeasible
     DualInfeasible
-    IllPosed
+    PrimalIllPosed
+    DualIllPosed
     NearOptimal
     NearPrimalInfeasible
     NearDualInfeasible
-    NearIllPosed
+    NearPrimalIllPosed
+    NearDualIllPosed
     SlowProgress
     IterationLimit
     TimeLimit
@@ -140,8 +142,14 @@ does not change. The values used are printed above the iteration log.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
-  - `tol_illposed`: tolerance for detecting ill-posedness; default
-    `eps(T)^(1.5 p)`.
+  - `tol_illposed`: with `PrimalIllPosed`, the result proves that a model close to the
+    rescaled and preprocessed one has no strictly feasible point; with `DualIllPosed`, that
+    the dual of such a model has none. The data of the two models are equal up to rounding
+    errors, and for `PrimalIllPosed` a change of each entry of `G` and `h` by at most this
+    value relative to the largest absolute value in its row, or for `DualIllPosed` of each
+    entry of `c'`, `A` and `G` relative to that in its column. The rows of one cone other
+    than `Nonnegative` count together. The near statuses allow `near_factor` times as much.
+    This is not tested if `A` or `G` is a linear operator; default `eps(T)^(1.5 p)`.
   - `default_tol_power`: the power `p` in the default tolerances above; default
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
   - `default_tol_relax`: if given, a factor multiplying the default tolerances
@@ -852,9 +860,34 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
-    # check ill-posedness
-    if max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed
-        return (near ? NearIllPosed : IllPosed)
+    # check primal or dual ill-posedness if tau and kappa are both small, since otherwise the
+    # point can still become a solution or a certificate of infeasibility
+    tol = near_factor * solver.tol_illposed
+    sizes = (max(tau, solver.point.kap[]) <= tol ? data_sizes(solver.model) : nothing)
+    if !isnothing(sizes)
+        (; c, h) = solver.model
+        (; x, z, s) = solver.point
+        (x_sizes, z_sizes) = sizes
+        (abs_x, abs_z) = (abs.(x), abs.(z))
+        # apart from underflow, the computed products below are exact after a relative change of
+        # the entries of the data by rounding errors
+
+        # if A'y + G'z = 0 and b'y + h'z = 0, every feasible s has s'z = 0, so it is not in the
+        # interior of the cone. Both become exact after a change of each entry of G and h by at
+        # most the residual divided by the sum of sizes * |z|, relative to the size of its row
+        if m.x_norm_res_t < tol * dot(z_sizes, abs_z) &&
+           abs(dual_obj_t) < tol * dot(max.(z_sizes, abs.(h)), abs_z)
+            return (near ? NearPrimalIllPosed : PrimalIllPosed)
+        end
+
+        # if Ax = 0, -Gx = s and c'x = 0, every dual feasible z has s'z = 0. These become exact
+        # in the same way, by changes relative to the sizes of the columns of [c'; A; G]: s is at
+        # most the sum of sizes * |x| plus the residual, so the limit relative to s is enough,
+        # and with it -Gx is close to s and not only rounding errors
+        if max(m.y_norm_res_t, m.z_norm_res_t) < tol * norm(s, Inf) &&
+           abs(primal_obj_t) < tol * dot(max.(x_sizes, abs.(c)), abs_x)
+            return (near ? NearDualIllPosed : DualIllPosed)
+        end
     end
 
     return nothing

@@ -80,6 +80,42 @@ function max_rel_residual(
     return maximum(abs(lhs[j] - rhs[j]) / max(one(T), abs(rhs[j])) for j in dep_idxs)
 end
 
+# largest absolute values in the columns (dims = 1) or rows (dims = 2) of a matrix, at least
+# minval, in O(nnz + rows + columns) time for a SparseMatrixCSC
+function max_abs(M::AbstractMatrix, dims::Int, minval::T) where {T <: Real}
+    # keep any wider entry type
+    R = promote_type(T, eltype(M))
+    r = fill!(Matrix{R}(undef, dims == 1 ? (1, size(M, 2)) : (size(M, 1), 1)), minval)
+    return vec(maximum!(abs_float, r, M; init = false))
+end
+
+max_abs(M::Diagonal, ::Int, minval::Real) = max.(abs_float.(M.diag), minval)
+
+# float first since abs(typemin(Int)) is negative
+abs_float(x::Real) = abs(float(x))
+
+# set the entries of v for the rows of each cone to the largest of them, except for Nonnegative
+# cones, since only their rows can be rescaled separately
+function max_in_cones!(v::AbstractVector, model::Models.Model)
+    for (cone, idxs) in zip(model.cones, model.cone_idxs)
+        cone isa Cones.Nonnegative || (@views v[idxs] .= maximum(v[idxs]))
+    end
+    return v
+end
+
+# sizes of the columns of [A; G] and of the rows of G: the largest absolute value in the column,
+# or in the row or the rows of the same cone. If it is 0, that of c or h. Nothing if the entries
+# are not known, since A or G is a linear operator
+function data_sizes(model::Models.Model{T}) where {T <: Real}
+    (; c, A, G, h) = model
+    (A isa AbstractMatrix && G isa AbstractMatrix) || return nothing
+    size_or(size, val) = T(iszero(size) ? abs(val) : size)
+    x_sizes = size_or.(max.(max_abs(A, 1, zero(T)), max_abs(G, 1, zero(T))), c)
+    G_rows = max_in_cones!(max_abs(G, 2, zero(T)), model)
+    z_sizes = size_or.(G_rows, max_in_cones!(abs.(h), model))
+    return (x_sizes, z_sizes)
+end
+
 # rescale the rows and columns of the conic data to get an equivalent conic problem
 function rescale_data(solver::Solver{T}) where {T <: Real}
     solver.rescale || return false
@@ -96,41 +132,18 @@ function rescale_data(solver::Solver{T}, A, G) where {T <: Real}
     (c, b, h) = (model.c, model.b, model.h)
 
     minval = sqrt(eps(T))
-    maxabsmin(v::AbstractVecOrMat) = mapreduce(abs, max, v; init = minval)
-    # absolute maxima of the columns (dims = 1) or rows (dims = 2), at least minval;
-    # O(nnz + rows + columns) time for a SparseMatrixCSC
-    # float first since abs(typemin(Int)) is negative
-    absfloat(x) = abs(float(x))
-    maxabsmin(v::Diagonal, ::Int, ::Int) = max.(absfloat.(v.diag), minval)
-    function maxabsmin(v::AbstractMatrix, dims::Int, len::Int)
-        # keep any wider entry type until the square root
-        R = promote_type(T, eltype(v))
-        r = fill!(Matrix{R}(undef, dims == 1 ? (1, len) : (len, 1)), minval)
-        return vec(maximum!(absfloat, r, v; init = false))
-    end
-    A_cols = maxabsmin(A, 1, model.n)
-    A_rows = maxabsmin(A, 2, model.p)
-    G_cols = maxabsmin(G, 1, model.n)
-    G_rows = maxabsmin(G, 2, model.q)
+    A_cols = max_abs(A, 1, minval)
+    A_rows = max_abs(A, 2, minval)
+    G_cols = max_abs(G, 1, minval)
+    G_rows = max_abs(G, 2, minval)
 
     @inbounds solver.c_scale =
         c_scale = T[sqrt(max(abs(c[j]), A_cols[j], G_cols[j])) for j in eachindex(c)]
     @inbounds solver.b_scale =
         b_scale = T[sqrt(max(abs(b[i]), A_rows[i])) for i in eachindex(b)]
 
-    h_scale = solver.h_scale = ones(T, model.q)
-    for (k, cone) in enumerate(model.cones)
-        idxs = model.cone_idxs[k]
-        if cone isa Cones.Nonnegative
-            for i in idxs
-                @inbounds h_scale[i] = sqrt(max(abs(h[i]), G_rows[i]))
-            end
-        else
-            # TODO store single scale value only?
-            @inbounds @views h_scale[idxs] .=
-                sqrt(max(maxabsmin(h[idxs]), maxabsmin(G_rows[idxs])))
-        end
-    end
+    @inbounds h_scale = T[sqrt(max(abs(h[i]), G_rows[i])) for i in eachindex(h)]
+    solver.h_scale = max_in_cones!(h_scale, model)
 
     # if a scale is not finite, keep the data unchanged, since a division by it would turn
     # entries that are too large for T into zeros, which the check of the data does not find

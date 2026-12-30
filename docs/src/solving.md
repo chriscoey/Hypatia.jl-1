@@ -52,6 +52,13 @@ Solvers.get_x(solver)
 `Solvers.has_result(solver)` is `true` if there is a solution or certificate for the current model, which may be inaccurate, depending on the status.
 Otherwise, for example after inconsistent equality constraints or after modifying the model, the objective values are `NaN`, and `get_x`, `get_y`, `get_z` and `get_s` throw an error.
 
+The status `PrimalIllPosed` means that `z` and `y` prove that a model close to the rescaled and preprocessed one has no strictly feasible point: up to rounding errors in the data, each entry of `G` and `h` changes by at most the option `tol_illposed` relative to the size of its row.
+`DualIllPosed` means the same for the dual of a close model, with the proof `x` and `s` and changes relative to the sizes of the columns of `c'`, `A` and `G`.
+The close model may have no optimal solution, or different primal and dual optimal values, although the given model may have a solution.
+The result is this proof divided by `tau`, like a solution. It is often close to a solution of the given model too, but this is not checked.
+These statuses are not used if `A` or `G` is a linear operator.
+In MathOptInterface, the termination status is `OTHER_LIMIT`, and the dual or the primal status is `REDUCTION_CERTIFICATE`.
+
 The status `NonfiniteData`, which is `INVALID_MODEL` in MathOptInterface, means that the data have entries that are `NaN`, infinite, or too large for the number type of the solver.
 
 ## MathOptInterface and JuMP
