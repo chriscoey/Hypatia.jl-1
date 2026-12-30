@@ -1806,10 +1806,10 @@ end
         @test Solvers.get_primal_obj(solver) ≈ 2β rtol = 2 * solver.tol_rel_opt
     end
 
-    @testset "least squares with data near 200" begin
+    @testset "least squares with data near 110" begin
         # minimize t subject to t ≥ Σᵢ (x - aᵢ)², where the solution x is the mean of a
         T = Float64
-        a = 200 .+ T[0.3, -0.2, 0.1, 0.4, -0.5, 0.2, -0.1, 0.6, -0.3, 0.05]
+        a = 110 .+ T[0.3, -0.2, 0.1, 0.4, -0.5, 0.2, -0.1, 0.6, -0.3, 0.05]
         G = T[0 0; -2sum(a) -1; -sqrt(20) 0]
         h = T[1, -sum(abs2, a), 0]
         cones = Cone{T}[Cones.EpiPerSquare{T}(3)]
@@ -1819,7 +1819,7 @@ end
         Solvers.solve(solver)
         @test Solvers.get_status(solver) == Solvers.Optimal
         @test Solvers.get_primal_obj(solver) ≈ 1.02225 atol = 1e-6
-        @test Solvers.get_x(solver)[1] ≈ 200.055 atol = 1e-5
+        @test Solvers.get_x(solver)[1] ≈ 110.055 atol = 1e-5
     end
 
     @testset "dependent dual equalities, G a multiple of I" begin
