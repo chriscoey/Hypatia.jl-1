@@ -244,10 +244,15 @@ end
                     Solvers.modify_b(solver, 2 * b)
                     Solvers.solve(solver)
                 end
-                (point, model) = (solver.point, solver.model)
-                AG = Matrix(vcat(model.A, model.G))
-                x = AG \ vcat(model.b, model.h - point.s)
-                @test point.x ≈ x
+                ((; x, s), (; A, b, G, h)) = (solver.point, solver.model)
+                res = G' * (h - s - G * x)
+                if solver.syssolver isa Solvers.QRCholDenseSystemSolver
+                    # least squares solution of G x = h - s among the solutions of A x = 0
+                    @test norm(A * x) <= 1e-10
+                    @test norm(nullspace(Matrix(A))' * res) <= 1e-10
+                else
+                    @test norm(A' * (b - A * x) + res) <= 1e-10
+                end
             end
         end
 
@@ -265,6 +270,39 @@ end
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_x(solver) ≈ ones(T, n)
+
+            # no equalities, and G = -I
+            cones = Cone{T}[Cones.Nonnegative{T}(n)]
+            (A, h) = (zeros(T, 0, n), -ones(T, n))
+            model = Hypatia.Models.Model{T}(ones(T, n), A, T[], -one(T) * I, h, cones)
+            solver = Solvers.Solver{T}(; verbose = false, use_dense_model = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ ones(T, n)
+        end
+    end
+
+    @testset "data stay unchanged, $T" for T in all_reals
+        # minimize x₁ + 2 x₂ subject to x₁ + x₂ = 1 and x ≥ 0. A' is a matrix or a vector whose
+        # memory is that of the model
+        cones = Cone{T}[Cones.Nonnegative{T}(2)]
+        G = Matrix{T}(-I, 2, 2)
+        for A in (ones(T, 2, 1)', ones(T, 2)', ones(T, 1, 2), sparse(ones(T, 1, 2))),
+            G in (G, G'),
+            S in (Solvers.QRCholDenseSystemSolver, Solvers.SymIndefDenseSystemSolver),
+            use_dense_model in (false, true),
+            rescale in (false, true)
+
+            data = (T[1, 2], A, T[1], G, zeros(T, 2))
+            old_data = deepcopy(data)
+            options = (; verbose = false, use_dense_model, rescale, syssolver = S{T}())
+            solver = Solvers.Solver{T}(; options...)
+            Solvers.load(solver, Hypatia.Models.Model{T}(data..., cones))
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ T[1, 0] atol = test_tol(T)
+            @test data == old_data
         end
     end
 
@@ -275,13 +313,16 @@ end
         (A, G) = (T[1 1 2; 2 2 4], T[-1 0 -1; 0 -1 -1])
         for type in (Matrix, sparse),
             rescale in (false, true),
-            syssolver in
-            (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}()),
+            # which equalities are checked first depends on the system solver
+            (syssolver, first_status) in (
+                (Solvers.QRCholDenseSystemSolver{T}(), Solvers.PrimalInconsistent),
+                (Solvers.SymIndefDenseSystemSolver{T}(), Solvers.DualInconsistent),
+            ),
             (b2, c3, status) in (
                 (2, 3, Solvers.Optimal),
                 (3, 3, Solvers.PrimalInconsistent),
                 (2, 4, Solvers.DualInconsistent),
-                (3, 4, Solvers.DualInconsistent), # the dual equalities are checked first
+                (3, 4, first_status),
             )
 
             (c, b) = (T[1, 2, c3], T[1, b2])
@@ -296,38 +337,41 @@ end
                 (Solvers.get_x(solver), Solvers.get_y(solver), Solvers.get_z(solver))
             @test A * x ≈ b atol = test_tol(T)
             @test A' * y + G' * z ≈ -c atol = test_tol(T)
-            # one entry of the variables for removed equalities is zero
+            # the variables for removed equalities are zero, but QRChol keeps all entries of x
             @test count(iszero, y) == 1
-            @test count(iszero, x) == 1
+            is_qrchol = syssolver isa Solvers.QRCholDenseSystemSolver
+            @test (solver.model.n, solver.model.p) == (is_qrchol ? 3 : 2, 1)
             @test !solver.reuse_setup
         end
 
         # without preprocessing, QRChol needs independent equalities
-        model = Hypatia.Models.Model{T}(T[1, 2, 3], A, T[1, 2], G, zeros(T, 2), cones)
-        for use_dual_form in (false, true), init_use_indirect in (false, true)
-            syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form)
-            options = (; verbose = false, preprocess = false, init_use_indirect)
-            solver = Solvers.Solver{T}(; options..., syssolver)
+        for (rows, name) in ((1:2, "primal"), (1:1, "dual"))
+            (A_rows, b) = (A[rows, :], T[1, 2][rows])
+            model =
+                Hypatia.Models.Model{T}(T[1, 2, 3], A_rows, b, G, zeros(T, 2), cones)
+            syssolver = Solvers.QRCholDenseSystemSolver{T}()
+            solver = Solvers.Solver{T}(; verbose = false, preprocess = false, syssolver)
             Solvers.load(solver, model)
-            @test_throws "equality constraints appear to be dependent" Solvers.solve(solver)
+            message = "some $name equalities appear to be dependent"
+            @test_throws message Solvers.solve(solver)
         end
 
-        # x₁ and x₂ have columns that are zero up to the tolerance, and without them so is the
-        # first row of A
-        (A, G) = (T[3 3 0; 0 0 16] / 16, T[2 -2 0] / 16)
-        cones = Cone{T}[Cones.Nonnegative{T}(1)]
-        for S in (Solvers.QRCholDenseSystemSolver, Solvers.SymIndefDenseSystemSolver),
-            (b1, status) in ((0, Solvers.Optimal), (1, Solvers.PrimalInconsistent))
-
-            model = Hypatia.Models.Model{T}(T[0, 0, 1], A, T[b1, 1], G, T[1], cones)
-            options = (; verbose = false, rescale = false, init_tol_qr = T(1) / 4)
-            solver = Solvers.Solver{T}(; options..., syssolver = S{T}())
+        # the rank of the columns is decided once. The coefficient of x₂ is above the tolerance for
+        # the orthogonal basis of the null space of A, and also after removing a row of A
+        (A, G) = (T[1 0 0; 1 0 0], T[1 -13//40 0; 0 0 -1])
+        for S in (Solvers.QRCholDenseSystemSolver, Solvers.SymIndefDenseSystemSolver)
+            model = Hypatia.Models.Model{T}(T[0, 1, 1], A, ones(T, 2), G, T[1, 0], cones)
+            options = (; verbose = false, init_tol_qr = T(1) / 4, syssolver = S{T}())
+            solver = Solvers.Solver{T}(; options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            @test Solvers.get_status(solver) == status
-            status == Solvers.Optimal || continue
-            @test Solvers.get_x(solver) ≈ T[0, 0, 1] atol = test_tol(T)
-            @test (solver.x_keep_idxs, solver.y_keep_idxs) == ([3], [2])
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ T[1, 0, 0] atol = test_tol(T)
+            S <: Solvers.QRCholDenseSystemSolver || continue
+            # each QR factorization has only the columns that it needs
+            @test isnothing(solver.AG_fact)
+            @test size(solver.Ap_fact.R) == (1, 1)
+            @test size(solver.syssolver.GQ2_fact.Q) == size(solver.syssolver.GQ2_fact.R) == (2, 2)
         end
     end
 
@@ -560,6 +604,7 @@ end
         T = Float64
         for (options, message) in (
             ((; init_use_indirect = true), "`init_use_indirect = true` requires"),
+            ((; init_use_indirect = true, preprocess = false), "other than the default"),
             ((; near_factor = 0.5), "`near_factor` is 0.5"),
             ((; tol_feas = -1), "`tol_feas` is -1.0"),
             ((; init_tol_qr = NaN), "`init_tol_qr` is NaN"),
@@ -1365,22 +1410,23 @@ end
     @testset "no claim without finite values" begin
         # minimize x subject to -v >= |v - x / 64| for a very large v, which is infeasible. The
         # initial x overflows, but not the initial z, which is a certificate
+        (numerical, infeasible) = (Solvers.NumericalFailure, Solvers.NearPrimalInfeasible)
         T = Float64
         v = floatmax(T) / 2
         (soc, nn) = (Cones.EpiNormEucl{T}(2), Cones.Nonnegative{T}(2))
         (no_A, G) = (zeros(T, 0, 1), T[0; 1 // 64;;])
-        for (A, b, G, h, cone, has_result) in (
-            (no_A, T[], G, [-v, v], soc, false),
-            # an equality with a very small coefficient, and the initial point is not finite
-            (T[1 // 64;;], T[0], G, [-2e307, 1e307], nn, false),
+        for (A, b, G, h, cone, status, has_result) in (
+            (no_A, T[], G, [-v, v], soc, numerical, false),
+            # an equality x / 64 = 0, so the initial x is finite
+            (T[1 // 64;;], T[0], G, [-2e307, 1e307], nn, infeasible, true),
             # no variables, and the objective value of the initial z overflows
-            (zeros(T, 0, 0), T[], zeros(T, 2, 0), [-1e308, -1e308], nn, true),
+            (zeros(T, 0, 0), T[], zeros(T, 2, 0), [-1e308, -1e308], nn, numerical, true),
         )
             model = Hypatia.Models.Model{T}(ones(T, size(G, 2)), A, b, G, h, Cone{T}[cone])
             solver = Solvers.Solver{T}(; verbose = false, rescale = false)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            @test Solvers.get_status(solver) == Solvers.NumericalFailure
+            @test Solvers.get_status(solver) == status
             @test Solvers.has_result(solver) == has_result
         end
     end
@@ -1841,23 +1887,21 @@ end
     end
 
     @testset "projections of QRChol, $T" for T in all_reals
-        # the direction for a right-hand side solves the full system, for either projection
-        function test_direction(A, G, cones, use_dual_form; rescale = true)
+        # the direction for a right-hand side solves the full system, in either form
+        function test_direction(A, G, cones, use_dual_form; opts...)
             (p, (q, n)) = (size(A, 1), size(G))
             test_rand(k) = T[cospi(T(i^2) / 7 + T(i) / 5) for i in 1:k]
-            model = Hypatia.Models.Model{T}(
-                test_rand(n),
-                A,
-                test_rand(p),
-                G,
-                test_rand(q),
-                cones,
-            )
+            # some equalities can be dependent, but they are all consistent
+            c = -Matrix(A)' * test_rand(p) - Matrix(G)' * test_rand(q)
+            b = Matrix(A) * test_rand(n)
+            model = Hypatia.Models.Model{T}(c, A, b, G, test_rand(q), cones)
             syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form)
-            options = (; default_options..., syssolver, rescale, iter_limit = 2)
+            options = (; default_options..., opts..., syssolver, iter_limit = 2)
             solver = Solvers.Solver{T}(; options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
+            p = rank(Matrix(A))
+            n = rank(Matrix([A; G]))
             (dim_primal, dim_dual) = (n - p, p + q - n)
             use_dual = something(use_dual_form, dim_dual < dim_primal)
             lhs = syssolver.lhs
@@ -1867,6 +1911,8 @@ end
             @test Solvers.update_lhs(syssolver, solver)
             for only_cones in (false, true)
                 rhs.vec .= test_rand(length(rhs.vec))
+                (; A, G) = solver.model
+                rhs.x .= Matrix(A)' * rhs.y + Matrix(G)' * rhs.z
                 only_cones && foreach(v -> fill!(v, 0), (rhs.x, rhs.y, rhs.z))
                 fill!(dir.vec, NaN)
                 Solvers.solve_system(syssolver, solver, dir, rhs)
@@ -1944,16 +1990,27 @@ end
         @test dir.s ≈ [-1]
         @test Solvers.apply_lhs(solver.stepper, solver).vec ≈ rhs.vec
 
-        # one row that is the adjoint of a vector
-        cones = Cone{T}[Cones.Nonnegative{T}(5)]
-        for use_dual in (false, true)
-            test_direction(
-                ones(T, 5)',
-                Matrix{T}(I, 5, 5),
-                cones,
-                use_dual;
-                rescale = false,
-            )
+        # types of A and G, with dependent and zero rows and columns
+        cones = Cone{T}[Cones.Nonnegative{T}(4), Cones.EpiNormEucl{T}(5)]
+        M = T[3 * (i == j) + cospi(T(i * j) / 7 + T(i) / 5) for i in 1:12, j in 1:5]
+        M[6, :] .= 0
+        (A, G) = (M[1:3, :], M[4:12, :])
+        A_dep = [A; A[1:1, :] - A[2:2, :]; zeros(T, 1, 5)]
+        add_cols(M) = [M M[:, 1] + M[:, 2] zero(M[:, 1])]
+        to_adjoint(M) = (size(M, 1) == 1 ? vec(M) : permutedims(M))'
+        for (A, G) in (
+                (A, G),
+                (A[1:1, :], G),
+                (A_dep, G),
+                (add_cols(A), add_cols(G)),
+                (add_cols(A_dep), add_cols(G)),
+            ),
+            type in (Matrix, sparse, to_adjoint),
+            use_dual_form in (false, true),
+            rescale in (false, true)
+
+            opts = (; rescale, use_dense_model = false)
+            test_direction(type(A), type(G), cones, use_dual_form; opts...)
         end
     end
 

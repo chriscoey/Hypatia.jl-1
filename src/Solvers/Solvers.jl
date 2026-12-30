@@ -235,6 +235,7 @@ mutable struct Solver{T <: Real}
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
+    kept_equalities::Bool # no equalities were removed
     y_of_c::Vector{T} # least squares solution of A'y = c, for `certificate_y`
     Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
     AG_fact::Union{Nothing, Factorization{T}} # QR of [A; G], if needed
@@ -348,9 +349,18 @@ end
 
 # check that the options are consistent; they can be changed after construction
 function check_options(solver::Solver{T}) where {T <: Real}
-    if solver.init_use_indirect && solver.preprocess
-        throw(ArgumentError("`init_use_indirect = true` requires `preprocess = false`"))
+    is_qrchol = solver.syssolver isa QRCholDenseSystemSolver{T}
+
+    if solver.init_use_indirect && (solver.preprocess || is_qrchol)
+        throw(
+            ArgumentError(
+                "`init_use_indirect = true` requires `preprocess = false` and a " *
+                "`syssolver` other than the default one, such as " *
+                "`Hypatia.Solvers.SymIndefIndirectSystemSolver{$T}()`",
+            ),
+        )
     end
+
     if !(solver.near_factor >= 1)
         throw(
             ArgumentError("`near_factor` is $(solver.near_factor) but must be at least 1"),
@@ -540,6 +550,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
 
     # do not keep data from an earlier setup
     solver.Ap_fact = solver.AG_fact = nothing
+    solver.kept_equalities = true
     setup_point(solver, true)
     if solver.status != SolveCalled
         return
@@ -555,9 +566,7 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
     # TODO support the others
     can_update = solver.syssolver isa ElimTauSystemSolver{T}
     # nor does it check removed equalities again, whose consistency depends on b or c
-    (n, p) = (length(solver.result.x), length(solver.result.y))
-    kept_all = (length(solver.x_keep_idxs) == n && length(solver.y_keep_idxs) == p)
-    solver.reuse_setup = can_update && kept_all
+    solver.reuse_setup = can_update && solver.kept_equalities
     return
 end
 
@@ -596,20 +605,21 @@ end
 function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     (init_z, init_s) = initialize_cone_point(solver.model)
 
-    # the primal equalities go first if G is an operator, for which the initial x is found from the
-    # preprocessed A and b
-    if !isa(solver.model.G, AbstractMatrix)
+    # the primal equalities go first if the system solver eliminates them, and if G is an operator,
+    # for which the initial x is found from the preprocessed A and b
+    syssolver = solver.syssolver
+    if syssolver isa QRCholDenseSystemSolver{T} || !isa(solver.model.G, AbstractMatrix)
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
         solver.status == PrimalInconsistent && return
         init_y = update_primal_eq(solver, init_z)
 
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(syssolver, solver))
         solver.status == DualInconsistent && return
-        init_x = update_dual_eq(solver, init_s)
+        init_x = update_dual_eq(syssolver, solver, init_s)
     else
-        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(solver))
+        is_loaded && (solver.time_initx = @elapsed handle_dual_eq(syssolver, solver))
         solver.status == DualInconsistent && return
-        init_x = update_dual_eq(solver, init_s)
+        init_x = update_dual_eq(syssolver, solver, init_s)
 
         is_loaded && (solver.time_inity = @elapsed handle_primal_eq(solver))
         solver.status == PrimalInconsistent && return
@@ -823,7 +833,8 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     (; x, z, s) = solver.point
     y = certificate_y(solver)
     cert_obj_t = -dot(b, y) - dot(h, z)
-    cert_x_res() = mul!(mul!(zero(c), G', z), A', y, true, true)
+    cert_x_res = mul!(mul!(zero(c), G', z), A', y, true, true)
+    x_res = norm(cert_x_res, Inf)
     yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
 
     # a certificate of primal or dual infeasibility has small residuals relative to its objective
@@ -831,9 +842,7 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     tol = near_factor * solver.tol_infeas
     is_tau_small = (tau <= near_factor * solver.tol_tau_infeas)
     is_primal_infeas =
-        is_tau_small &&
-        cert_obj_t > eps(T) &&
-        norm(cert_x_res(), Inf) <= tol * cert_obj_t < Inf
+        is_tau_small && cert_obj_t > eps(T) && x_res <= tol * cert_obj_t < Inf
     is_dual_infeas =
         is_tau_small && primal_obj_t < -eps(T) && yz_res <= tol * -primal_obj_t < Inf
 
@@ -851,7 +860,7 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     tol_feas = near_factor * solver.tol_feas
     if is_primal_infeas
         if !isnothing(sizes)
-            is_primal_infeas = is_zero_nearby(cert_x_res(), sizes..., vcat(y, z), tol_feas)
+            is_primal_infeas = is_zero_nearby(cert_x_res, sizes..., vcat(y, z), tol_feas)
         end
         is_primal_infeas && return (near ? NearPrimalInfeasible : PrimalInfeasible)
     end
@@ -876,8 +885,8 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         # the size of its row, and of h relative to the larger of that and |h|, by at most the
         # residual divided by the sum of these sizes * |z|. A zero row of G does not change. The
         # strict inequality excludes z = 0
-        if abs(cert_obj_t) < tol * dot(max.(z_sizes, abs.(h)), abs_z) < Inf &&
-           norm(cert_x_res(), Inf) < tol * dot(z_sizes, abs_z) < Inf
+        if x_res < tol * dot(z_sizes, abs_z) < Inf &&
+           abs(cert_obj_t) < tol * dot(max.(z_sizes, abs.(h)), abs_z) < Inf
             return (near ? NearPrimalIllPosed : PrimalIllPosed)
         end
 
