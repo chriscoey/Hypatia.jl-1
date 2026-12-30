@@ -50,11 +50,13 @@ include("point.jl")
     Optimal
     PrimalInfeasible
     DualInfeasible
-    IllPosed
+    PrimalIllPosed
+    DualIllPosed
     NearOptimal
     NearPrimalInfeasible
     NearDualInfeasible
-    NearIllPosed
+    NearPrimalIllPosed
+    NearDualIllPosed
     SlowProgress
     IterationLimit
     TimeLimit
@@ -62,8 +64,17 @@ include("point.jl")
     UnknownStatus
 end
 
-const infeas_statuses =
-    (PrimalInfeasible, DualInfeasible, NearPrimalInfeasible, NearDualInfeasible)
+# statuses whose result is a certificate instead of a solution
+const certificate_statuses = (
+    PrimalInfeasible,
+    DualInfeasible,
+    PrimalIllPosed,
+    DualIllPosed,
+    NearPrimalInfeasible,
+    NearDualInfeasible,
+    NearPrimalIllPosed,
+    NearDualIllPosed,
+)
 
 # statuses for which near-convergence should be checked
 const check_near_statuses = (SlowProgress, IterationLimit, TimeLimit, NumericalFailure)
@@ -140,7 +151,11 @@ does not change. The values used are printed above the iteration log.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
-  - `tol_illposed`: tolerance for detecting ill-posedness; default
+  - `tol_illposed`: with `PrimalIllPosed`, the result proves that the rescaled and
+    preprocessed model has no strictly feasible point after a change of one row of `G` and
+    `h`; with `DualIllPosed`, that its dual has none after a change of one column of `c'`,
+    `A` and `G`. Each entry changes by at most this fraction of the largest absolute value
+    in the row or column, where the rows of `G` of one cone count together; default
     `eps(T)^(1.5 p)`.
   - `default_tol_power`: the power `p` in the default tolerances above; default
     `0.5` if `T` is `Float32` or `Float64`, and `0.4` otherwise.
@@ -818,6 +833,22 @@ function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
     return improv
 end
 
+# bound on the rounding error of dot(u, v)
+function dot_error(u::AbstractVector{T}, v::AbstractVector{T}) where {T <: Real}
+    abs_sum = sum(abs(u[i] * v[i]) for i in eachindex(u, v); init = zero(T))
+    return length(u) * eps(T) * abs_sum
+end
+
+# whether a certificate v with residuals of size res and objective value obj is exact after a
+# change of one row (or column) i, by at most res / |v[i]| in each entry and obj / |v[i]| in its
+# entry of data, that is small relative to the size of this row
+function is_small_change(res::T, obj::T, v, sizes, data, tol::T) where {T <: Real}
+    return any(eachindex(v)) do i
+        tol_i = tol * abs(v[i])
+        return res < tol_i * sizes[i] && obj < tol_i * max(sizes[i], abs(data[i]))
+    end
+end
+
 # status of the current iterate if it meets the convergence criteria, with relaxed tolerances
 # if near, or nothing if it does not
 function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
@@ -852,9 +883,30 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
-    # check ill-posedness
-    if max(tau, solver.point.kap[]) <= near_factor * solver.tol_illposed
-        return (near ? NearIllPosed : IllPosed)
+    # check primal or dual ill-posedness if tau and kappa are both small, since otherwise the
+    # point can still become a solution or a certificate of infeasibility
+    tol = near_factor * solver.tol_illposed
+    if max(tau, solver.point.kap[]) <= tol
+        (; c, b, h) = solver.model
+        (; x, y, z, s) = solver.point
+        (x_sizes, z_sizes) = data_sizes(solver.model)
+
+        # if A'y + G'z = 0 and b'y + h'z = 0, every feasible s has s'z = 0, so it is not in the
+        # interior of the cone. The objective values can be only rounding error, so its bound
+        # is added
+        dual_obj = abs(dual_obj_t) + dot_error(b, y) + dot_error(h, z)
+        if is_small_change(m.x_norm_res_t, dual_obj, z, z_sizes, h, tol)
+            return (near ? NearPrimalIllPosed : PrimalIllPosed)
+        end
+
+        # if Ax = 0, Gx + s = 0 and c'x = 0, every dual feasible z has s'z = 0. The residual
+        # must also be small relative to s, so that s is not only a residual
+        yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
+        primal_obj = abs(primal_obj_t) + dot_error(c, x)
+        if yz_res < tol * norm(s, Inf) &&
+           is_small_change(yz_res, primal_obj, x, x_sizes, c, tol)
+            return (near ? NearDualIllPosed : DualIllPosed)
+        end
     end
 
     return nothing
