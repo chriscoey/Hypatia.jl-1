@@ -347,8 +347,7 @@ end
         # without preprocessing, QRChol needs independent equalities
         for (rows, name) in ((1:2, "primal"), (1:1, "dual"))
             (A_rows, b) = (A[rows, :], T[1, 2][rows])
-            model =
-                Hypatia.Models.Model{T}(T[1, 2, 3], A_rows, b, G, zeros(T, 2), cones)
+            model = Hypatia.Models.Model{T}(T[1, 2, 3], A_rows, b, G, zeros(T, 2), cones)
             syssolver = Solvers.QRCholDenseSystemSolver{T}()
             solver = Solvers.Solver{T}(; verbose = false, preprocess = false, syssolver)
             Solvers.load(solver, model)
@@ -371,7 +370,9 @@ end
             # each QR factorization has only the columns that it needs
             @test isnothing(solver.AG_fact)
             @test size(solver.Ap_fact.R) == (1, 1)
-            @test size(solver.syssolver.GQ2_fact.Q) == size(solver.syssolver.GQ2_fact.R) == (2, 2)
+            @test size(solver.syssolver.GQ2_fact.Q) ==
+                  size(solver.syssolver.GQ2_fact.R) ==
+                  (2, 2)
         end
     end
 
