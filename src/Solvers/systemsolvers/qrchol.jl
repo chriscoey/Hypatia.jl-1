@@ -16,7 +16,8 @@ G*x + s = -zrhs
 (du bar) mu*H_k*z_k + s_k = srhs_k
 
 if C = Q*[R; 0] with an orthogonal Q = [Q1 Q2], then the solutions of C'*w = r are
-w = Q1*(R'\r) + Q2*v for any v. We use this twice, with QR factorizations from the setup
+w = Q1*(R'\r) + Q2*v for any v. We use this twice, with QR factorizations from the setup. These
+permute the columns of C, so also the entries of r, which is not written here
 
 first for A*x = -yrhs, with C = A'. This gives x = Q1*x1 + Q2*x2 with a known x1, and
 y = R\(Q1'*xrhs - GQ1'*z), where GQ1 = G*Q1 and GQ2 = G*Q2. The other unknowns satisfy
@@ -245,8 +246,8 @@ function solve_subsystem3(
         mul!(v, B', u, -1, true)
         ldiv!(syssolver.fact, v)
         is_dual || (x[x2_idxs] += v)
-        # update u by its change. If we computed it from the new t, then the rounding error of t
-        # would be multiplied by large Hessians, in linear equations
+        # change t by -B*v and u by W*B*v. If we computed u from the new t, then the rounding error
+        # of t would be multiplied by large Hessians, in linear equations
         mul!(Bv, B, v)
         t .-= Bv
         for (k, cone_k) in enumerate(cones)

@@ -49,6 +49,9 @@ Solvers.get_dual_obj(solver)
 Solvers.get_x(solver)
 ```
 
+The solution satisfies the equality constraints `A x = b` up to the option `tol_feas`, like `G x + s = h`, and not up to rounding errors.
+If this is not enough, use a smaller `tol_feas`.
+
 `Solvers.has_result(solver)` is `true` if there is a solution or certificate for the current model, which may be inaccurate, depending on the status.
 Otherwise, for example after inconsistent equality constraints or after modifying the model, the objective values are `NaN`, and `get_x`, `get_y`, `get_z` and `get_s` throw an error.
 

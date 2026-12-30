@@ -131,7 +131,10 @@ needed.
     and then `p` and `d` are as close to the optimal value of the nearby model.
   - `tol_abs_opt`: absolute tolerance for this difference, which is `abs_gap` in the
     iteration log; default `eps(T)^(1.5 p)`.
-  - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
+  - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`. For the rescaled
+    and preprocessed model, it limits the largest residual of `A x = b` relative to
+    `1 + norm(b, Inf)`, that of `G x + s = h` relative to `1 + norm(h, Inf)`, and that of
+    `A' y + G' z + c = 0` relative to `1 + norm(c, Inf)`.
   - `tol_infeas`: tolerance for the residuals of a certificate of primal or dual
     infeasibility relative to the absolute value of its objective value; default
     `eps(T)^(1.5 p)`. Up to rounding errors, the certificate must also be exact for a model

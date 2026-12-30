@@ -1887,6 +1887,41 @@ end
         end
     end
 
+    @testset "QRChol with modified data, $T" for T in all_reals
+        # the setup is only reused if no equalities were removed, and the result is the same
+        A = T[1 1 1 1; 1 2 3 4]
+        (c, b, h) = (T[3, 1, 4, 1], A * ones(T, 4), zeros(T, 4))
+        (c_new, b_new, h_new) = (T[1, 5, 1, 5], A * T[1, 2, 2, 1], T[1, 0, 2, 0] / 8)
+        G = -Matrix{T}(I, 4, 4)
+        for use_dual_form in (false, true), dependent in (false, true)
+            E = (dependent ? T[1 0; 0 1; 1 1] : T[1 0; 0 1])
+            function get_solver(c, b, h)
+                cones = Cone{T}[Cones.Nonnegative{T}(4)]
+                model = Hypatia.Models.Model{T}(c, E * A, E * b, copy(G), h, cones)
+                syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form)
+                options = (; default_options..., syssolver, rescale = false)
+                solver = Solvers.Solver{T}(; options...)
+                Solvers.load(solver, model)
+                Solvers.solve(solver)
+                return solver
+            end
+            solver = get_solver(c, b, h)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test solver.reuse_setup == !dependent
+            Solvers.modify_c(solver, c_new)
+            Solvers.modify_b(solver, E * b_new)
+            Solvers.modify_h(solver, h_new)
+            Solvers.solve(solver)
+            fresh = get_solver(c_new, b_new, h_new)
+            for s in (solver, fresh)
+                @test Solvers.get_status(s) == Solvers.Optimal
+                @test A * Solvers.get_x(s) ≈ b_new rtol = 10 * s.tol_feas
+            end
+            @test Solvers.get_num_iters(solver) == Solvers.get_num_iters(fresh)
+            @test Solvers.get_x(solver) ≈ Solvers.get_x(fresh)
+        end
+    end
+
     @testset "projections of QRChol, $T" for T in all_reals
         # the direction for a right-hand side solves the full system, in either form
         function test_direction(A, G, cones, use_dual_form; opts...)
