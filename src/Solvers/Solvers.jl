@@ -90,7 +90,6 @@ abstract type SystemSolver{T <: Real} end
     # of the solution, which is the point divided by tau
     primal_obj::T
     dual_obj::T
-    worst_norm_res::T # largest residual
     x_feas::T # residuals relative to the magnitudes of c, b, h and G x
     y_feas::T
     z_feas::T
@@ -232,9 +231,9 @@ mutable struct Solver{T <: Real}
     tau_residual::T
 
     # direction solving helpers
-    res_norm_cutoff::T # desired worst-case residual norm (inf) on direction
+    max_res::Point{T} # largest sizes of the residuals of a direction that need no refinement
     max_ref_steps::Int # maximum number of steps in each cycle of iterative refinement
-    worst_dir_res::T # largest residual norm (inf) on the directions of the last step
+    worst_dir_res::T # largest residual of the directions of the last step, 1 if just accurate enough
 
     function Solver{T}(;
         verbose::Bool = true,
@@ -578,6 +577,7 @@ function initialize_point(solver::Solver{T}) where {T <: Real}
 end
 
 function setup_stepping(solver::Solver{T}) where {T <: Real}
+    solver.max_res = Point(solver.model)
     solver.worst_dir_res = 0
     solver.max_ref_steps = 5
     load(solver.stepper, solver)
@@ -597,8 +597,6 @@ function setup_solver(solver::Solver{T}) where {T <: Real}
     solver.time_uprhs = 0
     solver.time_getdir = 0
     solver.time_search = 0
-
-    solver.res_norm_cutoff = 0
 
     solver.measures = nothing
     return
@@ -636,9 +634,7 @@ function run_iterations(solver::Solver{T}) where {T <: Real}
         end
         prev = curr
 
-        # the direction is added to the point, so undo the division of the residuals by tau
-        solver.res_norm_cutoff =
-            T(1e-4) * max(point.tau[] * curr.worst_norm_res, curr.tau_feas)
+        update_max_res_linear(solver, feas_scales)
         solver.worst_dir_res = 0
 
         step(stepper, solver) || return NumericalFailure
@@ -714,7 +710,6 @@ function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
         tau_feas = abs(solver.tau_residual),
         primal_obj = primal_obj_t / tau + model.obj_offset,
         dual_obj = dual_obj_t / tau + model.obj_offset,
-        worst_norm_res = max(x_norm_res, y_norm_res, z_norm_res),
         x_feas = x_norm_res * x_scale,
         y_feas = y_norm_res * y_scale,
         z_feas,
@@ -735,6 +730,14 @@ function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
     return improv
 end
 
+# largest gap_t that meets the convergence criteria
+function max_gap_t(solver::Solver)
+    (; primal_obj_t, dual_obj_t) = solver.measures
+    tau = solver.point.tau[]
+    max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
+    return max(solver.tol_abs_opt * tau, solver.tol_rel_opt * max_tau_obj)
+end
+
 # status of the current iterate if it meets the convergence criteria, with relaxed tolerances
 # if near, or nothing if it does not
 function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
@@ -748,9 +751,7 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         # both objectives are within gap_t / tau of the optimal value of the nearby model; this
         # is tested without dividing by tau, which could overflow, and only for finite values
         is_finite = all(isfinite, (m.primal_obj, m.dual_obj, m.gap_t))
-        max_tau_obj = max(tau, min(abs(primal_obj_t), abs(dual_obj_t)))
-        tol_opt = max(solver.tol_abs_opt * tau, solver.tol_rel_opt * max_tau_obj)
-        if is_finite && m.gap_t <= near_factor * tol_opt
+        if is_finite && m.gap_t <= near_factor * max_gap_t(solver)
             return (near ? NearOptimal : Optimal)
         end
     end
