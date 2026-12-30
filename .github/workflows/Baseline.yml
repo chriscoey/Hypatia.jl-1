@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
-        with: {repository: jump-dev/Hypatia.jl, ref: d69ff269, path: hypatia-src}
+        with: {repository: jump-dev/Hypatia.jl, ref: d69ff2691d6d2cea1653ab15ba81c2fb03dd13e4, path: hypatia-src}
       - uses: actions/checkout@v7
         with: {repository: vsdp/SDPLIB, ref: fa11b45c1d8c896a6abad2648d5dad46d8ecefaa, path: sdplib-src}
       - uses: julia-actions/setup-julia@v3
