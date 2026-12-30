@@ -1,7 +1,7 @@
 name: Compare versions
 on:
   push:
-    branches: ['scratch/ci-compare']
+    branches: ['scratch/ci-cmp-int']
 env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell}
 permissions: {actions: write, contents: read}
 jobs:
@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         v: ${{ fromJSON(needs.plan.outputs.versions) }}
-        set: [families, options1, options2, large1, large2, known1, known2, known3, known4,
+        set: [families, float32, options1, options2, large1, large2, known1, known2, known3, known4,
               examples1, examples2, examples3, examples4, examples5, examples6]
     steps:
       - uses: actions/checkout@v7

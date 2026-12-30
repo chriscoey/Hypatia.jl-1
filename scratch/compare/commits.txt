@@ -1,4 +1,4 @@
 # name and commit, one per line; the first is the base. Each commit must be on a branch of this repository
-illposed f16ee085
-infeas 83fe41c2
-illposed-again f16ee085
+master 56c0cb66f8b832f4b7ddf66b2a1e533431aaf78d
+master-again 56c0cb66f8b832f4b7ddf66b2a1e533431aaf78d
+sign 96b1ce1db03d4c40c347d67d71dd94e2abec567f
