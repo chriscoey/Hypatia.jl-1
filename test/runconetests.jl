@@ -95,6 +95,12 @@ sep_spectral_funs = [
         test_chordal_extension()
     end
 
+    @testset "accepted points are inside, $T" for T in (Float32, Float64)
+        Random.seed!(1)
+        test_interior(T)
+        test_outside(T)
+    end
+
     @testset "check_numerics" begin
         test_check_numerics()
     end

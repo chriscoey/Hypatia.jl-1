@@ -75,10 +75,10 @@ function update_feas(cone::EpiPerSquare{T}) where {T}
     u = cone.point[1]
     v = cone.point[2]
 
-    if u > eps(T) && v > eps(T)
+    if u > 0 && v > 0
         @views w = cone.point[3:end]
         cone.dist = u * v - sum(abs2, w) / 2
-        cone.is_feas = (cone.dist > eps(T))
+        cone.is_feas = (cone.dist > 0)
     else
         cone.is_feas = false
     end
@@ -91,9 +91,9 @@ function is_dual_feas(cone::EpiPerSquare{T}) where {T}
     u = cone.dual_point[1]
     v = cone.dual_point[2]
 
-    if u > eps(T) && v > eps(T)
+    if u > 0 && v > 0
         # not squared, since the dual point can be near zero
-        @views return (sqrt(2 * u * v) - norm(cone.dual_point[3:end]) > eps(T))
+        @views return (sqrt(2 * u * v) - norm(cone.dual_point[3:end]) > 0)
     end
 
     return false
@@ -165,7 +165,7 @@ function inv_hess_prod!(prod::AbstractVecOrMat, arr::AbstractVecOrMat, cone::Epi
     @assert cone.is_feas
 
     @inbounds @views for j in 1:size(prod, 2)
-        pa = dot(cone.point, arr[:, j])
+        pa = _bsum(*, cone.point, arr[:, j])
         @. prod[:, j] = pa * cone.point
     end
     @. @views prod[1, :] -= cone.dist * arr[2, :]

@@ -103,9 +103,13 @@ function update_feas(cone::HypoRootdetTri{T}) where {T <: Real}
 
     fact = cone.fact_W = cholesky!(Hermitian(cone.mat, :U), check = false)
     if isposdef(fact)
-        cone.ϕ = exp(cone.di * logdet(fact))
+        # relative to a pivot, since exp multiplies the error of a large sum
+        U = fact.factors
+        p1 = abs2(U[1, 1])
+        sumlog = _add2_sum(j -> log(abs2(U[j, j]) / p1), zero(T), 1:(cone.d))
+        cone.ϕ = p1 * exp(cone.di * sumlog)
         cone.ζ = cone.ϕ - cone.point[1]
-        cone.is_feas = (cone.ζ > eps(T))
+        cone.is_feas = (cone.ζ > 0)
     else
         cone.is_feas = false
     end
@@ -117,11 +121,11 @@ end
 function is_dual_feas(cone::HypoRootdetTri{T}) where {T <: Real}
     u = cone.dual_point[1]
 
-    if u < -eps(T)
+    if u < 0
         @views svec_to_smat!(cone.mat2, cone.dual_point[2:end], cone.rt2)
         fact = cholesky!(Hermitian(cone.mat2, :U), check = false)
         if isposdef(fact)
-            return (exp(cone.di * logdet(fact)) + cone.di * u > eps(T))
+            return (exp(cone.di * logdet(fact)) + cone.di * u > 0)
         end
     end
 

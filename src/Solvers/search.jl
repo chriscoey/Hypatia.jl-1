@@ -184,7 +184,10 @@ function check_cone_prox(
        Cones.check_numerics(cone_k)
         proxsqr_k = Cones.get_proxsqr(cone_k, irtmu, use_max_prox)
         agg_proxsqr = T(aggfun(agg_proxsqr, proxsqr_k))
-        in_prox_k = (agg_proxsqr < proxsqr_bound)
+        # the dual point is inside if its proximity r is below 1, and rounding must not use up
+        # the room 1 - r
+        rounding = Cones.cancellation(cone_k.dual_point, cone_k.point, -irtmu)
+        in_prox_k = (agg_proxsqr < proxsqr_bound && rounding < 1 - sqrt(proxsqr_k))
         # if the exact check factorized the Hessian, try the cheaper lower bound first
         # at later trials
         searcher.screen_cones[k] =

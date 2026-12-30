@@ -529,6 +529,15 @@ hess_nz_idxs_col_tril(cone::Cone, j::Int) = j:dimension(cone)
 inv_hess_nz_idxs_col(cone::Cone, j::Int) = 1:dimension(cone)
 inv_hess_nz_idxs_col_tril(cone::Cone, j::Int) = j:dimension(cone)
 
+# 32 eps(T) (Σ |xᵢ yᵢ| - ν) for x'y = -ν, twice the sum of the terms that cancel; for a point
+# y with gradient x, a relative change e of the entries of y changes the barrier by at most
+# e Σ |xᵢ yᵢ| to first order, of which e ν is the change with the scale of y; so below 1, y
+# stays inside for e = 16 eps(T)
+# TODO the terms of an entry of the gradient of LinMatrixIneq can cancel, which is not seen
+function cancellation(x::AbstractVector{T}, y::AbstractVector{T}, c::T = one(T)) where {T}
+    return 64 * eps(T) * _bsum((x_i, y_i) -> max(c * x_i * y_i, 0), x, y)
+end
+
 # check numerics of some oracles used in proximity check TODO tune
 function check_numerics(
     cone::Cone{T},
@@ -541,6 +550,9 @@ function check_numerics(
 
     # grad check, written so that a NaN error fails
     (abs(1 + dot(g, cone.point) / nu) <= gtol * dim) || return false
+
+    # rounding must not move the point out of the cone
+    (cancellation(g, cone.point) < 1) || return false
 
     # inv hess check
     Hig = inv_hess_prod!(cone.vec1, g, cone)
@@ -561,7 +573,7 @@ function get_proxsqr(
 
     @. vec1 = irtmu * cone.dual_point + g
     inv_hess_prod!(vec2, vec1, cone)
-    prox_sqr = dot(vec2, vec1)
+    prox_sqr = _bsum(*, vec2, vec1) # near the boundary, large terms cancel
     (prox_sqr < -negtol * length(g)) && return T(Inf) # should be positive
 
     return abs(prox_sqr)

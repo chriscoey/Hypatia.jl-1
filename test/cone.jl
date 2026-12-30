@@ -59,6 +59,9 @@ function test_check_numerics()
     @test !Cones.check_numerics(HomogeneityProbe(NaN, -1.0), 1.0, 1.0)
     @test !Cones.check_numerics(HomogeneityProbe(-1.0, NaN), 1.0, 1.0)
     @test !Cones.check_numerics(HomogeneityProbe(-1.0, -1.0, NaN), 1.0, 1.0)
+    # terms that cancel, with g'x = -ν
+    @test Cones.cancellation([-2.0, 1.0], [1.0, 1.0]) == 64 * eps()
+    @test isnan(Cones.cancellation([-1.0, NaN], [1.0, 1.0]))
     return
 end
 
@@ -377,6 +380,245 @@ function test_oracle_range(
     for f in oracles
         ref = T.(f(zeros(BigFloat, length(dir)), BigFloat.(dir), cone_big))
         @test all(isapprox.(f(zero(dir), dir, cone), ref, rtol = sqrt(eps(T))))
+    end
+    return
+end
+
+# whether the line search accepts the points s and z at μ = 1
+function accepts(cone::Cones.Cone{T}, s::Vector{T}, z::Vector{T}) where {T <: Real}
+    (q, cones) = (length(s), Cones.Cone{T}[cone])
+    model = Hypatia.Models.Model{T}(
+        T[0],
+        zeros(T, 0, 1),
+        T[],
+        zeros(T, q, 1),
+        zeros(T, q),
+        cones,
+    )
+    cand = Hypatia.Solvers.Point(model)
+    cand.primal_views[1] .= s
+    cand.dual_views[1] .= z
+    searcher = Hypatia.Solvers.StepSearcher{T}(model)
+    return Hypatia.Solvers.check_cone_prox(cone, 1, cand, searcher, one(T), zero(T))[1]
+end
+
+function load_feas(cone::Cones.Cone, point::Vector)
+    Cones.load_point(cone, point)
+    Cones.reset_data(cone)
+    return Cones.is_feas(cone)
+end
+
+# whether the tests of the primal point alone accept s
+accepts(cone::Cones.Cone, s::Vector) = load_feas(cone, s) && Cones.check_numerics(cone)
+
+# the cones, in the number type R, with data that is rounded to T
+function interior_cones(T::Type{<:Real}, R::Type{<:Real})
+    (U, Ps) = rand_interp(1, 2, Float64)
+    Ps = [R.(T.(P)) for P in Ps]
+    α = R[1, 1, 2] / 4
+    seps = (
+        Cones.NegLogSSF(),
+        Cones.NegEntropySSF(),
+        Cones.NegSqrtSSF(),
+        Cones.NegPower01SSF(1 // 3),
+        Cones.Power12SSF(4 // 3),
+    )
+    return Cones.Cone{R}[
+        Cones.Nonnegative{R}(3),
+        Cones.PosSemidefTri{R, R}(10),
+        Cones.PosSemidefTri{R, Complex{R}}(9),
+        Cones.DoublyNonnegativeTri{R}(6),
+        Cones.PosSemidefTriSparse{Cones.PSDSparseDense, R, R}(
+            3,
+            [1, 2, 2, 3, 3],
+            [1, 1, 2, 2, 3],
+        ),
+        Cones.EpiNormInf{R, R}(4),
+        Cones.EpiNormInf{R, Complex{R}}(5),
+        Cones.EpiNormEucl{R}(4),
+        Cones.EpiPerSquare{R}(5),
+        Cones.EpiNormSpectral{R, R}(2, 3),
+        Cones.EpiNormSpectralTri{R, R}(7),
+        Cones.MatrixEpiPerSquare{R, R}(2, 3),
+        Cones.GeneralizedPower{R}(α, 2),
+        Cones.HypoPowerMean{R}(α),
+        Cones.HypoGeoMean{R}(4),
+        Cones.HypoRootdetTri{R, R}(7),
+        Cones.HypoPerLog{R}(5),
+        Cones.HypoPerLogdetTri{R, R}(8),
+        (Cones.EpiPerSepSpectral{Cones.VectorCSqr{R}, R}(h, 3) for h in seps)...,
+        (Cones.EpiPerSepSpectral{Cones.MatrixCSqr{R, R}, R}(h, 2) for h in seps)...,
+        Cones.EpiRelEntropy{R}(7),
+        Cones.EpiTrRelEntropyTri{R, R}(7),
+        Cones.WSOSInterpNonnegative{R, R}(U, Ps),
+        Cones.WSOSInterpPosSemidefTri{R}(2, U, Ps),
+        Cones.WSOSInterpEpiNormEucl{R}(3, U, Ps),
+        Cones.WSOSInterpEpiNormOne{R}(3, U, Ps),
+    ]
+end
+
+# points as near the boundary as the line search accepts are inside, and stay inside when
+# each entry changes by 16 eps; a dual point is inside if its exact proximity is below 1
+# TODO near the boundary, a factorization of the explicit Hessian loses the small
+# eigenvalues, so the proximity is too small in cones without another inverse
+function test_interior(T::Type{<:Real})
+    for (cone, cone_big) in zip(interior_cones(T, T), interior_cones(T, BigFloat))
+        foreach(Cones.setup_data!, (cone, cone_big))
+        q = Cones.dimension(cone)
+        # the last accepted point from x along dir
+        function last_accepted(f, x, dir)
+            (lo, hi) = (zero(T), one(T))
+            while f(x + hi * dir) && hi < 1000
+                hi *= 2
+            end
+            for _ in 1:(2 * precision(T))
+                mid = (lo + hi) / 2
+                f(x + mid * dir) ? (lo = mid) : (hi = mid)
+            end
+            return lo
+        end
+        changes(x, worst) = (
+            big.(x) .* (1 .+ 16 * big(eps(T)) * signs) for
+            signs in (zeros(q), worst, rand((-1, 1), q), rand((-1, 1), q))
+        )
+
+        for k in round.(Int, precision(T) .* (0.15, 0.3, 0.6, 0.9)), _ in 1:4
+            scale = T(2)^rand(-20:20)
+            center = scale * Cones.set_initial_point!(zeros(T, q), cone)
+            dir = scale * randn(T, q)
+            s = center + last_accepted(s -> accepts(cone, s), center, dir) * dir
+            @test accepts(cone, s)
+            worst = sign.(Cones.grad(cone) .* s)
+            @test all(load_feas(cone_big, x) for x in changes(s, worst))
+
+            # less near the boundary, where the dual point can move
+            @. s += (center - s) / T(2)^k
+            accepts(cone, s) || continue
+            has_fact = (hasproperty(cone, :hess_fact_updated) && cone.hess_fact_updated)
+            has_fact |= (cone isa Cones.WSOSInterpEpiNormOne) # factorizes blocks
+            (has_fact && 3 * k > precision(T)) && continue
+            z = -Cones.grad(cone)
+            dir = randn(T, q) .* z
+            z += last_accepted(z -> accepts(cone, s, z), z, dir) * dir
+            @test load_feas(cone_big, big.(s))
+            Cones.grad(cone_big)
+            for x in changes(z, -sign.(s .* z))
+                Cones.load_dual_point(cone_big, x)
+                @test Cones.get_proxsqr(cone_big, big(1.0), true) < 1
+            end
+        end
+    end
+    return
+end
+
+# points outside a cone by less than the rounding error of a sum, a factorization or a power
+function test_outside(T::Type{<:Real})
+    ϵ = eps(T)
+    # the norm of w is 1 + 128ϵ to first order
+    w = vcat(one(T), fill(sqrt(ϵ) / 2, 1024))
+    u = 1 + 127 * ϵ
+    # the smallest eigenvalue of this matrix of side 32 is negative
+    b = 1 + T(2)^-6
+    d = prevfloat(T((16 * big(b) - 15) / sqrt(big(2))))
+    W = T[(i == j ? d : ((i <= 16) == (j <= 16) ? 1 : b)) for j in 1:32 for i in 1:j]
+    # the powers divided by their sum 1 + 400ϵ
+    α = vcat(one(T), fill(25 * ϵ / 16, 256))
+    sep(h, d) = Cones.EpiPerSepSpectral{Cones.VectorCSqr{T}, T}(h, d)
+    M = floatmax(T)
+    # x^(3 / 2) is ϵ / 4
+    x = fill((ϵ / 4)^T(2 // 3), 256)
+    third = fill(T(1) / 3, 3000)
+
+    for (cone, s) in (
+        (Cones.EpiNormEucl{T}(3), T[5, 3, 4]),
+        (Cones.EpiNormEucl{T}(1026), vcat(u, w)),
+        (Cones.EpiPerSquare{T}(1027), vcat(u, u / 2, w)),
+        (Cones.GeneralizedPower{T}(T[0.5, 0.5], 1025), vcat(u, u, w)),
+        (Cones.PosSemidefTri{T, T}(528), W),
+        (Cones.HypoRootdetTri{T, T}(529), vcat(T(0.01), W)),
+        (Cones.HypoPerLogdetTri{T, T}(530), vcat(T(-1000), one(T), W)),
+        (Cones.HypoPowerMean{T}(α), vcat(1 + 1110 * ϵ, one(T), fill(T(16), 256))),
+        (Cones.GeneralizedPower{T}(α, 1), vcat(one(T), fill(T(16), 256), 1 + 1110 * ϵ)),
+        (Cones.HypoGeoMean{T}(1026), vcat(T(big(w[2])^(1024 // 1025), RoundUp), w)),
+        (
+            Cones.HypoPerLog{T}(3002),
+            vcat(T(-3000 * log(big(3)) * (1 - big(ϵ))), one(T), third),
+        ),
+        (Cones.HypoGeoMean{T}(3), T[-M, M, M]),
+        (Cones.HypoRootdetTri{T, T}(4), T[NaN, 1, 0, 1]),
+        (sep(Cones.Power12SSF(3 // 2), 257), vcat(1 + 16 * ϵ, one(T), one(T), x)),
+        (sep(Cones.Power12SSF(4 // 3), 1), T[prevfloat(T(2)^80), 1, T(2) ^ 60]),
+    )
+        Cones.setup_data!(cone)
+        @test !accepts(cone, s)
+    end
+
+    # on the boundary, with entries far from 1
+    k = (T == Float32 ? 60 : 900)
+    for c in T(2) .^ (-k, k), x in T[1.1, 1.3, 1.7, 1.9] * c, d in (2, 5, 40)
+        xI = Cones.smat_to_svec!(
+            zeros(T, Cones.svec_length(d)),
+            Matrix(x * I, d, d),
+            sqrt(T(2)),
+        )
+        for (cone, s) in (
+            (Cones.HypoGeoMean{T}(1 + d), fill(x, 1 + d)),
+            (Cones.HypoPowerMean{T}(ones(T, d)), fill(x, 1 + d)),
+            (Cones.GeneralizedPower{T}(ones(T, d), 1), fill(x, d + 1)),
+            (Cones.HypoRootdetTri{T, T}(1 + length(xI)), vcat(x, xI)),
+            (Cones.HypoPerLogdetTri{T, T}(2 + length(xI)), vcat(zero(T), x, xI)),
+        )
+            Cones.setup_data!(cone)
+            @test !accepts(cone, s)
+        end
+    end
+
+    # nearest to the boundary, with long sums of equal terms
+    for x in T[1 / 3, 0.7, 1.7, 3.3], n in (1000, 10^5)
+        w = fill(x, n)
+        long_cones = Any[
+            (R -> Cones.HypoPerLog{R}(2 + n), vcat(T(-9n), T(1.3), w)),
+            (R -> Cones.EpiRelEntropy{R}(1 + 2n), vcat(T(9n), fill(T(1.3), n), w)),
+        ]
+        for h in (
+            Cones.NegLogSSF(),
+            Cones.NegEntropySSF(),
+            Cones.NegSqrtSSF(),
+            Cones.NegPower01SSF(1 // 3),
+            Cones.Power12SSF(4 // 3),
+        )
+            C(R) = Cones.EpiPerSepSpectral{Cones.VectorCSqr{R}, R}(h, n)
+            push!(long_cones, (C, vcat(T(9n), T(1.3), w)))
+        end
+        for (C, s) in long_cones
+            (cone, cone_big) = (C(T), C(BigFloat))
+            foreach(Cones.setup_data!, (cone, cone_big))
+            @test load_feas(cone_big, big.(s))
+            # the slack is the inverse of the first entry of the gradient
+            u = s[1] + inv(Cones.grad(cone_big)[1])
+            s[1] = (s[1] < 0 ? T(u, RoundUp) : T(u, RoundDown))
+            @test !accepts(cone, s)
+        end
+    end
+
+    # the dual point (u, w) is outside, and s is the center for a point k ϵ from it
+    for n in (1024, 10^5)
+        w = vcat(one(T), fill(sqrt(ϵ) / 2, n))
+        r = sqrt(sum(abs2, big.(w)))
+        u = T(r, RoundDown)
+        for k in (48, 96, 256, 384, 3072, 2^16)
+            t = r * (1 + k * big(ϵ))
+            s = T.(2 / (t^2 - r^2) * vcat(t, -w))
+            cone = Cones.EpiNormEucl{T}(n + 2)
+            Cones.setup_data!(cone)
+            @test !accepts(cone, s, vcat(u, w))
+            # the center is accepted from about k = 64
+            k == 96 || @test accepts(cone, s, T.(vcat(t, w))) == (k > 48)
+            # the same points of the rotated cone
+            cone = Cones.EpiPerSquare{T}(n + 3)
+            Cones.setup_data!(cone)
+            @test !accepts(cone, vcat(s[1] / 2, s), vcat(u, u / 2, w))
+        end
     end
     return
 end

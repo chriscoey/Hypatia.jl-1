@@ -1523,6 +1523,43 @@ end
         end
     end
 
+    # with large data, tau and so the dual point are close to zero before the residuals are small
+    @testset "large right-hand side, $T" for T in all_reals
+        # minimize x₁ + 2x₂ + 3x₃ + x₄ subject to x₁ + x₂ + x₃ = β, x₁ + 2x₂ + x₄ = 2β, x ≥ 0
+        β = inv(sqrt(eps(T)))
+        (c, A, G) = (T[1, 2, 3, 1], T[1 1 1 0; 1 2 0 1], -one(T) * I)
+        cones = Cone{T}[Cones.Nonnegative{T}(4)]
+        model = Hypatia.Models.Model{T}(c, A, T[β, 2β], G, zeros(T, 4), cones)
+        solver = Solvers.Solver{T}(verbose = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_primal_obj(solver) ≈ 2β rtol = 2 * solver.tol_rel_opt
+    end
+
+    # the distance of the slack to the boundary is about inversely proportional to the dual
+    @testset "large dual solution, $T" for T in all_reals
+        # minimize βt + x₁ subject to (t, x) in the cone, x₁ ≥ -1, with solution t = 0, x = 0
+        β = inv(eps(T)^T(3 // 8))
+        for (cone, k) in (
+            (Cones.EpiNormEucl{T}(3), 1),
+            (Cones.EpiPerSquare{T}(4), 2),
+            (Cones.GeneralizedPower{T}(T[0.5, 0.5], 2), 2),
+        )
+            G = zeros(T, k + 3, 3)
+            G[1:k, 1] .= -1
+            (G[k + 1, 2], G[k + 2, 3], G[k + 3, 2]) = (-1, -1, -1)
+            h = vcat(zeros(T, k + 2), one(T))
+            cones = Cone{T}[cone, Cones.Nonnegative{T}(1)]
+            model = Hypatia.Models.Model{T}(T[β, 1, 0], zeros(T, 0, 3), T[], G, h, cones)
+            solver = Solvers.Solver{T}(verbose = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ 0 atol = 2 * solver.tol_rel_opt
+        end
+    end
+
     @testset "default options tests" begin
         println("starting default options tests")
         inst_defaults = vcat(inst_preproc, inst_infeas, inst_cones_many)

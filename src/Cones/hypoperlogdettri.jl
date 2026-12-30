@@ -95,14 +95,15 @@ function update_feas(cone::HypoPerLogdetTri{T}) where {T <: Real}
     @assert !cone.feas_updated
     v = cone.point[2]
 
-    if v > eps(T)
+    if v > 0
         u = cone.point[1]
         @views svec_to_smat!(cone.mat, cone.point[3:end], cone.rt2)
         fact = cone.fact_W = cholesky!(Hermitian(cone.mat, :U), check = false)
         if isposdef(fact)
-            cone.ϕ = logdet(fact) - cone.d * log(v)
+            U = fact.factors
+            cone.ϕ = _add2_sum(j -> log(abs2(U[j, j]) / v), zero(T), 1:(cone.d))
             cone.ζ = v * cone.ϕ - u
-            cone.is_feas = (cone.ζ > eps(T))
+            cone.is_feas = (cone.ζ > 0)
         else
             cone.is_feas = false
         end
@@ -117,12 +118,12 @@ end
 function is_dual_feas(cone::HypoPerLogdetTri{T}) where {T <: Real}
     u = cone.dual_point[1]
 
-    if u < -eps(T)
+    if u < 0
         v = cone.dual_point[2]
         @views svec_to_smat!(cone.mat2, cone.dual_point[3:end], cone.rt2)
         fact = cholesky!(Hermitian(cone.mat2, :U), check = false)
         if isposdef(fact)
-            return (v - u * (logdet(fact) + cone.d * (1 - log(-u))) > eps(T))
+            return (v - u * (logdet(fact) + cone.d * (1 - log(-u))) > 0)
         end
     end
 
