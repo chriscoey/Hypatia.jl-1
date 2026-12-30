@@ -189,7 +189,7 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     cone_idxs = model.cone_idxs
 
     syssolver.is_dual =
-        iszero(p) && !iszero(n) && something(syssolver.use_dual_form, q - n < n)
+        iszero(p) && !iszero(n) && something(syssolver.use_dual_form, false)
     if syssolver.is_dual
         (syssolver.G_fact, syssolver.G_perm) = independent_qr(solver.AG_fact, n)
         U2 = zeros(T, q, q - n)
