@@ -54,7 +54,8 @@ end
 function test_illposed(solver::Solvers.Solver{T}, tol::Real) where {T <: Real}
     (; model, point) = solver
     (c, A, b, G, h) = map(name -> big.(getproperty(model, name)), (:c, :A, :b, :G, :h))
-    (x, y, z, s) = map(name -> big.(getproperty(point, name)), (:x, :y, :z, :s))
+    (x, z, s) = map(name -> big.(getproperty(point, name)), (:x, :z, :s))
+    y = big.(Solvers.certificate_y(solver))
     status = Solvers.get_status(solver)
     is_near = status in (Solvers.NearPrimalIllPosed, Solvers.NearDualIllPosed)
     model_tol = (is_near ? solver.near_factor : 1) * solver.tol_illposed

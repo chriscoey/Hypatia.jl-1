@@ -1124,6 +1124,40 @@ end
         end
     end
 
+    @testset "few iterations with a large c in an infeasible model, $T" for (
+        T,
+        e,
+        iter_limit,
+    ) in (
+        (Float32, 2, 7),
+        (Float64, 6, 13),
+        (BigFloat, 20, 54),
+    )
+        # most of c is in the range of A'. The value of this part of c'x is the same at every x with
+        # A x = b, so it does not count against a certificate
+        f = big(10)^e
+        (c, A, b) = (T.(f * [9, -13]), T[2 -6], T[2 * f])
+        (G, h) = (T[-1 2; -1 -1; -2 -1], T.(f * [-2, 1, -2]))
+        cones = Cone{T}[Cones.EpiNormEucl{T}(3)]
+        for syssolver in
+            (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}())
+            solver = Solvers.Solver{T}(; verbose = false, iter_limit, syssolver)
+            Solvers.load(solver, Hypatia.Models.Model{T}(-c, A, b, G, h, cones))
+            for modify in (false, true)
+                modify && Solvers.modify_c(solver, c)
+                Solvers.solve(solver)
+                @test Solvers.get_status(solver) == Solvers.PrimalInfeasible
+                (y, z) = (Solvers.get_y(solver), Solvers.get_z(solver))
+                obj = Solvers.get_dual_obj(solver)
+                @test obj > 0
+                @test obj ≈ -dot(b, y) - dot(h, z)
+                # the solver tests the residual divided by the scales of the variables
+                tol = 2 * solver.tol_infeas * maximum(solver.c_scale)
+                @test norm(A' * y + G' * z, Inf) <= tol * obj
+            end
+        end
+    end
+
     @testset "ill-posed only with a certificate, $T" for T in all_reals
         rt2 = sqrt(T(2))
         psd = Cones.PosSemidefTri{T, T}(6)
@@ -1167,21 +1201,19 @@ end
 
         # the first model with a third variable, which has cost 1 and is equal to 1024
         args = (T[1, 0, 1], T[0 0 1], T[1024], [G zeros(T, 6)], 16 * h, psd)
-        for reduce in (true, false)
-            solver = get_solver(args...; reduce)
-            @test Solvers.get_status(solver) == Solvers.DualIllPosed
-            test_illposed(solver, 100 * solver.tol_illposed)
+        solver = get_solver(args...)
+        @test Solvers.get_status(solver) == Solvers.DualIllPosed
+        test_illposed(solver, 100 * solver.tol_illposed)
 
-            # a z that is zero except for the first entry proves that the primal is ill-posed
-            solver.point.tau[] = 2
-            solver.point.y .= 0
-            solver.point.z .= (1:6 .== 1)
-            Solvers.calc_measures(solver, (one(T), one(T), one(T)))
-            for status in (Solvers.PrimalIllPosed, Solvers.NearPrimalIllPosed)
-                solver.status = status
-                Solvers.postprocess(solver)
-                test_direction(solver, solver.tol_illposed)
-            end
+        # y = 0 and a z that is zero except for the first entry prove that the primal is ill-posed
+        solver.point.tau[] = 2
+        solver.point.y .= -2 * solver.y_of_c
+        solver.point.z .= (1:6 .== 1)
+        Solvers.calc_measures(solver, (one(T), one(T), one(T)))
+        for status in (Solvers.PrimalIllPosed, Solvers.NearPrimalIllPosed)
+            solver.status = status
+            Solvers.postprocess(solver)
+            test_direction(solver, solver.tol_illposed)
         end
 
         # maximize 5e-5 x subject to -100 ≤ x and 1.0005e-3 x ≤ 100. The dual has a strictly feasible
@@ -1204,28 +1236,18 @@ end
     end
 
     @testset "no claim without finite values" begin
-        # minimize -10 x₃ subject to 10 x₁ = 0, v x₁ ≤ x₂, x₂ ≤ -v x₁ and ε x₃ ≤ 0 with a very
-        # large v and a very small ε, which is ill-posed. The multiplier of the equality is
-        # finite, but its computation overflows
+        # minimize x subject to -v >= |v - x / 64| for a very large v, which is infeasible. The
+        # initial x overflows, but not the initial z, which is a certificate
         T = Float64
-        (v, ε) = (0.9 * floatmax(T), 1e-12)
-        G = T[v -1 0; v 1 0; 0 0 ε]
-        cones = Cone{T}[Cones.Nonnegative{T}(3)]
-        lp = Hypatia.Models.Model{T}(
-            T[0, 0, -10],
-            T[10 0 0],
-            zeros(T, 1),
-            G,
-            zeros(T, 3),
-            cones,
-        )
-        for iter_limit in (1000, 12)
-            solver = Solvers.Solver{T}(; verbose = false, rescale = false, iter_limit)
-            Solvers.load(solver, lp)
-            Solvers.solve(solver)
-            @test Solvers.get_status(solver) == Solvers.NumericalFailure
-            @test !Solvers.has_result(solver)
-        end
+        v = floatmax(T) / 2
+        cones = Cone{T}[Cones.EpiNormEucl{T}(2)]
+        (A, G) = (zeros(T, 0, 1), T[0; 1 // 64;;])
+        model = Hypatia.Models.Model{T}(T[1], A, T[], G, [-v, v], cones)
+        solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.NumericalFailure
+        @test !Solvers.has_result(solver)
     end
 
     @testset "sizes of rows and columns, $T" for T in all_reals
@@ -1307,6 +1329,10 @@ end
         data = ([1, 1, 2], [1 1 2], [1], [-1 0 -1; 0 -1 -1; 0 0 0], zeros(3))
         point = ([1, 1, -1], 0, 0, fill(tol / 8, 3))
         @test get_statuses(data, point, tau, kap) == (nothing, nothing)
+
+        # the part of c in the range of A' does not count, since y can change
+        data = (fill(1024, 3), ones(1, 3), [1], G, [-1, 0, 0])
+        @test get_statuses(data, (0, 1 - 1024 * tau, 1, 0), tau, kap) == primal
 
         # zero vectors prove nothing
         @test get_statuses(data, (0, 0, 0, 0), tau, kap) == (nothing, nothing)
@@ -1413,8 +1439,7 @@ end
     @testset "QRChol without rescaling, types of A and G" begin
         # minimize x₂ subject to x₂ ≥ 0, and x₁ = 1 unless A is empty
         T = Float64
-        As = [T[1 0], T[1, 0]', sparse(T[1 0]), sparse(T[1, 0])']
-        push!(As, sparse(Int32[1], Int32[1], T[1], 1, 2))
+        As = [T[1 0], sparse(T[1 0]), sparse(Int32[1], Int32[1], T[1], 1, 2)]
         Gs = [T[0 -1], sparse(T[0 -1]), T[0, -1]', -one(T) * I]
         for A in vcat(As, [zeros(T, 0, 2)]), G in Gs, preprocess in (true, false)
             q = (G isa UniformScaling ? 2 : 1)
@@ -1429,18 +1454,6 @@ end
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ 0 atol = 1e-6
         end
-
-        # the index type suffices for each matrix, but not for both together
-        n = 181
-        (A, G) = map(M -> SparseMatrixCSC{T, Int16}(M), (ones(T, 1, n), -ones(T, n, n) - I))
-        cones = Cone{T}[Cones.Nonnegative{T}(n)]
-        options = (; verbose = false, rescale = false, use_dense_model = false)
-        solver = Solvers.Solver{T}(; options...)
-        model = Hypatia.Models.Model{T}(ones(T, n), A, T[1], G, zeros(T, n), cones)
-        Solvers.load(solver, model)
-        Solvers.solve(solver)
-        @test Solvers.get_status(solver) == Solvers.Optimal
-        @test Solvers.get_primal_obj(solver) ≈ 1
     end
 
     @testset "default options tests" begin

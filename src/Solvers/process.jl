@@ -355,14 +355,14 @@ end
 function update_primal_eq(solver::Solver{T}, init_z::Vector{T}) where {T <: Real}
     model = solver.model
     model.b = model.b[solver.y_keep_idxs]
-    isempty(model.b) && return zeros(T, 0)
-
-    rhs_y = mul!(copy(model.c), model.G', init_z, -1, -1)
-    if solver.init_use_indirect
+    function least_squares(rhs)
+        isempty(model.b) && return zeros(T, 0)
         # use indirect method TODO pick lsqr or lsmr
-        return IterativeSolvers.lsqr(model.A', rhs_y)
+        solver.init_use_indirect && return IterativeSolvers.lsqr(model.A', rhs)
+        return solver.Ap_fact \ rhs
     end
-    return solver.Ap_fact \ rhs_y
+    solver.y_of_c = least_squares(model.c)
+    return least_squares(mul!(copy(model.c), model.G', init_z, -1, -1))
 end
 
 # (pivoted) QR factorizations are usually rank-revealing but may be unreliable
@@ -400,7 +400,8 @@ function postprocess(solver::Solver{T}) where {T <: Real}
     result.x .= 0
     result.y .= 0
     @views @. result.x[solver.x_keep_idxs] = point.x / scale
-    @views @. result.y[solver.y_keep_idxs] = point.y / scale
+    y = (is_solution ? point.y : certificate_y(solver)) / scale
+    result.y[solver.y_keep_idxs] = y
 
     if solver.used_rescaling
         # unscale result
@@ -410,14 +411,15 @@ function postprocess(solver::Solver{T}) where {T <: Real}
         result.x ./= solver.c_scale
     end
 
-    # the values can overflow here, and then they do not prove the status
+    # the values can overflow, and then they do not prove the status
     if !in(solver.status, check_near_statuses) && !all(isfinite, result.vec)
         solver.status = NumericalFailure
         return
     end
 
     solver.primal_obj = (is_solution ? measures.primal_obj : measures.primal_obj_t)
-    solver.dual_obj = (is_solution ? measures.dual_obj : measures.dual_obj_t)
+    (; b, h) = solver.model
+    solver.dual_obj = (is_solution ? measures.dual_obj : -dot(b, y) - dot(h, point.z))
     solver.has_result = true
 
     return

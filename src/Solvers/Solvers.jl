@@ -92,8 +92,7 @@ abstract type SystemSolver{T <: Real} end
     primal_obj_t::T # objectives without the offset
     dual_obj_t::T
     gap_t::T # largest difference of these and of the objectives of the nearby model
-    x_norm_res_t::T # residuals as a certificate, without c, b and h
-    y_norm_res_t::T
+    y_norm_res_t::T # residuals as a certificate, without b and h
     z_norm_res_t::T
     tau_feas::T
 
@@ -233,6 +232,7 @@ mutable struct Solver{T <: Real}
     reuse_setup::Bool # setup is still valid after modifying b, c, or h
     x_keep_idxs::AbstractVector{Int} # independent dual equalities
     y_keep_idxs::AbstractVector{Int} # independent primal equalities
+    y_of_c::Vector{T} # least squares solution of A'y = c, for `certificate_y`
     Ap_fact::Union{Nothing, Factorization{T}} # QR of A', if needed
     AG_fact::Union{Nothing, Factorization{T}} # QR of [A; G], if needed
 
@@ -736,7 +736,6 @@ function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
     # x_residual = -A'*y - G'*z - c*tau
     mul!(x_residual, model.G', point.z)
     mul!(x_residual, model.A', point.y, true, true)
-    x_norm_res_t = norm(x_residual, Inf)
     @. x_residual += model.c * tau
     x_norm_res = norm(x_residual, Inf) / tau
     @. x_residual *= -1
@@ -775,7 +774,6 @@ function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
         primal_obj_t,
         dual_obj_t,
         gap_t = max_obj_t - min_obj_t,
-        x_norm_res_t,
         y_norm_res_t,
         z_norm_res_t,
         tau_feas = abs(solver.tau_residual),
@@ -802,6 +800,11 @@ function improvement(prev::Measures{T}, curr::Measures{T}) where {T <: Real}
     return improv
 end
 
+# y of a certificate of primal infeasibility or ill-posedness. The point is nearly dual feasible, so
+# A'y + G'z is close to -tau * c, but it must be close to zero for a certificate. Any y is allowed,
+# so we add one that cancels the part of tau * c in the range of A'
+certificate_y(solver::Solver) = solver.point.y + solver.point.tau[] * solver.y_of_c
+
 # status of the current iterate if it meets the convergence criteria, with relaxed tolerances
 # if near, or nothing if it does not
 function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: Real}
@@ -822,13 +825,18 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
+    (; c, A, b, G, h) = solver.model
+    (; x, z, s) = solver.point
+    y = certificate_y(solver)
+    x_res = mul!(mul!(zero(c), G', z), A', y, true, true)
+    cert_obj_t = -dot(b, y) - dot(h, z)
     yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
 
     # check primal or dual infeasibility
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
 
-        if (dual_obj_t > eps(T)) && (m.x_norm_res_t <= tol * dual_obj_t)
+        if (cert_obj_t > eps(T)) && (norm(x_res, Inf) <= tol * cert_obj_t)
             return (near ? NearPrimalInfeasible : PrimalInfeasible)
         end
 
@@ -842,8 +850,6 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     tol = near_factor * solver.tol_illposed
     sizes = (max(tau, solver.point.kap[]) <= tol ? data_sizes(solver.model) : nothing)
     if !isnothing(sizes)
-        (; c, h) = solver.model
-        (; x, z, s) = solver.point
         (x_sizes, z_sizes) = sizes
         (abs_x, abs_z) = (abs.(x), abs.(z))
         # apart from underflow, the computed products below are exact after a relative change of
@@ -855,8 +861,8 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         # the size of its row, and of h relative to the larger of that and |h|, by at most the
         # residual divided by the sum of these sizes * |z|. A zero row of G does not change. The
         # strict inequality excludes z = 0
-        if m.x_norm_res_t < tol * dot(z_sizes, abs_z) < Inf &&
-           abs(dual_obj_t) < tol * dot(max.(z_sizes, abs.(h)), abs_z) < Inf
+        if norm(x_res, Inf) < tol * dot(z_sizes, abs_z) < Inf &&
+           abs(cert_obj_t) < tol * dot(max.(z_sizes, abs.(h)), abs_z) < Inf
             return (near ? NearPrimalIllPosed : PrimalIllPosed)
         end
 
