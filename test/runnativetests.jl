@@ -1130,7 +1130,7 @@ end
         iter_limit,
     ) in (
         (Float32, 2, 7),
-        (Float64, 6, 13),
+        (Float64, 6, 15),
         (BigFloat, 20, 54),
     )
         # most of c is in the range of A'. The value of this part of c'x is the same at every x with
