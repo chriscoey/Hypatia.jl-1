@@ -1024,6 +1024,56 @@ end
         end
     end
 
+    @testset "infeasible only with a certificate, $T" for T in all_reals
+        nn = Cones.Nonnegative{T}
+        (Id, no_eq) = (Matrix{T}(I, 2, 2), (zeros(T, 0, 2), T[]))
+        M = 2 / sqrt(eps(T))
+        solvable = (Solvers.Optimal, Solvers.NearOptimal)
+        infeasible = (Solvers.PrimalInfeasible,)
+        for (statuses, c, A, b, G, h, cones) in (
+            # any dual, or primal, solution has a small residual as a certificate of infeasibility,
+            # relative to its objective value: minimize M x₁ + x₂ subject to x₁ ≥ M, x₂ ≥ 0, and
+            # minimize -M x₁ - x₂ subject to x₁ + x₃ = M, x₂ + x₄ = 1, x ≥ 0
+            (solvable, [M, 1], no_eq..., -Id, [-M, 0], [nn(2)]),
+            (solvable, [-M, -1, 0, 0], [Id Id], [M, 1], -I(4), zeros(4), [nn(4)]),
+            # rows of G that are 0: 0 x ≥ 1 and 0 ≤ x ≤ 1, and (1, 2) in the second-order cone
+            # and x ≤ 1
+            (infeasible, [1], zeros(0, 1), [], [0; -1; 1;;], [-1, 0, 1], [nn(3)]),
+            (
+                infeasible,
+                [0],
+                zeros(0, 1),
+                [],
+                [0; 0; 1;;],
+                [1, 2, 1],
+                [Cones.EpiNormEucl{T}(2), nn(1)],
+            ),
+        )
+            data = map(v -> T.(v), (c, A, b, G, h))
+            syssolver = Solvers.SymIndefDenseSystemSolver{T}()
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
+            Solvers.load(solver, Hypatia.Models.Model{T}(data..., Cone{T}[cones...]))
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) in statuses
+        end
+
+        # the entries of a linear operator are not known: x ≥ 1, x ≤ 0
+        G = LinearMaps.LinearMap(T[-1; 1;;])
+        model =
+            Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], G, T[-1, 0], Cone{T}[nn(2)])
+        syssolver = Solvers.SymIndefIndirectSystemSolver{T}()
+        options = (;
+            rescale = false,
+            reduce = false,
+            preprocess = false,
+            init_use_indirect = true,
+        )
+        solver = Solvers.Solver{T}(; verbose = false, syssolver, options...)
+        Solvers.load(solver, model)
+        Solvers.solve(solver)
+        @test Solvers.get_status(solver) == Solvers.PrimalInfeasible
+    end
+
     @testset "ill-posed only with a certificate, $T" for T in all_reals
         rt2 = sqrt(T(2))
         psd = Cones.PosSemidefTri{T, T}(6)
@@ -1111,7 +1161,7 @@ end
         @test isnothing(get_sizes(A, G_op))
     end
 
-    @testset "ill-posed at a given point, $T" for T in all_reals
+    @testset "certificates at a given point, $T" for T in all_reals
         # the status and the near status of a model with a nonnegative cone at a given point
         function get_statuses((c, A, b, G, h), (x, y, z, s), tau, kap)
             cones = Cone{T}[Cones.Nonnegative{T}(length(h))]
@@ -1186,6 +1236,33 @@ end
         @test get_statuses(data, (0, 1, 1, 0), tau, kap) == primal
         data = (v, v', [1], -I(n), zeros(n))
         @test get_statuses(data, (1, 0, 0, 1), tau, kap) == dual
+
+        # the same for infeasibility and its three conditions, with a large objective value for the
+        # last one. The second row of G and column of [A; G] have small entries, and the last row of
+        # G is zero, so it counts with its entry of h
+        (; tol_infeas, tol_feas, tol_tau_infeas) = Solvers.Solver{T}()
+        primal = (Solvers.PrimalInfeasible, Solvers.NearPrimalInfeasible)
+        dual = (Solvers.DualInfeasible, Solvers.NearDualInfeasible)
+        large = 100 * tol_feas / tol_infeas
+        for val in (1, 64), k in (0.9, 2, 20), i in 1:3
+            get_expected(both) = (k < 1 ? both[1] : nothing, k < 10 ? both[2] : nothing)
+            tau = (i == 1 ? k * tol_tau_infeas : tol_tau_infeas / 2)
+            obj = (i == 3 ? large : one(T))
+            # the terms of the sum of sizes * |z| are 1, 1 and 6
+            res = (i == 1 ? zero(T) : i == 2 ? k * tol_infeas : 8 * k * tol_feas)
+            G = [-1 0; 0 -1//64; 0 0]
+            data = ([1, 1], [1 + res 1], [-58 - obj], G, [64, 0, -2])
+            statuses = get_statuses(data, (0, val, val * [1, 64, 3], 0), tau, 1)
+            @test statuses == get_expected(primal)
+            # those of the sum of sizes * |x| are 2 and 4
+            res = (i == 1 ? zero(T) : i == 2 ? k * tol_infeas : 6 * k * tol_feas)
+            G = [-1 0; 0 1//16]
+            for (res_y, res_z) in ((res, 0), (0, res))
+                data = ([-obj, 0], [2 + res_y 1//32], [1], G, [1, 1])
+                point = (val * [1, -64], 0, 0, val * [1 + res_z, 4])
+                @test get_statuses(data, point, tau, 1) == get_expected(dual)
+            end
+        end
     end
 
     @testset "not ill-posed with a linear operator, $T" for T in (Float32, Float64)

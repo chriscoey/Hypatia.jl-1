@@ -146,8 +146,13 @@ does not change. The values used are printed above the iteration log.
   - `tol_abs_opt`: absolute tolerance for this difference, which is `abs_gap` in the
     iteration log; default `eps(T)^(1.5 p)`.
   - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
-  - `tol_infeas`: tolerance for detecting primal or dual infeasibility; default
-    `eps(T)^(1.5 p)`.
+  - `tol_infeas`: tolerance for detecting primal or dual infeasibility, for the residuals of
+    the certificate relative to its objective value; default `eps(T)^(1.5 p)`. Up to rounding
+    errors in the rescaled and preprocessed data, the certificate must also become exact after
+    a change of each entry of `G` by at most `tol_feas` times the largest absolute value in its
+    row, or that of `h` if the row is zero, and for dual infeasibility, of each entry of `A`
+    and `G` by at most `tol_feas` times the largest one in its column. This change is not
+    tested if the solver keeps `A` or `G` as a linear operator.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
     variable `tau` is at most this value (times `near_factor` when checking for
     near convergence); default `1e-2`.
@@ -860,14 +865,28 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
     # check primal or dual infeasibility
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
+        is_primal_infeas = (dual_obj_t > eps(T) && m.x_norm_res_t <= tol * dual_obj_t)
+        is_dual_infeas = (primal_obj_t < -eps(T) && yz_res <= tol * -primal_obj_t)
 
-        if (dual_obj_t > eps(T)) && (m.x_norm_res_t <= tol * dual_obj_t)
-            return (near ? NearPrimalInfeasible : PrimalInfeasible)
+        # this only proves that every feasible x, or (y, z), is large, which is also true for some
+        # solvable models with large c, b or h. So the certificate must also become exact after a
+        # small change of the data
+        sizes = (is_primal_infeas || is_dual_infeas ? data_sizes(solver.model) : nothing)
+        if !isnothing(sizes)
+            (; x, z) = solver.point
+            (x_sizes, z_sizes) = sizes
+            # a zero row of G has no size of its own, so it has that of h
+            z_sizes = ifelse.(iszero.(z_sizes), abs.(solver.model.h), z_sizes)
+            tol = near_factor * solver.tol_feas
+            # A'y + G'z = 0 after a change of each entry of G by at most the residual divided by the
+            # sum of sizes * |z|, relative to the size of its row
+            is_primal_infeas &= (m.x_norm_res_t <= tol * dot(z_sizes, abs.(z)))
+            # Ax = 0 and Gx + s = 0 in the same way, relative to the sizes of the columns
+            is_dual_infeas &= (yz_res <= tol * dot(x_sizes, abs.(x)))
         end
 
-        if (primal_obj_t < -eps(T)) && (yz_res <= tol * -primal_obj_t)
-            return (near ? NearDualInfeasible : DualInfeasible)
-        end
+        is_primal_infeas && return (near ? NearPrimalInfeasible : PrimalInfeasible)
+        is_dual_infeas && return (near ? NearDualInfeasible : DualInfeasible)
     end
 
     # check primal or dual ill-posedness if tau and kappa are both small, since otherwise the
