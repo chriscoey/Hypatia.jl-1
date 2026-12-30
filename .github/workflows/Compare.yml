@@ -1,28 +1,26 @@
 name: Compare versions
 on:
   push:
-    branches: ['scratch/ci-compare']
+    branches: ['scratch/ci-cmp-dual']
 env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell}
 permissions: {actions: write, contents: read}
 jobs:
   plan:
     runs-on: ubuntu-latest
-    outputs: {versions: "${{ steps.read.outputs.versions }}"}
+    outputs: {jobs: "${{ steps.read.outputs.jobs }}"}
     steps:
       - uses: actions/checkout@v7
       - id: read
-        run: python3 -c 'import json; print("versions=" + json.dumps([dict(zip(("name", "sha"), l.split())) for l in open("scratch/compare/commits.txt") if l.split() and l[0] != "#"]))' >> "$GITHUB_OUTPUT"
+        run: python3 scratch/compare/jobs.py >> "$GITHUB_OUTPUT"
   solve:
-    name: ${{ matrix.v.name }} ${{ matrix.set }}
+    name: ${{ matrix.name }} ${{ matrix.set }}
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        v: ${{ fromJSON(needs.plan.outputs.versions) }}
-        set: [families, options1, options2, large1, large2, known1, known2, known3, known4,
-              examples1, examples2, examples3, examples4, examples5, examples6]
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
@@ -30,10 +28,10 @@ jobs:
         with: {version: '1.13'}
       - uses: julia-actions/cache@v3
         with: {include-matrix: 'false'}
-      - run: bash scratch/compare/job.sh ${{ matrix.set }} ${{ matrix.v.name }} ${{ matrix.v.sha }}
+      - run: bash scratch/compare/job.sh ${{ matrix.set }} ${{ matrix.name }} ${{ matrix.sha }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "rows-${{ matrix.v.name }}-${{ matrix.set }}", path: rows}
+        with: {name: "rows-${{ matrix.name }}-${{ matrix.set }}", path: rows}
   score:
     needs: solve
     if: always()

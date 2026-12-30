@@ -16,7 +16,9 @@ case $set in
     options1) option r10 default_tol_relax=10; option r1000 default_tol_relax=1000 ;;
     options2) option r01 default_tol_relax=0.01; option t10 tol_rel_opt=1e-10 tol_feas=1e-10 tol_abs_opt=1e-12 ;;
     large1) run "$D/large/sweep.jl"; run "$D/large/bigbx.jl" ;;
-    large2) run "$D/large/bigm.jl"; run "$D/large/infeas.jl" ;;
+    large2) run "$D/large/bigm.jl"; run "$D/large/infeas.jl"; run "$D/large/nearrows.jl" ;;
+    accuracy1) run "$D/examples/accuracy.jl" 5 heldout:109 heldout:97 heldout:93 heldout:70 heldout:52 heldout2:48 "regionofattr:(10,true)" ;;
+    accuracy2) run "$D/examples/accuracy.jl" 3 "lotkavolterra:(4,)" ;;
     known*) last=$((5 * ${set#known})); run "$D/known/run.jl" $((last - 4)) "$last" ;;
     examples*) run "$D/examples/run.jl" "${set#examples}" 6 ;;
 esac

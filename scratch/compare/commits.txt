@@ -1,4 +1,8 @@
-# name and commit, one per line; the first is the base. Each commit must be on a branch of this repository
-illposed f16ee085
-infeas 83fe41c2
-illposed-again f16ee085
+# name, commit, and optionally the sets (default all); the first is the base. Each commit must be on a branch of this repository
+master 56c0cb66
+master-again 56c0cb66
+d0 132b86f9fb254f5e8a0a6ff7c6f833cdf756d89e
+ds 585b31a42281f885ecdc12493435aff1b74af880
+dsr 00d1c1cb7bd5655461624ac65c19f95aaa1da1a5 known,examples,large,accuracy
+da c74e2bd2203331cbd6904971790134a9577595e3 known,examples,large,accuracy
+primal 1c9a44cfe8269c2fb73989b18b6606d778e3923f known,large,accuracy
