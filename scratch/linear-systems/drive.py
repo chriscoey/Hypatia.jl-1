@@ -4,7 +4,7 @@ import os, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 modeldir, out_path, part, nparts = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-versions = ["master", "setup", "accuracy", "choice"]
+versions = [l.split()[0] for l in open(os.path.join(HERE, "commits.txt"))]
 models = [l.rstrip("\n").split("|") for l in open(os.path.join(HERE, "models.txt"))]
 if os.environ.get("ONLY"):
     models = [m for m in models if m[2] in os.environ["ONLY"].split(",")]
@@ -36,8 +36,9 @@ def solve(m, version, solver):
 
 
 for i, m in enumerate(mine):
-    order = versions[(i % 4):] + versions[:(i % 4)]  # the order changes from model to model
+    k = i % len(versions)
+    order = versions[k:] + versions[:k]  # the order changes from model to model
     lines = {v: solve(m, v, "default") for v in order}
-    if "used=SymIndefSparse" in lines["choice"]:
+    if "used=SymIndefSparse" in lines.get("choice", ""):
         for v in versions[:3]:
             solve(m, v, "SymIndefSparse")
