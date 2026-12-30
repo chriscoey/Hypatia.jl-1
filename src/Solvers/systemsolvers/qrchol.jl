@@ -6,8 +6,8 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
 
 #=
-null space method for the system of SymIndef, with QR factorizations in the setup and a Cholesky
-factorization of a smaller positive definite matrix at each point
+null space method for the system of SymIndef, with a QR factorization from the setup and a
+Cholesky factorization of a smaller positive definite matrix at each point
 
 without the equation for tau, and with tau = 0 and kap eliminated, the system in common.jl is
 A'*y + G'*z = xrhs
@@ -16,16 +16,18 @@ G*x + s = -zrhs
 (pr bar) z_k + mu*H_k*s_k = srhs_k
 (du bar) mu*H_k*z_k + s_k = srhs_k
 these are the optimality conditions of a convex quadratic problem in x with the constraints
-A*x = -yrhs, and of its dual problem in (y, z) with the constraints A'*y + G'*z = xrhs. Either has the
-form
+A*x = -yrhs, and of its dual problem in (y, z) with the constraints A'*y + G'*z = xrhs. Either
+has the form
 C'*w = r, t = a - L*w, u = the solution of the equations of the cones for t, C*l = f - L'*u
 - primal: w = x, l = y, C = A', L = G, t = s, u = z, r = -yrhs, a = -zrhs, f = xrhs
-- dual: w = (y, z), l = x, C = -[A; G], L = [0 -I], t = z, u = s, r = -xrhs, a = 0, f = (yrhs, zrhs)
-If w changes by N*v, for a basis N of the null space of C', then u changes by W*B*v, where B is L*N and
-W_k is mu*H_k or its inverse. So from any solution w of C'*w = r, and u for this w, we get v from
+- dual: w = (y, z), l = -x, C = [A; G], L = [0 -I], t = z, u = s, r = xrhs, a = 0,
+  f = (yrhs, zrhs)
+if C = Q*[R; 0] with an orthogonal Q, the last columns N of Q are a basis of the null space of C'.
+A change of w by N*v changes u by W*B*v, where B is L*N and W_k is mu*H_k or its inverse. So from
+any solution w of C'*w = r, and u for this w, we get v from
 B'*W*B*v = N'*f - B'*u
-and then the multipliers l. We use the form with the smaller matrix, of dimension n - p or p + q - n.
-The first is described by S10.3 of http://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf
+and then the multipliers l. We use the form with the smaller matrix, of dimension n - p or
+p + q - n. The first is described by S10.3 of http://www.seas.ucla.edu/~vandenbe/publications/coneprog.pdf
 =#
 
 # rows of a dense matrix, or of a vector, for one cone
@@ -36,7 +38,8 @@ const VecView{T} = SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
 mutable struct QRCholDenseSystemSolver{T <: Real} <: SystemSolver{T}
     const use_dual_form::Union{Nothing, Bool} # by default, use the form with the smaller matrix
     is_dual::Bool
-    space::NullSpace{T}
+    C_fact::Union{Nothing, IndependentQR{T}} # or nothing if C has no columns
+    N::AbstractMatrix{T}
     L::AbstractMatrix{T}
     v::Vector{T}
     t::Vector{T}
@@ -72,15 +75,15 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     is_dual = syssolver.is_dual = something(syssolver.use_dual_form, n - p > p + q - n)
 
     if is_dual
-        # A*x = -yrhs has no residual, as if the equalities were eliminated
-        rows = (iszero(p) ? nothing : p .+ (1:q))
-        syssolver.space = NullSpace(-[A; G], rows)
-        syssolver.L = [spzeros(T, q, p) -sparse(one(T) * I, q, q)]
+        (C, C_fact) = ([A; G], solver.AG_fact)
+        L = [spzeros(T, q, p) -sparse(one(T) * I, q, q)]
     else
-        syssolver.space = NullSpace(A')
-        syssolver.L = G
+        (C, C_fact) = (A', solver.Ap_fact)
+        L = G
     end
-    B = syssolver.B = Matrix{T}(syssolver.L * syssolver.space.N)
+    (syssolver.C_fact, N) = null_space(C, C_fact, solver.init_tol_qr)
+    (syssolver.N, syssolver.L) = (N, L)
+    B = syssolver.B = Matrix{T}(L * N)
     syssolver.B_k = [view(B, idxs, :) for idxs in cone_idxs]
     dim = size(B, 2)
 
@@ -102,6 +105,24 @@ function load(syssolver::QRCholDenseSystemSolver{T}, solver::Solver{T}) where {T
     syssolver.rhs_const = Point(model)
     set_point_sub_rhs(syssolver, model)
     return syssolver
+end
+
+# QR factorization of C, or nothing if C has no columns, and a basis of the null space of C'.
+# C_fact is the factorization of the setup, or nothing if there is none or C has changed
+function null_space(C::AbstractMatrix{T}, C_fact, tol::Real) where {T <: Real}
+    (m, k) = size(C)
+    iszero(k) && return (nothing, Diagonal(ones(T, m)))
+    if !(C_fact isa IndependentQR)
+        C_fact = @something(C_fact, pivoted_qr!(C, tol))
+        get_rank_est(C_fact, tol) < k && error(
+            "some equality constraints appear to be dependent; use `preprocess = true`, or a " *
+            "`syssolver` other than `QRCholDenseSystemSolver`",
+        )
+        (C_fact, _) = independent_qr(C_fact, k)
+    end
+    N = zeros(T, m, m - k)
+    N[diagind(N, -k)] .= 1
+    return (C_fact, lmul!(C_fact.Q, N))
 end
 
 # whether W_k is mu*H_k, not its inverse
@@ -172,12 +193,12 @@ function solve_subsystem3(
     sol::Point{T},
     rhs::Point{T},
 ) where {T <: Real}
-    (; is_dual, space, L, B, v, t, t_k, Bv, Bv_k, temp, temp_k) = syssolver
+    (; is_dual, C_fact, N, L, B, v, t, t_k, Bv, Bv_k, temp, temp_k) = syssolver
     (; n, p, q, cones) = solver.model
     yz_idxs = n .+ (1:(p + q))
     if is_dual
         (w, l, u, u_k) = (view(sol.vec, yz_idxs), sol.x, sol.s, sol.s_views)
-        (r, f) = (-rhs.x, view(rhs.vec, yz_idxs))
+        (r, f) = (rhs.x, view(rhs.vec, yz_idxs))
         fill!(t, 0)
     else
         (w, l, u, u_k) = (sol.x, sol.y, sol.z, sol.z_views)
@@ -185,17 +206,30 @@ function solve_subsystem3(
         @. t = -rhs.z
     end
 
-    particular!(w, space, r)
-    iszero(w) || mul!(t, L, w, -1, true)
-    solve_cones(syssolver, cones, u_k, t_k, rhs.s_views)
+    if iszero(r)
+        fill!(w, 0)
+    else
+        copyto!(w, least_norm(C_fact, r))
+        mul!(t, L, w, -1, true)
+    end
+    for (k, cone_k) in enumerate(cones)
+        solve_cone(
+            u_k[k],
+            t_k[k],
+            rhs.s_views[k],
+            temp_k[k],
+            cone_k,
+            is_hess(syssolver, cone_k),
+        )
+    end
 
     if !isempty(v)
-        mul!(v, space.N', f)
+        mul!(v, N', f)
         mul!(v, B', u, -1, true)
         ldiv!(syssolver.fact, v)
         # update t and u by the change of w. If we computed them from the new w, then its rounding
         # error would be multiplied by large Hessians, in linear equations
-        mul!(w, space.N, v, true, true)
+        mul!(w, N, v, true, true)
         mul!(Bv, B, v)
         t .-= Bv
         for (k, cone_k) in enumerate(cones)
@@ -206,20 +240,12 @@ function solve_subsystem3(
     is_dual || copyto!(sol.s, t)
 
     isempty(l) && return sol
-    g = mul!(copy(f), L', u, -1, true)
-    multiplier!(l, space, g)
+    copyto!(l, C_fact \ mul!(copy(f), L', u, -1, true))
+    is_dual && (l .*= -1)
     return sol
 end
 
-# solve the equations of the cones for u given t
-function solve_cones(syssolver::QRCholDenseSystemSolver, cones, u_k, t_k, srhs_k)
-    for (k, cone_k) in enumerate(cones)
-        is_hess_k = is_hess(syssolver, cone_k)
-        solve_cone(u_k[k], t_k[k], srhs_k[k], syssolver.temp_k[k], cone_k, is_hess_k)
-    end
-    return
-end
-
+# solve the equations of a cone for u given t
 function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
     if is_hess_k
         copyto!(u, srhs)
@@ -233,6 +259,6 @@ function solve_cone(u, t, srhs, temp, cone_k::Cones.Cone, is_hess_k::Bool)
     return
 end
 
-# the solutions for tau = 0 have s already. If we computed it from x or z, then their rounding errors
-# would be multiplied by large Hessians, in the equations of the cones or in G*x + s = h*tau - zrhs
+# the solutions for tau = 0 have s already. s = -G*x + h*tau - zrhs would have the rounding error
+# of x multiplied by G, and the equations of the cones can multiply this by large Hessians
 solve_s(::QRCholDenseSystemSolver, ::Models.Model, ::Point, ::Point) = nothing

@@ -247,8 +247,24 @@ end
                 (point, model) = (solver.point, solver.model)
                 AG = Matrix(vcat(model.A, model.G))
                 x = AG \ vcat(model.b, model.h - point.s)
-                @test point.x ≈ x + Matrix(model.A) \ (model.b - model.A * x)
+                @test point.x ≈ x
             end
+        end
+
+        @testset "large sparse A" begin
+            # minimize x₁ subject to A x = A 1 and x₁ ≥ 0, where a dense n by n matrix would have
+            # 80 GB
+            T = Float64
+            n = 10 ^ 5
+            A = spdiagm(n, n, 0 => fill(T(2), n), 1 => ones(T, n - 1))
+            (c, G) = (T.(1:n .== 1), sparse([1], [1], T[-1], 1, n))
+            cones = Cone{T}[Cones.Nonnegative{T}(1)]
+            model = Hypatia.Models.Model{T}(c, A, A * ones(T, n), G, zeros(T, 1), cones)
+            solver = Solvers.Solver{T}(; verbose = false, use_dense_model = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_x(solver) ≈ ones(T, n)
         end
     end
 
@@ -278,7 +294,7 @@ end
             @test Solvers.get_primal_obj(solver) ≈ 1 atol = test_tol(T)
             (x, y, z) =
                 (Solvers.get_x(solver), Solvers.get_y(solver), Solvers.get_z(solver))
-            @test A * x ≈ b atol = 100 * eps(T) # from the start, not only to the tolerance
+            @test A * x ≈ b atol = test_tol(T)
             @test A' * y + G' * z ≈ -c atol = test_tol(T)
             # one entry of the variables for removed equalities is zero
             @test count(iszero, y) == 1
@@ -286,25 +302,15 @@ end
             @test !solver.reuse_setup
         end
 
-        # without preprocessing, QRChol needs independent equalities, so none without variables
-        G = -Matrix{T}(I, 3, 3)
-        cones = Cone{T}[Cones.Nonnegative{T}(3)]
-        for use_dual_form in (false, true), n in (0, 3)
-            (c, A_n, G_n) = (T.(1:n), A[:, 1:n], G[:, 1:n])
-            model = Hypatia.Models.Model{T}(c, A_n, T[1, 2], G_n, zeros(T, 3), cones)
+        # without preprocessing, QRChol needs independent equalities
+        model = Hypatia.Models.Model{T}(T[1, 2, 3], A, T[1, 2], G, zeros(T, 2), cones)
+        for use_dual_form in (false, true), init_use_indirect in (false, true)
             syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form)
-            solver = Solvers.Solver{T}(; verbose = false, preprocess = false, syssolver)
+            options = (; verbose = false, preprocess = false, init_use_indirect)
+            solver = Solvers.Solver{T}(; options..., syssolver)
             Solvers.load(solver, model)
-            @test_throws "equality constraints are dependent" Solvers.solve(solver)
+            @test_throws "equality constraints appear to be dependent" Solvers.solve(solver)
         end
-
-        # the initial x satisfies the equalities also without preprocessing
-        (A_1, b_1) = (ones(T, 1, 3), T[1])
-        model = Hypatia.Models.Model{T}(T[1, 2, 3], A_1, b_1, G, zeros(T, 3), cones)
-        solver = Solvers.Solver{T}(; verbose = false, preprocess = false, iter_limit = 0)
-        Solvers.load(solver, model)
-        Solvers.solve(solver)
-        @test A_1 * Solvers.get_x(solver) ≈ b_1 atol = test_tol(T)
 
         # x₁ and x₂ have columns that are zero up to the tolerance, and without them so is the
         # first row of A
@@ -365,8 +371,7 @@ end
         @test Solvers.get_num_iters(solver) == iters
         @test Solvers.get_primal_obj(solver) == obj
 
-        # after modifying b, the start with an operator G is that of a new setup, where the
-        # preprocessing reorders the equalities
+        # after modifying b, the start with an operator G is that of a new setup
         G = LinearMaps.LinearMap(Matrix{T}(-I, 2, 2))
         cones = Cone{T}[Cones.Nonnegative{T}(2)]
         starts = map((T[1, 4], T[1, 2])) do b
@@ -376,7 +381,7 @@ end
             solver = Solvers.Solver{T}(; verbose = false, iter_limit = 0, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            @test solver.reuse_setup && solver.y_keep_idxs == [2, 1]
+            @test solver.reuse_setup
             if b != T[1, 4]
                 Solvers.modify_b(solver, T[1, 4])
                 Solvers.solve(solver)
@@ -561,6 +566,8 @@ end
         )
             @test_throws message Solvers.Solver{T}(; options...)
         end
+        # the equalities are always kept in the model
+        @test_throws MethodError Solvers.Solver{T}(; reduce = true)
     end
 
     @testset "sizes of the data" begin
@@ -1240,14 +1247,22 @@ end
         # initial x overflows, but not the initial z, which is a certificate
         T = Float64
         v = floatmax(T) / 2
-        cones = Cone{T}[Cones.EpiNormEucl{T}(2)]
-        (A, G) = (zeros(T, 0, 1), T[0; 1 // 64;;])
-        model = Hypatia.Models.Model{T}(T[1], A, T[], G, [-v, v], cones)
-        solver = Solvers.Solver{T}(; verbose = false, rescale = false)
-        Solvers.load(solver, model)
-        Solvers.solve(solver)
-        @test Solvers.get_status(solver) == Solvers.NumericalFailure
-        @test !Solvers.has_result(solver)
+        (soc, nn) = (Cones.EpiNormEucl{T}(2), Cones.Nonnegative{T}(2))
+        (no_A, G) = (zeros(T, 0, 1), T[0; 1 // 64;;])
+        for (A, b, G, h, cone) in (
+            (no_A, T[], G, [-v, v], soc),
+            # an equality with a very small coefficient, and the initial point is not finite
+            (T[1 // 64;;], T[0], G, [-2e307, 1e307], nn),
+            # no variables, and the objective value of the initial z overflows
+            (zeros(T, 0, 0), T[], zeros(T, 2, 0), [-1e308, -1e308], nn),
+        )
+            model = Hypatia.Models.Model{T}(ones(T, size(G, 2)), A, b, G, h, Cone{T}[cone])
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.NumericalFailure
+            @test !Solvers.has_result(solver)
+        end
     end
 
     @testset "sizes of rows and columns, $T" for T in all_reals
@@ -1703,12 +1718,6 @@ end
                 test_direction(A, G, cones, use_dual_form)
             end
         end
-        # a single nonzero that is small in its column is not a pivot
-        C = T[eps(T) 0; 1 1; 1 2; 3 1]
-        N = Solvers.NullSpace(C).N
-        @test norm(C' * N) <= 100 * eps(T)
-        @test N' * N ≈ I
-
         # no cones
         for n in (0, 2), use_dual_form in (false, true)
             A = T[3 1; 1 2][1:n, 1:n]
@@ -1744,11 +1753,6 @@ end
         @test dir.s ≈ [-1]
         @test Solvers.apply_lhs(solver.stepper, solver).vec ≈ rhs.vec
 
-        # well-conditioned, but the factors from an LU factorization with row pivoting are not
-        n = 60
-        G = T[i == j ? 1 : (i > j ? -T(1) / 2 : 0) for i in 1:(n + 1), j in 1:n]
-        A = zeros(T, 0, n)
-        test_direction(A, G, Cone{T}[Cones.Nonnegative{T}(n + 1)], nothing)
         # one row that is the adjoint of a vector
         cones = Cone{T}[Cones.Nonnegative{T}(5)]
         for use_dual in (false, true)
@@ -1760,28 +1764,6 @@ end
                 rescale = false,
             )
         end
-    end
-
-    @testset "multipliers with a residual in chosen rows, $T" for T in all_reals
-        # rows 1 and 2 have no residual, and row 5 has only one nonzero
-        C = T[1 2 0; 0 1 3; 2 1 1; 1 1 2; 0 4 0; 1 0 1; 3 1 0]
-        g = T[1, -2, 3, 1, 2, -1, 4]
-        (C1, C2) = (C[1:2, :], C[3:7, :])
-        space = Solvers.NullSpace(C, 3:7)
-        l = Solvers.multiplier!(zeros(T, 3), space, g)
-        @test C1 * l ≈ g[1:2]
-        # the optimality conditions of least squares in the other rows
-        kkt = [C2'*C2 C1'; C1 zeros(T, 2, 2)] \ [C2' * g[3:7]; g[1:2]]
-        @test l ≈ kkt[1:3]
-        w = Solvers.particular!(zeros(T, 7), space, T[1, 2, 3])
-        @test C' * w ≈ T[1, 2, 3]
-        @test norm(C' * space.N) < 100 * eps(T)
-
-        # orthonormal in these rows even if the others are so close to dependent that rounding the
-        # products N[3:7, :]' * N[3:7, :] loses their independence
-        C1 = T[1 1 1 1 0; 1 1 1 1 sqrt(eps(T))/8]
-        N2 = Solvers.NullSpace([C1; Matrix{T}(I, 5, 5)], 3:7).N[3:7, :]
-        @test N2' * N2 ≈ I atol = 1000 * sqrt(eps(T))
     end
 
     @testset "elimination with use_inv_hess = false" begin
