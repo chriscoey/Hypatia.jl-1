@@ -1104,7 +1104,7 @@ end
             m = solver.model
             (m.c[1], m.A[1], m.b[1], m.G[1], m.h[1]) = (c, A, b, G, h)
             solver.point.vec .= point
-            Solvers.calc_measures(solver, map(v -> inv.(1 .+ abs.(v)), (c, b, [h])))
+            Solvers.calc_measures(solver, map(v -> inv(1 + abs(v)), (c, b, h)))
             return Solvers.convergence_status(solver) == Solvers.Optimal
         end
         tol = solver.tol_rel_opt
@@ -1197,9 +1197,11 @@ end
                 v = (is_primal ? Solvers.get_z(solver) : Solvers.get_s(solver))
                 @test isposdef(Symmetric(Cones.svec_to_smat!(zeros(T, 3, 3), v, rt2)))
 
-                # the point one iteration earlier satisfies the relaxed conditions
+                # the point one iteration earlier satisfies the relaxed conditions. It can also
+                # satisfy those of NearOptimal, which are tested first
                 iter_limit = Solvers.get_num_iters(solver) - 1
-                solver = get_solver(args...; options..., iter_limit, near_factor = 100)
+                near_options = (; near_factor = 100, tol_rel_opt = 0, tol_abs_opt = 0)
+                solver = get_solver(args...; options..., iter_limit, near_options...)
                 near = (is_primal ? Solvers.NearPrimalIllPosed : Solvers.NearDualIllPosed)
                 @test Solvers.get_status(solver) == near
                 test_illposed(solver, 100 * solver.near_factor * solver.tol_illposed)
