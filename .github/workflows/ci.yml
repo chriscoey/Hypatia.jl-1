@@ -24,6 +24,6 @@ jobs:
           for v in 56c0cb66 4f392833 7f1f4cbd; do
             git worktree add -q ../$v $v
             mkdir ../env-$v
-            julia --project=../env-$v -e "using Pkg; Pkg.develop(path = \"../$v\"); Pkg.add([\"DynamicPolynomials\", \"LinearMaps\", \"SparseArrays\", \"Test\"])" > /dev/null 2>&1
+            julia --project=../env-$v -e "using Pkg; Pkg.develop(path = \"../$v\"); Pkg.add([\"DynamicPolynomials\", \"LinearMaps\", \"CliqueTrees\", \"GenericLinearAlgebra\", \"SparseArrays\", \"Test\"])" > /dev/null 2>&1
             julia --project=../env-$v rate.jl ${{ matrix.copy }} 100
           done
