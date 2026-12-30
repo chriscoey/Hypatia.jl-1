@@ -11,16 +11,20 @@ iterative refinement of the solutions of the 6x6 linear systems for the directio
 
 # workspace for iterative refinement of the directions
 struct Refinement{T <: Real}
-    best::Vector{T} # direction with the smallest residual so far
+    best::Vector{T} # most accurate direction so far
     sol::Vector{T} # refined direction
-    res::Vector{T} # residual for the refined direction
+    max_res::Point{T} # largest sizes of the residual that need no refinement
+    res::Vector{T} # residual for the refined direction, divided by these sizes
     Z::Matrix{T} # corrections to the direction
-    W::Matrix{T} # products of the LHS and the corrections, which are orthonormal
+    W::Matrix{T} # products of the LHS and the corrections, divided like the residual; orthonormal
 
-    function Refinement{T}(dim::Int, max_steps::Int) where {T <: Real}
+    function Refinement(model::Models.Model{T}, max_steps::Int) where {T <: Real}
+        max_res = Point(model)
+        dim = length(max_res.vec)
         return new{T}(
             zeros(T, dim),
             zeros(T, dim),
+            max_res,
             zeros(T, dim),
             zeros(T, dim, max_steps),
             zeros(T, dim, max_steps),
@@ -28,8 +32,8 @@ struct Refinement{T <: Real}
     end
 end
 
-# calculate direction given rhs, and apply iterative refinement until the residual is
-# below the cutoff or decreases slowly; return whether the direction can be used
+# calculate direction given rhs, and apply iterative refinement until the residual is small
+# enough or does not decrease; return whether the direction can be used
 function get_directions(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
     dir = stepper.dir
     best = stepper.refinement.best
@@ -43,8 +47,7 @@ function get_directions(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real
         return false
     end
 
-    is_slow = false
-    while res_norm > solver.res_norm_cutoff && !is_slow
+    while res_norm > 1
         refine_direction(stepper, solver)
         res_norm_new = update_residual(stepper, solver)
         if !(res_norm_new < res_norm)
@@ -52,7 +55,6 @@ function get_directions(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real
             break
         end
         copyto!(best, dir.vec)
-        is_slow = (res_norm_new > res_norm / 10)
         res_norm = res_norm_new
     end
 
@@ -61,11 +63,55 @@ function get_directions(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real
     return true
 end
 
+# A direction is accurate enough if its residual is at most this fraction of
+# - the residual of the iterate or the tolerance, for the linear equations, whose residuals are
+#   added to those of the iterate;
+# - the terms of the equation, for each equation of the cones.
+max_res_factor(::Type{T}) where {T <: Real} = T(1e-4)
+
+# update the largest sizes of the residuals of the linear equations, in the units of the
+# convergence criteria
+function update_max_res_linear(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
+    max_res = solver.stepper.refinement.max_res
+    m = solver.measures
+    tau = solver.point.tau[]
+    (x_scale, y_scale, z_scales) = feas_scales
+    factor = max_res_factor(T)
+
+    # the direction is added to the point, so undo the division of the residuals by tau
+    max_feas = factor * tau * max(m.x_feas, m.y_feas, m.z_feas, solver.tol_feas)
+    max_res.x .= max_feas / x_scale
+    max_res.y .= max_feas / y_scale
+    @. max_res.z = max_feas / z_scales
+    max_res.tau[] = factor * max(m.tau_feas, max_gap_t(solver))
+    return
+end
+
+# update the largest sizes of the residuals of the equations of the cones, given the product of
+# the LHS and the direction
+function update_max_res_cones(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
+    (; rhs, dir, temp) = stepper
+    max_res = stepper.refinement.max_res
+    factor = max_res_factor(T)
+
+    for k in eachindex(solver.model.cones)
+        max_res_k = max_res.s_views[k]
+        @. max_res_k = abs(rhs.s_views[k]) + abs(dir.dual_views[k]) + abs(temp.s_views[k])
+        # small entries have rounding errors of the size of the largest one
+        min_res = max(eps(T) * maximum(max_res_k), floatmin(T))
+        @. max_res_k = max(factor * max_res_k, min_res)
+    end
+    kap_size = abs(rhs.kap[]) + abs(dir.kap[]) + abs(temp.kap[])
+    max_res.kap[] = max(factor * kap_size, floatmin(T))
+    return
+end
+
 # calculate the residual for the direction, and return its norm
 function update_residual(stepper::Stepper, solver::Solver)
-    res = stepper.refinement.res
+    (; res, max_res) = stepper.refinement
     apply_lhs(stepper, solver)
-    @. res = stepper.rhs.vec - stepper.temp.vec
+    update_max_res_cones(stepper, solver)
+    @. res = (stepper.rhs.vec - stepper.temp.vec) / max_res.vec
     return norm(res, Inf)
 end
 
@@ -76,16 +122,16 @@ end
 function refine_direction(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
     dir = stepper.dir
     temp = stepper.temp
-    (; best, sol, res, Z, W) = stepper.refinement
+    (; best, sol, max_res, res, Z, W) = stepper.refinement
     copyto!(sol, best)
 
     @views for j in axes(Z, 2)
         (z, w) = (Z[:, j], W[:, j])
-        copyto!(temp.vec, res)
+        @. temp.vec = res * max_res.vec
         solve_system(solver.syssolver, solver, dir, temp)
         apply_lhs(stepper, solver)
         copyto!(z, dir.vec)
-        copyto!(w, temp.vec)
+        @. w = temp.vec / max_res.vec
 
         # orthogonalize twice for accuracy
         for _ in 1:2, i in 1:(j - 1)
@@ -101,7 +147,7 @@ function refine_direction(stepper::Stepper{T}, solver::Solver{T}) where {T <: Re
         coeff = dot(w, res)
         axpy!(coeff, z, sol)
         axpy!(-coeff, w, res)
-        norm(res, Inf) < solver.res_norm_cutoff && break
+        norm(res, Inf) < 1 && break
     end
 
     copyto!(dir.vec, sol)
