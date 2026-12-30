@@ -474,15 +474,26 @@ function judge(M, C::Claim, tol = TOL)
             isnan(m) ? (unproved = true) : says(m <= 1, "$name outside")
         end
     elseif claim in (:PrimalIllPosed, :DualIllPosed)
-        # the certificate in the scaled model of the solver: every part relative to the largest entry of z, or of x and s
+        # the certificate in the scaled model of the solver: exact after a change of one row of [G h] or one column of
+        # [c'; A; G], relative to its largest entry in G (of the rows of the cone) or [A; G], or to its own entry of h or c
         (big1, scl) = (v -> isempty(v) ? zero(B) : norm(v, Inf), (v, n) -> isempty(v) ? ones(B, n) : B.(v))
         (cs, bs, hs) = (scl(C.cs, length(c)), scl(C.bs, length(b)), scl(C.hs, length(h)))
-        (x, y, s, z) = (B.(C.x), B.(C.y), B.(C.s), B.(C.z))
+        (x, y, s, z) = (B.(C.x) .* cs, B.(C.y) .* bs, B.(C.s) ./ hs, B.(C.z) .* hs)
+        (c1, A1, b1, G1, h1) = (c ./ cs, (A ./ bs) ./ cs', b ./ bs, (G ./ hs) ./ cs', h ./ hs)
+        or(u, v) = iszero(u) ? abs(v) : u
         f = B(near ? tol.near : 1) * tol.infeas
-        (parts, size) = claim == :PrimalIllPosed ?
-            (max(big1((A' * y + G' * z) ./ cs), abs(dot(b, y) + dot(h, z))), big1(z .* hs)) :
-            (max(big1((A * x) ./ bs), big1((G * x + s) ./ hs), abs(dot(c, x))), min(big1(x .* cs), big1(s ./ hs)))
-        nums[:res] = size > 0 ? parts / (f * size) : Inf
+        change(res, obj, v, sz, own) = minimum(iszero(v[i]) || iszero(sz[i]) ? B(Inf) : max(res / sz[i], obj / max(sz[i], abs(own[i]))) / abs(v[i]) for i in eachindex(v))
+        if claim == :PrimalIllPosed
+            sz = [big1(G1[i, :]) for i in eachindex(h1)]
+            for (k, ix) in zip(M.ks, M.ids)
+                sz[ix] .= k.t == :nn ? or.(sz[ix], h1[ix]) : or(maximum(sz[ix]), big1(h1[ix]))
+            end
+            nums[:res] = change(big1(A1' * y + G1' * z), abs(dot(b1, y) + dot(h1, z)), z, sz, h1) / f
+        else
+            res = max(big1(A1 * x), big1(G1 * x + s))
+            sz = [or(max(big1(A1[:, j]), big1(G1[:, j])), c1[j]) for j in eachindex(c1)]
+            nums[:res] = max(change(res, abs(dot(c1, x)), x, sz, c1), iszero(s) ? B(Inf) : res / big1(s)) / f
+        end
         says(nums[:res] <= SLACK, "ill-posed certificate")
         (ms, mz) = memberships(M.ks, M.ud, M.ids, s, z)
         (nums[:s], nums[:z]) = (ms, mz)
@@ -503,12 +514,8 @@ function judge(M, C::Claim, tol = TOL)
 
     # the claim against the planted answer
     best = hard ? T.right : T.kind == :feas ? (:Optimal,) : T.kind == :infe ? (:PrimalInfeasible, :PrimalInconsistent) : (:DualInfeasible, :DualInconsistent)
-    # an ill-posed claim is judged by its certificate, and is right where the planted answer names IllPosed
-    if claim in (:PrimalIllPosed, :DualIllPosed)
-        isempty(why) || return (:wrong, why, nums)
-        unproved && return (:undecided, ["membership"], nums)
-        return (:IllPosed in best && !near ? :right : :weaker, why, nums)
-    end
+    # an ill-posed claim needs its certificate and a planted answer that names IllPosed
+    claim in (:PrimalIllPosed, :DualIllPosed) && (claim = :IllPosed)
     claims = (:Optimal, :PrimalInfeasible, :DualInfeasible, :IllPosed, :PrimalInconsistent, :DualInconsistent, :NonfiniteData)
     claim in claims || return (:weaker, why, nums)
     hard && claim in T.within && return (isempty(why) ? :undecided : :wrong, why, nums)
