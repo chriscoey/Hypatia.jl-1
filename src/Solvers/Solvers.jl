@@ -491,6 +491,9 @@ function solve(solver::Solver{T}) where {T <: Real}
         solver.status = something(near_status, stop_status)
 
         postprocess(solver)
+        if !solver.has_result && !in(solver.status, check_near_statuses)
+            solver.status = NumericalFailure # nothing proves the status
+        end
     end
 
     solver.solve_time = time() - solver.solve_time
@@ -807,18 +810,21 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         end
     end
 
+    # the certificates are only tested if tau is small
+    tau <= near_factor * max(solver.tol_tau_infeas, solver.tol_illposed) || return nothing
+
     (; c, A, b, G, h) = solver.model
     (; x, z, s) = solver.point
     y = certificate_y(solver)
-    x_res = mul!(mul!(zero(c), G', z), A', y, true, true)
     cert_obj_t = -dot(b, y) - dot(h, z)
+    cert_x_res() = mul!(mul!(zero(c), G', z), A', y, true, true)
     yz_res = max(m.y_norm_res_t, m.z_norm_res_t)
 
     # check primal or dual infeasibility
     if tau <= near_factor * solver.tol_tau_infeas
         tol = near_factor * solver.tol_infeas
 
-        if (cert_obj_t > eps(T)) && (norm(x_res, Inf) <= tol * cert_obj_t)
+        if (cert_obj_t > eps(T)) && (norm(cert_x_res(), Inf) <= tol * cert_obj_t)
             return (near ? NearPrimalInfeasible : PrimalInfeasible)
         end
 
@@ -843,8 +849,8 @@ function convergence_status(solver::Solver{T}; near::Bool = false) where {T <: R
         # the size of its row, and of h relative to the larger of that and |h|, by at most the
         # residual divided by the sum of these sizes * |z|. A zero row of G does not change. The
         # strict inequality excludes z = 0
-        if norm(x_res, Inf) < tol * dot(z_sizes, abs_z) < Inf &&
-           abs(cert_obj_t) < tol * dot(max.(z_sizes, abs.(h)), abs_z) < Inf
+        if abs(cert_obj_t) < tol * dot(max.(z_sizes, abs.(h)), abs_z) < Inf &&
+           norm(cert_x_res(), Inf) < tol * dot(z_sizes, abs_z) < Inf
             return (near ? NearPrimalIllPosed : PrimalIllPosed)
         end
 

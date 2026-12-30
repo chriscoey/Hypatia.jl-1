@@ -1247,14 +1247,22 @@ end
         # initial x overflows, but not the initial z, which is a certificate
         T = Float64
         v = floatmax(T) / 2
-        cones = Cone{T}[Cones.EpiNormEucl{T}(2)]
-        (A, G) = (zeros(T, 0, 1), T[0; 1 // 64;;])
-        model = Hypatia.Models.Model{T}(T[1], A, T[], G, [-v, v], cones)
-        solver = Solvers.Solver{T}(; verbose = false, rescale = false)
-        Solvers.load(solver, model)
-        Solvers.solve(solver)
-        @test Solvers.get_status(solver) == Solvers.NumericalFailure
-        @test !Solvers.has_result(solver)
+        (soc, nn) = (Cones.EpiNormEucl{T}(2), Cones.Nonnegative{T}(2))
+        (no_A, G) = (zeros(T, 0, 1), T[0; 1 // 64;;])
+        for (A, b, G, h, cone) in (
+            (no_A, T[], G, [-v, v], soc),
+            # an equality with a very small coefficient, and the initial point is not finite
+            (T[1 // 64;;], T[0], G, [-2e307, 1e307], nn),
+            # no variables, and the objective value of the initial z overflows
+            (zeros(T, 0, 0), T[], zeros(T, 2, 0), [-1e308, -1e308], nn),
+        )
+            model = Hypatia.Models.Model{T}(ones(T, size(G, 2)), A, b, G, h, Cone{T}[cone])
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            @test Solvers.get_status(solver) == Solvers.NumericalFailure
+            @test !Solvers.has_result(solver)
+        end
     end
 
     @testset "sizes of rows and columns, $T" for T in all_reals
