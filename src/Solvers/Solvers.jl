@@ -100,7 +100,7 @@ abstract type SystemSolver{T <: Real} end
     primal_obj::T
     dual_obj::T
     worst_norm_res::T # largest residual
-    x_feas::T # residuals relative to the magnitudes of c, b, h and G x
+    x_feas::T # residuals relative to the magnitudes of c, b and h
     y_feas::T
     z_feas::T
 end
@@ -131,10 +131,7 @@ needed.
     and then `p` and `d` are as close to the optimal value of the nearby model.
   - `tol_abs_opt`: absolute tolerance for this difference, which is `abs_gap` in the
     iteration log; default `eps(T)^(1.5 p)`.
-  - `tol_feas`: primal and dual feasibility tolerance, for the residuals relative to one
-    plus the largest absolute value in `b`, `h` or `c` of the rescaled and preprocessed
-    model; in a row of `G x + s = h`, the absolute value of `G x` at the initial point
-    replaces that of `h` if it is larger; default `eps(T)^p`.
+  - `tol_feas`: primal and dual feasibility tolerance; default `eps(T)^p`.
   - `tol_infeas`: tolerance for detecting primal or dual infeasibility; default
     `eps(T)^(1.5 p)`.
   - `tol_tau_infeas`: infeasibility is only detected when the homogenizing
@@ -611,13 +608,6 @@ function setup_point(solver::Solver{T}, is_loaded::Bool) where {T <: Real}
     end
 
     point = solver.point = Point(solver.model)
-    # move x to the nearest point with A x = b, because every step keeps this. Without preprocessing,
-    # an iterative method does it, only to its tolerance
-    (; A, b) = solver.model
-    if !isempty(b)
-        r = mul!(copy(b), A, init_x, -1, true)
-        init_x += least_norm(solver.Ap_fact, A, r)
-    end
     point.x .= init_x
     point.y .= init_y
     point.z .= init_z
@@ -675,14 +665,8 @@ end
 # return the status
 function run_iterations(solver::Solver{T}) where {T <: Real}
     (; model, stepper, point) = solver
-    # the residuals are relative to the magnitudes of c, b and h. The initial x satisfies A x = b,
-    # so with a large b the rows with a large entry of G x start far from h, and each of them is
-    # relative to that entry
-    (x_scale, y_scale, z_scale) =
-        map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
-    z_scales = mul!(zero(model.h), model.G, point.x)
-    @. z_scales = min(z_scale, inv(1 + abs(z_scales)))
-    feas_scales = (x_scale, y_scale, z_scales)
+    # the residuals are relative to the magnitudes of c, b and h
+    feas_scales = map(v -> inv(1 + norm(v, Inf)), (model.c, model.b, model.h))
     prev = nothing
     num_slow = 0 # consecutive slow iterations
 
@@ -728,9 +712,9 @@ function calc_mu(solver::Solver{T}) where {T <: Real}
 end
 
 # update the residuals and measures of the current iterate
-function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
+function calc_measures(solver::Solver{T}, feas_scales::NTuple{3, T}) where {T <: Real}
     (; model, point, x_residual, y_residual, z_residual) = solver
-    (x_scale, y_scale, z_scales) = feas_scales
+    (x_scale, y_scale, z_scale) = feas_scales
     tau = point.tau[]
 
     # x_residual = -A'*y - G'*z - c*tau
@@ -752,8 +736,6 @@ function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
     z_norm_res_t = norm(z_residual, Inf)
     @. z_residual -= model.h * tau
     z_norm_res = norm(z_residual, Inf) / tau
-    z_feas =
-        maximum(((r, v),) -> abs(r) * v, zip(z_residual, z_scales); init = zero(T)) / tau
 
     # tau_residual = c'*x + b'*y + h'*z + kap
     primal_obj_t = dot(model.c, point.x)
@@ -782,7 +764,7 @@ function calc_measures(solver::Solver{T}, feas_scales::Tuple) where {T <: Real}
         worst_norm_res = max(x_norm_res, y_norm_res, z_norm_res),
         x_feas = x_norm_res * x_scale,
         y_feas = y_norm_res * y_scale,
-        z_feas,
+        z_feas = z_norm_res * z_scale,
     )
     solver.measures = measures
     return measures

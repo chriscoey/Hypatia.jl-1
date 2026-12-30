@@ -79,7 +79,6 @@ function apply_lhs_k(
 end
 
 include("blocks.jl")
-include("nullspace.jl")
 include("qrchol.jl")
 
 # these eliminate tau too, with methods of solve_subsystem3 that solve for x, y, z, and possibly s,
