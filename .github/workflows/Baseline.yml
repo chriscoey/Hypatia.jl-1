@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+        part: [17, 21, 22]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -32,7 +32,10 @@ jobs:
           python3 -I scratch/baseline/fetch.py sdplib-src/data /tmp/models ${{ matrix.part }} 24
       - run: |
           nproc; free -g; lscpu | grep 'Model name'
-          python3 -I scratch/baseline/drive.py /tmp/models rows/part${{ matrix.part }}.tsv /tmp/env-h /tmp/env-o ${{ matrix.part }} 24
+          # a limit on memory, so that a solve that runs out is stopped and not the runner
+          sudo systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) \
+            env HOME="$HOME" PATH="$PATH" OPENBLAS_NUM_THREADS=1 JULIA_NUM_THREADS=1 OPENBLAS_CORETYPE=Haswell \
+            python3 -I scratch/baseline/drive.py /tmp/models rows/part${{ matrix.part }}.tsv /tmp/env-h /tmp/env-o ${{ matrix.part }} 24
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "rows-${{ matrix.part }}", path: rows}
