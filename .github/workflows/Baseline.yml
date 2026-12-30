@@ -1,0 +1,38 @@
+name: Solver comparison
+on:
+  push:
+    branches: ['scratch/ci-baseline']
+env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell}
+permissions: {actions: write, contents: read}
+jobs:
+  solve:
+    name: part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with: {repository: jump-dev/Hypatia.jl, ref: d69ff269, path: hypatia-src}
+      - uses: actions/checkout@v7
+        with: {repository: vsdp/SDPLIB, ref: fa11b45c1d8c896a6abad2648d5dad46d8ecefaa, path: sdplib-src}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1.13'}
+      - uses: julia-actions/cache@v3
+        with: {include-matrix: 'false'}
+      - name: environments
+        run: |
+          julia --project=/tmp/env-h -e 'using Pkg; Pkg.develop(path="hypatia-src"); Pkg.add([PackageSpec(name="JuMP", version="1.33.0"), PackageSpec(name="MathOptInterface", version="1.56.1"), PackageSpec(name="OrderedCollections", version="1.8.2")]); Pkg.precompile(); Pkg.status()'
+          julia --project=/tmp/env-o -e 'using Pkg; Pkg.add([PackageSpec(name="JuMP", version="1.33.0"), PackageSpec(name="MathOptInterface", version="1.56.1"), PackageSpec(name="OrderedCollections", version="1.8.2"), PackageSpec(name="Clarabel", version="0.11.1"), PackageSpec(name="ECOS", version="1.2.0")]); Pkg.precompile(); Pkg.status()'
+      - run: |
+          mkdir -p /tmp/models rows
+          python3 -I scratch/baseline/fetch.py sdplib-src/data /tmp/models ${{ matrix.part }} 24
+      - run: |
+          nproc; free -g; lscpu | grep 'Model name'
+          python3 -I scratch/baseline/drive.py /tmp/models rows/part${{ matrix.part }}.tsv /tmp/env-h /tmp/env-o ${{ matrix.part }} 24
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "rows-${{ matrix.part }}", path: rows}
