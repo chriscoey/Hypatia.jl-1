@@ -340,7 +340,7 @@ function solve_dual_form(
         solve_s_k(sol, rhs, syssolver.rhs_sub.z_views[k], k, cone_k)
     end
 
-    if !isempty(U2)
+    for _ in 1:(isempty(U2) ? 0 : 2)
         v = ldiv!(syssolver.fact, U2' * (-rhs.z - s))
         # change s by a product with v. If we computed it from the new z, then the rounding error of
         # z would be multiplied by large Hessians or their inverses
