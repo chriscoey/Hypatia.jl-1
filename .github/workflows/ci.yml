@@ -1,70 +1,29 @@
-name: CI
+name: Rate
 on:
   push:
-    branches: [master]
-  pull_request:
-    types: [opened, synchronize, reopened]
-# needed to allow julia-actions/cache to delete old caches that it has created
+    branches: [scratch/ci-ns-5-rate]
 permissions:
-  actions: write
   contents: read
 jobs:
-  test:
-    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }} - ${{ matrix.test_files }}
-    runs-on: ${{ matrix.os }}
+  rate:
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - version: '1'
-            os: ubuntu-latest
-            arch: x64
-            test_files: 'cone'
-          - version: '1'
-            os: ubuntu-latest
-            arch: x64
-            test_files: 'polyutils;native'
-          - version: '1'
-            os: ubuntu-latest
-            arch: x64
-            test_files: 'moi'
-          # Julia 1.10 is for compatibility, so it skips the cone tests
-          - version: '1.10'
-            os: ubuntu-latest
-            arch: x64
-            test_files: 'polyutils;native'
-          - version: '1.10'
-            os: ubuntu-latest
-            arch: x64
-            test_files: 'moi'
+        version: ['1.10', '1']
+        copy: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
-          arch: ${{ matrix.arch }}
-      - uses: julia-actions/cache@v3
-      - uses: julia-actions/julia-buildpkg@v1
-      - uses: julia-actions/julia-runtest@v1
-        env:
-          HYPATIA_TEST_FILES: ${{ matrix.test_files }}
-      - uses: julia-actions/julia-processcoverage@v1
-      - uses: codecov/codecov-action@v7
-        with:
-          files: lcov.info
-          token: ${{ secrets.CODECOV_TOKEN }}
-  test-nogpl:
-    # Julia built with USE_GPL_LIBS=0 (no UMFPACK, CHOLMOD, or SPQR). juliaup
-    # only provides this variant for nightly channels.
-    name: Julia nightly+nogpl - ubuntu-latest - x64 - ${{ github.event_name }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: julia-actions/install-juliaup@v3
-        with:
-          channel: 'nightly+nogpl'
-      - name: Check that GPL libs are disabled
-        run: julia -e '@assert !Base.USE_GPL_LIBS'
-      - uses: julia-actions/cache@v3
-      - uses: julia-actions/julia-buildpkg@v1
-      - uses: julia-actions/julia-runtest@v1
+      - run: |
+          grep -m1 "model name" /proc/cpuinfo
+          for v in 56c0cb66 4f392833 7f1f4cbd; do
+            git worktree add -q ../$v $v
+            mkdir ../env-$v
+            julia --project=../env-$v -e "using Pkg; Pkg.develop(path = \"../$v\"); Pkg.add([\"DynamicPolynomials\", \"SparseArrays\", \"Test\"])" > /dev/null 2>&1
+            julia --project=../env-$v rate.jl ${{ matrix.copy }} 100
+          done
