@@ -311,6 +311,7 @@ function update_lhs_fact(
         mul!(lhs, arr_k', prod_k, true, true)
     end
 
+    is_dual && (lhs[diagind(lhs)] .*= 1 + dim * eps(T))
     # TODO try equilibration, iterative refinement etc like posvx/sysvx
     solver.time_upfact += @elapsed syssolver.fact =
         posdef_fact_copy!(syssolver.lhs_sub_fact, syssolver.lhs_sub)
