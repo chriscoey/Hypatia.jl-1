@@ -408,19 +408,6 @@ end
 
 # M: the model (c, A, b, G, h, ks, ud, ids, truth). Returns (outcome, reasons, numbers) with outcome
 #   :right, :wrong, :weaker (nothing wrong is claimed, but less than possible) or :undecided
-# the least-norm solution of A x = b and the projection of c onto the span of the rows of A
-function shifts(A, b, c)
-    x0 = zero(c); Pc = zero(c); Q = Vector{B}[]; rhs = B[]
-    for i in axes(A, 1) # Gram-Schmidt, twice
-        (q, d, n) = (A[i, :], b[i], norm(A[i, :]))
-        for _ in 1:2, (u, e) in zip(Q, rhs); w = dot(u, q); q -= w * u; d -= w * e; end
-        norm(q) > 1e-10 * n || continue
-        push!(rhs, d / norm(q)); push!(Q, q / norm(q))
-    end
-    for (u, e) in zip(Q, rhs); x0 += e * u; Pc += dot(u, c) * u; end
-    return x0, Pc
-end
-
 function judge(M, C::Claim, tol = TOL)
     (c, A, b, G, h) = (B.(M.c), B.(M.A), B.(M.b), B.(M.G), B.(M.h))
     (T, st) = (M.truth, string(C.status))
@@ -488,26 +475,20 @@ function judge(M, C::Claim, tol = TOL)
         end
     elseif claim in (:PrimalIllPosed, :DualIllPosed)
         # the certificate in the scaled model of the solver: exact after a change of each entry of [G h] or [c'; A; G],
-        # relative to the largest entry of G in its row (or the rows of the cone) or of [A; G] in its column, or to its own
-        # entry of h or c. The solver can add the solution x0 of A x = b to x, and y0 with A'y0 = -c to y, so without them too
+        # relative to the largest entry of G in its row or of [A; G] in its column, for h and c also to its own size.
+        # The result is a direction, so the constant terms of the equalities are not in x and y
         (big1, scl) = (v -> isempty(v) ? zero(B) : norm(v, Inf), (v, n) -> isempty(v) ? ones(B, n) : B.(v))
         (cs, bs, hs) = (scl(C.cs, length(c)), scl(C.bs, length(b)), scl(C.hs, length(h)))
         (x, y, s, z) = (B.(C.x) .* cs, B.(C.y) .* bs, B.(C.s) ./ hs, B.(C.z) .* hs)
         (c1, A1, b1, G1, h1) = (c ./ cs, (A ./ bs) ./ cs', b ./ bs, (G ./ hs) ./ cs', h ./ hs)
-        or(u, v) = iszero(u) ? abs(v) : u
         f = B(near ? tol.near : 1) * tol.infeas
-        (x0, Pc) = shifts(A1, b1, c1)
-        change(res, obj, size, v, sz, own) = (e = dot(max.(sz, abs.(own)), abs.(v)); iszero(size) || iszero(e) ? B(Inf) : max(res / size, obj / e))
+        change(res, obj, v, sz, own) = (d = dot(sz, abs.(v)); iszero(d) ? B(Inf) : max(res / d, obj / dot(max.(sz, abs.(own)), abs.(v))))
         if claim == :PrimalIllPosed
             sz = [big1(G1[i, :]) for i in eachindex(h1)]
-            for (k, ix) in zip(M.ks, M.ids)
-                sz[ix] .= k.t == :nn ? or.(sz[ix], h1[ix]) : or(maximum(sz[ix]), big1(h1[ix]))
-            end
-            (r, obj) = (A1' * y + G1' * z, dot(b1, y) + dot(h1, z))
-            nums[:res] = minimum(change(big1(r + q), abs(obj + o), dot(sz, abs.(z)), z, sz, h1) for (q, o) in ((zero(Pc), 0), (Pc, dot(x0, c1)))) / f
+            nums[:res] = change(big1(A1' * y + G1' * z), abs(dot(b1, y) + dot(h1, z)), z, sz, h1) / f
         else
-            sz = [or(max(big1(A1[:, j]), big1(G1[:, j])), c1[j]) for j in eachindex(c1)]
-            nums[:res] = minimum(change(max(big1(A1 * v), big1(G1 * v + s)), abs(dot(c1, v)), big1(s), v, sz, c1) for v in (x, x - x0)) / f
+            sz = [max(big1(A1[:, j]), big1(G1[:, j])) for j in eachindex(c1)]
+            nums[:res] = change(max(big1(A1 * x), big1(G1 * x + s)), abs(dot(c1, x)), x, sz, c1) / f
         end
         says(nums[:res] <= SLACK, "ill-posed certificate")
         (ms, mz) = memberships(M.ks, M.ud, M.ids, s, z)
