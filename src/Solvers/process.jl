@@ -94,13 +94,44 @@ max_abs(M::Diagonal, ::Int, minval::Real) = max.(abs_float.(M.diag), minval)
 # float first since abs(typemin(Int)) is negative
 abs_float(x::Real) = abs(float(x))
 
-# largest absolute values in the columns of [A; G] and in the rows of G. Nothing if A or G is a
-# linear operator, whose entries are not known
+# largest absolute values in the columns of [A; G], in the rows of A and in the rows of G. Nothing
+# if A or G is a linear operator, whose entries are not known
 function data_sizes(model::Models.Model{T}) where {T <: Real}
     (; A, G) = model
     (A isa AbstractMatrix && G isa AbstractMatrix) || return nothing
     x_sizes = max.(max_abs(A, 1, zero(T)), max_abs(G, 1, zero(T)))
-    return (x_sizes, max_abs(G, 2, zero(T)))
+    return (x_sizes, max_abs(A, 2, zero(T)), max_abs(G, 2, zero(T)))
+end
+
+# whether res = M * v + u becomes zero after a change of each entry of M by at most tol times
+# w[i, j], the smaller of the largest absolute values row_sizes[i] in its row and col_sizes[j] in
+# its column. A row or column of zeros does not count, and if both are zero, w[i, j] is the largest
+# size. Proof: with the sum d[i] of w[i, j] * |v[j]| over j, a change of M[i, j] by
+# -sign(v[j]) * w[i, j] * res[i] / d[i] adds -res[i] to entry i of M * v, and it is at most
+# tol * w[i, j] if |res[i]| <= tol * d[i]
+function is_zero_nearby(
+    res,
+    row_sizes,
+    col_sizes,
+    v::AbstractVector{T},
+    tol::T,
+) where {T <: Real}
+    max_size = max(maximum(row_sizes; init = zero(T)), maximum(col_sizes; init = zero(T)))
+    row_sizes = ifelse.(iszero.(row_sizes), max_size, row_sizes)
+    col_sizes = ifelse.(iszero.(col_sizes), max_size, col_sizes)
+
+    # with sorted col_sizes, the first k - 1 terms of d[i] have w[i, j] = col_sizes[j], and the
+    # others have w[i, j] = row_sizes[i]
+    order = sortperm(col_sizes)
+    col_sizes = col_sizes[order]
+    abs_v = abs.(v[order])
+    first_sums = cumsum(vcat(zero(T), col_sizes .* abs_v))
+    last_sums = reverse(cumsum(vcat(zero(T), reverse(abs_v))))
+    return all(zip(res, row_sizes)) do (res_i, row_size)
+        k = searchsortedfirst(col_sizes, row_size)
+        # a limit that overflows would allow any residual
+        return abs(res_i) <= tol * (first_sums[k] + row_size * last_sums[k]) < Inf
+    end
 end
 
 # rescale the rows and columns of the conic data to get an equivalent conic problem
