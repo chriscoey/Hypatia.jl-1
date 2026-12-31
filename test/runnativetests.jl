@@ -922,8 +922,12 @@ end
     end
 
     @testset "refinement for each kind of equation, $T" for T in all_reals
-        function solve_spoiled(spoil!, model; opts...)
-            perturb!(sol, is_refinement) = (is_refinement || spoil!(sol); sol)
+        # the solutions and the corrections for the refinement are changed by the two functions
+        function solve_spoiled(spoil!, model; spoil_correction! = identity, opts...)
+            function perturb!(sol, is_refinement)
+                (is_refinement ? spoil_correction! : spoil!)(sol)
+                return sol
+            end
             syssolver =
                 InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), perturb!)
             options = (; default_options..., opts..., syssolver, rescale = false)
@@ -969,10 +973,24 @@ end
             @test Solvers.get_status(solver) == Solvers.Optimal
         end
 
-        # minimize x subject to x >= 1, with iterates that have no residuals and a tolerance of zero
+        # minimize x subject to x >= 1. The error of x leaves no residual for the cone, and the
+        # correction has a tiny one
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1;;], T[-1], cones)
+        spoil_correction!(sol) = (sol.s .+= eps(T) / 1024)
+        solver = solve_spoiled(model; spoil_correction!, iter_limit = 1) do sol
+            return sol.x .+= inv(T(1024))
+        end
+        @test norm(solver.z_residual, Inf) <= 10 * eps(T)
+
+        # tolerances of zero, with iterates that have no residuals
         solver = solve_spoiled(identity, model; tol_feas = 0)
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        # and with y and the gap equal to zero
+        (c, A, b, G) = (zeros(T, 2), T[1 1; 1 -1], T[1, 1], zeros(T, 0, 2))
+        model = Hypatia.Models.Model{T}(c, A, b, G, T[], Cone{T}[])
+        solver =
+            solve_spoiled(identity, model; tol_feas = 0, tol_rel_opt = 0, tol_abs_opt = 0)
         @test Solvers.get_status(solver) == Solvers.Optimal
     end
 

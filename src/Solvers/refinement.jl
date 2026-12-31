@@ -76,45 +76,45 @@ function update_max_res(solver::Solver{T}, feas_scales::NTuple{3, T}) where {T <
     factor = max_res_factor(T)
 
     # the residuals of the iterate are divided by tau for the feasibility, and their products
-    # with x, y and z are divided by tau for the gap
-    max_feas = factor * tau * max(m.x_feas, m.y_feas, m.z_feas, solver.tol_feas)
-    max_gap = factor * tau * max(m.gap_t, max_gap_t(solver))
+    # with x, y and z are divided by tau for the gap. The tolerances can be zero, but no residual
+    # needs to be below the rounding errors
+    max_feas = factor * tau * max(m.x_feas, m.y_feas, m.z_feas, solver.tol_feas, eps(T))
+    gap_t = max(m.gap_t, max_gap_t(solver), eps(T) * tau)
+    max_gap = factor * tau * gap_t
     @. max_res.x = min(max_feas / x_scale, max_gap / abs(point.x))
     @. max_res.y = min(max_feas / y_scale, max_gap / abs(point.y))
     @. max_res.z = min(max_feas / z_scale, max_gap / abs(point.z))
-    max_res.tau[] = factor * max(m.tau_feas, max_gap_t(solver))
+    max_res.tau[] = factor * max(m.tau_feas, gap_t)
     max_res.kap[] = factor * solver.mu / tau
     return
 end
 
-# update the largest size of the residuals of a cone so that the largest one relative to it is
-# the change of the proximity divided by max_res_factor
-function update_max_res_k(
+# largest size of a residual of the equation of a cone, given its direction. A residual of zero
+# has none, so use the dual point
+function max_res_k(
     cone_k::Cones.Cone{T},
-    k::Int,
-    max_res::Point{T},
-    res::Point{T},
+    res_k::AbstractVector{T},
+    dual_k::AbstractVector{T},
     mu::T,
 ) where {T <: Real}
-    (max_res_k, res_k) = (max_res.s_views[k], res.s_views[k])
-    Cones.inv_hess_prod!(max_res_k, res_k, cone_k)
-    prox_change = sqrt(abs(dot(max_res_k, res_k)) / mu)
-    fill!(max_res_k, max_res_factor(T) * norm(res_k, Inf) / max(prox_change, floatmin(T)))
-    return
+    (; vec1, vec2) = cone_k
+    vec1 .= (iszero(res_k) ? dual_k : res_k)
+    vec1 ./= norm(vec1, Inf)
+    # the product is with inv(mu * H), since the cone is loaded with the point divided by sqrt(mu)
+    Cones.inv_hess_prod!(vec2, vec1, cone_k)
+    return max_res_factor(T) * sqrt(mu) / sqrt(abs(dot(vec1, vec2)))
 end
 
 # calculate the residual for the direction relative to max_res, and return its norm
 function update_residual(stepper::Stepper{T}, solver::Solver{T}) where {T <: Real}
     (; rhs, temp) = stepper
     (; res) = stepper.refinement
-    (; max_res) = solver
+    (; max_res, point, mu) = solver
     apply_lhs(stepper, solver)
     @. temp.vec = rhs.vec - temp.vec
     for (k, cone_k) in enumerate(solver.model.cones)
-        update_max_res_k(cone_k, k, max_res, temp, solver.mu)
+        max_res.s_views[k] .= max_res_k(cone_k, temp.s_views[k], point.dual_views[k], mu)
     end
-    # the tolerances can be zero, and so can all residuals of a cone
-    @. max_res.vec = max(max_res.vec, floatmin(T))
     @. res = temp.vec / max_res.vec
     return norm(res, Inf)
 end
