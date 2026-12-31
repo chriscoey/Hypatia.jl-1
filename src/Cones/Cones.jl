@@ -282,11 +282,18 @@ function _add2(s::T, c::T, a::T, r::T = zero(T)) where {T <: Real}
     return _two_sum(s, c + (err + r))
 end
 
-# init + Σ f(x) over xs, compensated, for sums of many large, nearly equal terms
+# init + Σ f(x) over xs, compensated, for sums of many large, nearly equal terms: c collects
+# the rounding errors of s, at most eps max |s| / 2 each, and is added to s every 32 terms, so
+# |c| stays below 17 eps max |s| and n terms leave an error of at most 5 n eps² max |s| before
+# the last rounding
 function _add2_sum(f::F, init::T, xs) where {F, T <: Real}
     (s, c) = (init, zero(T))
-    @inbounds for x in xs
-        (s, c) = _add2(s, c, f(x))
+    @inbounds for (i, x) in enumerate(xs)
+        (s, err) = _two_sum(s, f(x))
+        c += err
+        if i % 32 == 0
+            (s, c) = _two_sum(s, c)
+        end
     end
     return s + c
 end
