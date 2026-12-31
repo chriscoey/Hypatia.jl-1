@@ -183,7 +183,7 @@ end
             cones = [Cones.Nonnegative{T}(1)]
             solver.model =
                 Hypatia.Models.Model{T}(T[0], zeros(T, 0, 1), T[], G, T[0], cones)
-            Hypatia.Models.convert_operators!(solver.model, false)
+            Hypatia.Models.convert_matrices!(solver.model, false)
             @test Solvers.rescale_data(solver)
             @test solver.c_scale == solver.h_scale == T[1e20]
         end
@@ -516,18 +516,38 @@ end
         end
     end
 
-    @testset "NaN or infinite entries of banded matrices, $T" for T in all_reals
-        for x in T[2, NaN, Inf], (i, j) in ((1, 1), (1, 2), (3, 3))
+    @testset "types of A and G, $T" for T in all_reals
+        # a solve works with a Matrix{T}, or with a SparseMatrixCSC{T, Int} without stored zeros
+        cones = Cone{T}[Cones.Nonnegative{T}(3)]
+        for x in T[2, 0, NaN, Inf], (i, j) in ((1, 1), (1, 2), (3, 3))
             M = T[1 2 0; 2 3 4; 0 4 5]
             M[i, j] = M[j, i] = x
-            for banded in (
+            M_sp = sparse(M)
+            wrappers = (identity, adjoint, Symmetric, UpperTriangular, M -> view(M, :, 1:3))
+            banded = (
                 Diagonal(M),
                 Bidiagonal(M, :U),
                 Bidiagonal(M, :L),
                 Tridiagonal(M),
                 SymTridiagonal(diag(M), diag(M, 1)),
             )
-                @test Hypatia.Models.all_finite(banded) == all(isfinite, Matrix(banded))
+            for (matrices, type) in (
+                    ((big.(M), (f(M) for f in wrappers)...), Matrix{T}),
+                    ((big.(M_sp), (f(M_sp) for f in wrappers)...), SparseMatrixCSC{T, Int}),
+                    ((SparseMatrixCSC{T, Int32}(M_sp), banded...), SparseMatrixCSC{T, Int}),
+                    ((x * I,), SparseMatrixCSC{T, Int}),
+                ),
+                G in matrices
+
+                (c, A, h) = (ones(T, 3), zeros(T, 0, 3), ones(T, 3))
+                model = Hypatia.Models.Model{T}(c, A, T[], G, h, cones)
+                Hypatia.Models.convert_matrices!(model, false)
+                Hypatia.Models.convert_entries!(model)
+                @test model.G isa type
+                @test isequal(Matrix(model.G), Matrix{T}(G isa UniformScaling ? G(3) : G))
+                @test !issparse(model.G) || nnz(model.G) == count(!iszero, model.G)
+                names = Hypatia.Models.nonfinite_data(model)
+                @test (names == (:G,)) == any(!isfinite, model.G)
             end
         end
     end
@@ -2121,8 +2141,13 @@ end
         G = sparse(-one(T) * I, n, n)
         for A in (spzeros(T, 0, n), sparse(ones(T, 1, n)))
             # the type of the data does not matter
-            for G2 in (G, Matrix(G), -I, Symmetric(G), G'), A2 in (A, Matrix(A))
-                @test used_syssolver(get_model(A2, G2)) isa (has_sparse ? Sparse : Dense)
+            G_op = LinearMaps.LinearMap(Matrix(G))
+            for G2 in (G, Matrix(G), -I, Symmetric(G), G', UpperTriangular(G), G_op),
+                A2 in (A, Matrix(A)),
+                rescale in (false, true)
+
+                syssolver = used_syssolver(get_model(A2, G2); rescale)
+                @test syssolver isa (has_sparse ? Sparse : Dense)
             end
             # each option is used, also if the system solver has to be another one for it
             model = get_model(A, G)
@@ -2131,7 +2156,12 @@ end
             for (options, S) in (
                 ((; reduce = true), Dense),
                 ((; use_dense_model = true), Dense),
-                ((; reduce = false, use_dense_model = false), has_sparse ? Sparse : Dense),
+                ((; reduce = false), has_sparse ? Sparse : Dense),
+                # without equalities, G stays sparse and the matrix of the dual form is empty
+                (
+                    (; use_dense_model = false),
+                    has_sparse && size(A, 1) == 1 ? Sparse : Dense,
+                ),
                 ((; preprocess = false), has_sparse ? Sparse : SymIndefDense),
                 ((; preprocess = false, use_dense_model = true), SymIndefDense),
             )
@@ -2153,9 +2183,11 @@ end
         @test solver.config.syssolver isa Dense
         @test isnothing(solver.syssolver)
 
-        # a linear operator is converted to a dense matrix
-        G_op = LinearMaps.LinearMap(Matrix(G))
-        @test used_syssolver(get_model(spzeros(T, 0, n), G_op)) isa Dense
+        # entries that are zero as numbers of type T do not count
+        for (x, S) in ((big"1e-400", has_sparse ? Sparse : Dense), (big"1e-6", Dense))
+            G_wide = BigFloat[i == j ? -1 : x for i in 1:n, j in 1:n]
+            @test used_syssolver(get_model(spzeros(T, 0, n), G_wide)) isa S
+        end
     end
 
     if Hypatia.USE_GPL_LIBS
@@ -2168,25 +2200,53 @@ end
             arrow = sparse([1:n; fill(k, n)], [1:n; 1:n], 1.0)
             @test Hypatia.fact_ops(cache, sparse(tril(arrow + arrow'))) == 4 * (n - 1) + 1
 
+            # the system solver used for a model. The choice is made in the setup
+            function get_syssolver(model; options...)
+                solver = Solvers.Solver{T}(; default_options..., iter_limit = 0, options...)
+                Solvers.load(solver, model)
+                Solvers.solve(solver)
+                return solver.config.syssolver
+            end
+            (Dense, Sparse) =
+                (Solvers.QRCholDenseSystemSolver{T}, Solvers.SymIndefSparseSystemSolver{T})
+
             # the lower bound for G = [-I; 0] with n columns, for a cone with a dense inverse Hessian
             # and an orthant. Either part of the bound can be larger
-            for (n, d, q, S) in (
-                (100, 2, 500, Solvers.SymIndefSparseSystemSolver{T}),
-                (100, 22, 100, Solvers.QRCholDenseSystemSolver{T}),
-            )
+            for (n, d, q, S) in ((100, 2, 500, Sparse), (100, 22, 100, Dense))
                 (A, G) = (spzeros(T, 0, n), sparse(1:n, 1:n, -one(T), q, n))
                 cones = Cone{T}[Cones.EpiNormEucl{T}(d), Cones.Nonnegative{T}(q - d)]
                 model = Hypatia.Models.Model{T}(ones(T, n), A, T[], G, ones(T, q), cones)
                 cone_nz = d * (d + 1) / 2
-                bounds = ((2n + cone_nz + (q - d))^2 / (n + q), cone_nz^2 / d + (q - d))
+                bounds = ((2n + cone_nz + (q - d))^2 / (n + q), sum(abs2, 1:d) + (q - d))
                 @test (bounds[1] > bounds[2]) == (d == 2)
                 @test Solvers.min_factor_ops(model) ≈ maximum(bounds)
                 block_solver = Solvers.SymIndefSparseSystemSolver{T}().block_solver
                 Solvers.load(block_solver, Solvers.block_system(Solvers.SymIndef(), model))
                 @test Hypatia.fact_ops(cache, block_solver.lhs) >= maximum(bounds)
-                solver = Solvers.Solver{T}(; default_options...)
-                Solvers.load(solver, model)
-                @test Solvers.choose_syssolver(solver) isa S
+                @test get_syssolver(model) isa S
+            end
+
+            # the number of operations is that of the dense system solver used otherwise
+            n = 100
+            cones = Cone{T}[Cones.EpiNormEucl{T}(22), Cones.Nonnegative{T}(n - 22)]
+            for p in (0, 1),
+                (options, S) in (
+                    ((;), Dense),
+                    # the matrix has side p + 2n
+                    ((; preprocess = false), Sparse),
+                    # with equalities, the matrix has side n - p, and otherwise q - n = 0
+                    ((; reduce = false), p == 1 ? Sparse : Dense),
+                )
+
+                model = Hypatia.Models.Model{T}(
+                    ones(n),
+                    ones(p, n),
+                    ones(p),
+                    -I,
+                    ones(n),
+                    cones,
+                )
+                @test get_syssolver(model; options...) isa S
             end
 
             # the inverse Hessian of this cone is dense only in the first column and row
@@ -2194,9 +2254,8 @@ end
             G = sparse(2:(n + 1), 1:n, -one(T), n + 1, n)
             cones = Cone{T}[Cones.EpiRelEntropy{T}(n + 1)]
             (A, h) = (spzeros(T, 0, n), ones(T, n + 1))
-            solver = Solvers.Solver{T}(; default_options...)
-            Solvers.load(solver, Hypatia.Models.Model{T}(ones(T, n), A, T[], G, h, cones))
-            @test Solvers.choose_syssolver(solver) isa Solvers.SymIndefSparseSystemSolver{T}
+            model = Hypatia.Models.Model{T}(ones(T, n), A, T[], G, h, cones)
+            @test get_syssolver(model) isa Sparse
         end
     end
 

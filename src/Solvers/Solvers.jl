@@ -426,14 +426,17 @@ function check_options(solver::Solver{T}) where {T <: Real}
     return
 end
 
-# choose the options that are `nothing`, and check that linear operators in the data can be used
-# with the options
-function resolve_options(solver::Solver{T}) where {T <: Real}
-    syssolver = @something(solver.syssolver, choose_syssolver(solver))
+# choose the options that are `nothing` from the system solver
+function resolve_options(solver::Solver{T}, syssolver::SystemSolver{T}) where {T <: Real}
     reduce = something(solver.reduce, syssolver isa QRCholSystemSolver{T})
     use_dense_model =
         something(solver.use_dense_model, syssolver isa QRCholDenseSystemSolver{T})
+    return (; syssolver, reduce, use_dense_model)
+end
 
+# check that linear operators in the data can be used with the options
+function check_operators(solver::Solver{T}) where {T <: Real}
+    (; syssolver, reduce, use_dense_model) = solver.config
     is_operator(M) = !isa(M, Union{AbstractMatrix, UniformScaling})
     (A_op, G_op) = (is_operator(solver.orig_model.A), is_operator(solver.orig_model.G))
     can_use_operators =
@@ -449,7 +452,7 @@ function resolve_options(solver::Solver{T}) where {T <: Real}
             ),
         )
     end
-    return (; syssolver, reduce, use_dense_model)
+    return
 end
 
 # names of the options of `Solver`, which are its fields before `status`
@@ -531,7 +534,10 @@ function solve(solver::Solver{T}) where {T <: Real}
     check_options(solver)
     reuse_setup = (init_status == Modified && solver.reuse_setup)
     if !reuse_setup
-        solver.config = resolve_options(solver)
+        # if the sparse system solver is better, setup_loaded changes this
+        syssolver = @something(solver.syssolver, dense_syssolver(solver))
+        solver.config = resolve_options(solver, syssolver)
+        check_operators(solver)
     end
 
     setup_solver(solver)
@@ -588,10 +594,15 @@ function setup_loaded(solver::Solver{T}) where {T <: Real}
             obj_offset = orig_model.obj_offset,
         )
     solver.result = Point(model)
-    use_dense_model = solver.config.use_dense_model
-    Models.convert_operators!(model, use_dense_model) # only matrices are rescaled
+    Models.convert_matrices!(model, solver.config.use_dense_model) # only matrices are rescaled
     solver.time_rescale = @elapsed solver.used_rescaling = rescale_data(solver)
-    Models.convert_matrices!(model, use_dense_model)
+    Models.convert_entries!(model)
+    if isnothing(solver.syssolver) && is_sparse_better(solver)
+        solver.config = resolve_options(solver, SymIndefSparseSystemSolver{T}())
+    end
+    if solver.config.use_dense_model
+        (model.A, model.G) = convert.(Matrix{T}, (model.A, model.G))
+    end
     check_finite(solver) || return
 
     # do not keep data from an earlier setup
