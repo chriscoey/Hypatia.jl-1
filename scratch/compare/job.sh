@@ -13,6 +13,7 @@ option() { # tag and solver options
 }
 case $set in
     families) for f in rand app1 app2 ill f2; do run "$D/families/run.jl" "$f"; done ;;
+    app1) run "$D/families/run.jl" app1 ;;
     float32) REAL=Float32 run "$D/families/run.jl" app1 ;;
     options1) option r10 default_tol_relax=10; option r1000 default_tol_relax=1000 ;;
     options2) option r01 default_tol_relax=0.01; option t10 tol_rel_opt=1e-10 tol_feas=1e-10 tol_abs_opt=1e-12 ;;
