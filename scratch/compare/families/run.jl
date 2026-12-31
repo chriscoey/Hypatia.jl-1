@@ -26,12 +26,14 @@ function quad_objective!(m)
 end
 for F in FAMS, e in F.exps, sd in F.seeds
     id = join((ARGS[1], TAG, F.name, e, sd), " ")
+    occursin(ONLY, id) || continue
     set = T == Float32 ? "float32" : isempty(TAG) ? "families" : "options"
     m = GenericModel{T}(() -> Hypatia.Optimizer{T}(; verbose = false, time_limit = 25, OPTS...))
     try
         k = Base.invokelatest(F.f, m, T, e, Xoshiro(1000sd + 7))
         quad_objective!(m); optimize!(m)
         s = unsafe_backend(m).solver
+        LAST[] = (s, nothing)
         (p, d) = isnothing(s.measures) ? (NaN, NaN) : (s.primal_obj, s.dual_obj)
         sg = objective_sense(m) == MAX_SENSE ? -1 : 1
         v = k isa Real && isfinite(k) ? sg * big(k) : get(REF, (F.name, string(e), string(sd)), nothing)

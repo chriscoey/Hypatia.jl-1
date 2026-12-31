@@ -7,6 +7,7 @@ function solve(M)
     solver = Solvers.Solver{Float64}(; verbose = false)
     Solvers.load(solver, model)
     Solvers.solve(solver)
+    LAST[] = (solver, (M.ks, M.ud))
     status = Symbol(Solvers.get_status(solver))
     iters = Solvers.get_num_iters(solver)
     Solvers.has_result(solver) || return (Claim(; status), iters)
@@ -27,6 +28,7 @@ end
 @assert 1 <= first_seed <= last_seed <= 10000
 for name in [NAMES; "hard"], seed in first_seed:last_seed
     id = "$name $seed"
+    occursin(ONLY, id) || continue
     try
         M = name == "hard" ? buildhard(seed) : build(name, seed)
         (C, iters) = try

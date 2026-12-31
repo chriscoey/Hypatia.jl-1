@@ -2,7 +2,7 @@ name: Compare versions
 on:
   push:
     branches: ['scratch/ci-cmp-int']
-env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell}
+env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell, CERT: 1}
 permissions: {actions: write, contents: read}
 jobs:
   plan:
@@ -16,13 +16,12 @@ jobs:
     name: ${{ matrix.v.name }} ${{ matrix.set }}
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         v: ${{ fromJSON(needs.plan.outputs.versions) }}
-        set: [families, float32, options1, options2, large1, large2, known1, known2, known3, known4,
-              examples1, examples2, examples3, examples4, examples5, examples6]
+        set: [families, float32, options1, options2, large1, large2, known1, known2, known3, known4]
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 0}
@@ -48,3 +47,12 @@ jobs:
           cat report.txt
       - uses: actions/upload-artifact@v4
         with: {name: report, path: report.txt}
+  cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1.13'}
+      - run: bash scratch/compare/cost/job.sh

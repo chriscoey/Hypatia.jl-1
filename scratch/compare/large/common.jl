@@ -7,6 +7,7 @@ function solve(m::M, F = T; opts...)
     s = S.Solver{F}(; verbose = false, opts...)
     S.load(s, Models.Model{F}(F.(m.c), F.(m.A), F.(m.b), F.(m.G), F.(m.h), Cones.Cone{F}[k(F) for k in m.cones]))
     S.solve(s)
+    LAST[] = (s, nothing)
     st = string(S.get_status(s)); it = S.get_num_iters(s)
     S.has_result(s) || return (; st, it, p = F(NaN), d = F(NaN))
     return (; st, it, p = S.get_primal_obj(s), d = S.get_dual_obj(s))
@@ -15,6 +16,7 @@ end
 truth(m::M) = (r = solve(m, BigFloat); r.st == "Optimal" ? r.p : nothing)
 # solve and write a row; v is the known optimal value, `expected` the status of the model
 function run(set, id, m::M; v = nothing, expected = "Optimal", opts...)
+    occursin(ONLY, id) || return
     r = try
         solve(m; opts...)
     catch err
