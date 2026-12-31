@@ -921,6 +921,55 @@ end
         end
     end
 
+    @testset "refinement for each kind of equation, $T" for T in all_reals
+        function solve_spoiled(spoil!, model; opts...)
+            perturb!(sol, is_refinement) = (is_refinement || spoil!(sol); sol)
+            syssolver =
+                InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), perturb!)
+            options = (; default_options..., opts..., syssolver, rescale = false)
+            solver = Solvers.Solver{T}(; options..., reduce = false)
+            Solvers.load(solver, model)
+            Solvers.solve(solver)
+            return solver
+        end
+
+        # minimize the norm of x + h subject to sum(x) = 6
+        cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
+        (c, A, G) = (T[1, 0, 0, 0], T[0 1 1 1], -one(T) * I)
+        # with a large h, the residual of G x + s = h is large at the first iterates. The error of z
+        # also changes the residual of x, whose size is much smaller
+        model = Hypatia.Models.Model{T}(c, A, T[6], G, T[0, 1e4, 1e4, 1e4], cones)
+        solver = solve_spoiled(model; iter_limit = 1) do sol
+            return sol.z .+= T[0, 1, -1, 0] / 10
+        end
+        @test norm(solver.x_residual[2:4], Inf) < 1e-3
+        # the error of x and s only changes the equation of the cone
+        model = Hypatia.Models.Model{T}(c, A, T[6], G, zeros(T, 4), cones)
+        solver = solve_spoiled(model) do sol
+            change = norm(sol.s) * T[0, 1, -1, 0]
+            sol.x .+= change
+            return sol.s .+= change
+        end
+        @test Solvers.get_status(solver) == Solvers.Optimal
+        @test Solvers.get_num_iters(solver) <= 20
+
+        # minimize a x1 + x2 subject to x1 >= 1 / a and a x2 >= a for a small a: the products of the
+        # small residuals with the large x1 and z2 change both objective values by the same amount,
+        # which is only much larger than the tolerance for BigFloat
+        if T == BigFloat
+            a = eps(T)^T(0.4)
+            cones = Cone{T}[Cones.Nonnegative{T}(2)]
+            (c, G, h) = (T[a, 1], T[-1 0; 0 -a], [-inv(a), -a])
+            model = Hypatia.Models.Model{T}(c, zeros(T, 0, 2), T[], G, h, cones)
+            solver = solve_spoiled(model) do sol
+                change = sol.x[2] * T(1e-6)
+                sol.z[1] += a * change
+                return sol.x[2] += change
+            end
+            @test Solvers.get_status(solver) == Solvers.Optimal
+        end
+    end
+
     @testset "failed factorization of the linear system, $T" for T in all_reals
         # minimize the norm of x subject to sum(x) = 6
         cones = Cone{T}[Cones.EpiNormEucl{T}(4)]
@@ -1827,7 +1876,8 @@ end
             Cones.reset_data(cone)
             @test Cones.is_feas(cone)
             Cones.grad(cone)
-            (solver.mu, solver.point.tau[], solver.res_norm_cutoff) = (1, 1, 10 * eps(T))
+            (solver.mu, solver.point.tau[]) = (1, 1)
+            fill!(solver.max_res.vec, 10 * eps(T))
             @test Solvers.update_lhs(syssolver, solver)
             stepper = solver.stepper
             stepper.rhs.vec .= rhs
