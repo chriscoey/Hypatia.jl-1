@@ -154,52 +154,37 @@ function is_dual_feas(cone::WSOSInterpPosSemidefTri)
     return true
 end
 
-function update_grad(cone::WSOSInterpPosSemidefTri)
+function update_grad(cone::WSOSInterpPosSemidefTri{T}) where {T <: Real}
     @assert is_feas(cone)
     U = cone.U
     R = cone.R
     grad = cone.grad
-    cone.grad .= 0
+    grad .= 0
 
-    @inbounds for k in eachindex(cone.Ps)
-        L = size(cone.Ps[k], 2)
-        ΛFL = cone.ΛFL[k].L
+    @inbounds for (k, Pk) in enumerate(cone.Ps)
+        L = size(Pk, 2)
+        ΛFL = cone.ΛFL[k].factors
         ΛFLP = cone.ΛFLP[k]
 
-        # given cholesky L factor ΛFL, get ΛFLP = ΛFL \ kron(I, P')
-        for p in 1:R
-            block_U_p_idxs = block_idxs(U, p)
-            block_L_p_idxs = block_idxs(L, p)
-            @views ΛFLP_pp = ΛFLP[block_L_p_idxs, block_U_p_idxs]
-            # ΛFLP_pp = ΛFL_pp \ P'
-            @views ldiv!(
-                ΛFLP_pp,
-                LowerTriangular(ΛFL[block_L_p_idxs, block_L_p_idxs]),
-                cone.Ps[k]',
-            )
-            # to get off-diagonals in ΛFLP, subtract known blocks aggregated in ΛFLP_qp
-            for q in (p + 1):R
-                block_L_q_idxs = block_idxs(L, q)
-                @views ΛFLP_qp = ΛFLP[block_L_q_idxs, block_U_p_idxs]
-                ΛFLP_qp .= 0
-                for p2 in p:(q - 1)
-                    block_L_p2_idxs = block_idxs(L, p2)
-                    @views mul!(
-                        ΛFLP_qp,
-                        ΛFL[block_L_q_idxs, block_L_p2_idxs],
-                        ΛFLP[block_L_p2_idxs, block_U_p_idxs],
-                        -1,
-                        1,
-                    )
+        # ΛFLP = ΛFL \ kron(I, Pk') is block lower triangular, so only the rows from the
+        # diagonal block down are needed in the solve and the products for each block column
+        @views for p in 1:R
+            rows = ((p - 1) * L + 1):(R * L)
+            ΛFLP_p = ΛFLP[rows, block_idxs(U, p)]
+            fill!(ΛFLP_p, 0)
+            copyto!(ΛFLP_p[1:L, :], Pk')
+            ldiv!(LowerTriangular(ΛFL[rows, rows]), ΛFLP_p)
+
+            for q in 1:p
+                ΛFLP_q = ΛFLP[rows, block_idxs(U, q)]
+                grad_pq = grad[block_idxs(U, svec_idx(p, q))]
+                scal = (p == q ? one(T) : cone.rt2)
+                for u in 1:U
+                    grad_pq[u] -= scal * _bsum(*, ΛFLP_p[:, u], ΛFLP_q[:, u])
                 end
-                @views ldiv!(LowerTriangular(ΛFL[block_L_q_idxs, block_L_q_idxs]), ΛFLP_qp)
             end
         end
-
-        # update grad
-        block_diag_prod!(grad, ΛFLP, ΛFLP, cone)
     end
-    grad .*= -1
 
     cone.grad_updated = true
     return cone.grad
