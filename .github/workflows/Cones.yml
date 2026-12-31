@@ -18,6 +18,6 @@ jobs:
       - uses: julia-actions/setup-julia@v3
         with: {version: '1.13'}
       - run: |
-          git worktree add -q /tmp/src cf9e40e0598a852ec87535c65ee0ebdcbb36c166
+          git worktree add -q /tmp/src ee788dc8aba7089173fe3a09d20cbd34d23377b0
           julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path="/tmp/src")); Pkg.add(["LinearAlgebra", "GenericLinearAlgebra", "Printf", "Random", "SparseArrays"]); using Hypatia' > /dev/null 2>&1
           timeout 50m julia --project=/tmp/env scratch/compare/known/forms.jl 1 200 ${{ matrix.names }}
