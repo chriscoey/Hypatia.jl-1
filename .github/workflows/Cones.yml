@@ -1,0 +1,23 @@
+name: Compare forms
+on:
+  push:
+    branches: ['scratch/ci-cmp-dual']
+env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell}
+permissions: {contents: read}
+jobs:
+  cones:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        names: [nonneg psd dnn, psdsparse lmi norminf, eucl persquare spectri, spectral matpersq genpow, powmean geomean rootdet, perlog perlogdet sepspectral, relent trrelent, wsos, wsospsd, wsosl1, wsosl2]
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - uses: julia-actions/setup-julia@v3
+        with: {version: '1.13'}
+      - run: |
+          git worktree add -q /tmp/src cf9e40e0598a852ec87535c65ee0ebdcbb36c166
+          julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path="/tmp/src")); Pkg.add(["LinearAlgebra", "GenericLinearAlgebra", "Printf", "Random", "SparseArrays"]); using Hypatia' > /dev/null 2>&1
+          timeout 50m julia --project=/tmp/env scratch/compare/known/forms.jl 1 200 ${{ matrix.names }}
