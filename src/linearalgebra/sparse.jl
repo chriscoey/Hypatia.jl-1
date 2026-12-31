@@ -30,8 +30,11 @@ diag_min(::SparseSymCache{Float64}) = sqrt(eps())
 # sparse cache interface, also implemented by the HSL and Pardiso extensions
 function int_type end
 function update_fact end # returns whether the factorization succeeded
+# only CHOLMOD, which does not pivot, uses the signs of the shifts of the zero diagonals
+update_fact(cache, A, ::Any) = update_fact(cache, A)
 function inv_prod end
 function free_memory end
+reset_shift(::Any) = nothing # called if a new solve reuses the setup
 
 @static if USE_GPL_LIBS
     # only works with Float64
@@ -83,9 +86,28 @@ function free_memory end
 symmetric
 =#
 
+    #=
+    CHOLMOD does not pivot, which is safe for a quasidefinite matrix. Here its positive definite
+    block is the shift of x, and its negative definite block has minus the shift of y and minus the
+    (inverse) Hessians of the cones. In exact arithmetic, for every order of elimination, each pivot
+    has the sign of its block, and those of x and y are at least as large as the shift. If a computed
+    pivot is not like this, it consists of rounding errors, even if CHOLMOD reports success, so the
+    matrix is factorized again with
+    - a larger shift. Eliminating a row whose pivot is as small as the shift causes rounding errors
+      of the size eps / shift in other pivots, which can also be as small as the shift. The first
+      shift sqrt(eps) is at the limit. The second is about cbrt(eps), where the relative errors of the
+      pivots, eps / shift^2, are as small as the shift, whose effect iterative refinement removes.
+      The shift must be below 1, which is about the size of the data after rescaling.
+    - diagonals of the Hessians larger by a few rounding errors, because rounding can make the
+      Hessian at a point near the boundary of a cone indefinite.
+    The larger shift is kept for the rest of the solve, because a pivot that consists of rounding
+    errors can have the right sign by chance.
+    =#
+
     # only works with Float64
     mutable struct CHOLMODSymCache{Float64} <: SparseSymCache{Float64}
         analyzed::Bool
+        shift::Float64
         cholmod::SparseArrays.CHOLMOD.Factor
         function CHOLMODSymCache{Float64}()
             cache = new{Float64}()
@@ -94,24 +116,54 @@ symmetric
         end
     end
     int_type(::CHOLMODSymCache) = SparseArraysInt
+    reset_shift(cache::CHOLMODSymCache) = (cache.shift = diag_min(cache))
 
     function update_fact(
         cache::CHOLMODSymCache{Float64},
         A::SparseMatrixCSC{Float64, SparseArraysInt},
+        diag_signs::Vector{Pair{UnitRange{Int}, Int}},
     )
-        A_symm = Symmetric(A, :L)
+        (x, y) = first.(diag_signs)
+        cache.analyzed || reset_shift(cache)
 
-        if !cache.analyzed
-            cache.cholmod = SparseArrays.CHOLMOD.ldlt(A_symm, check = false)
-            cache.analyzed = true
-        else
-            ldlt!(cache.cholmod, A_symm, check = false)
-        end
+        while true
+            is_larger = (cache.shift > diag_min(cache))
+            A_shift = (is_larger ? larger_shift(A, x, y, cache.shift) : A)
+            A_symm = Symmetric(A_shift, :L)
+            if !cache.analyzed
+                cache.cholmod = SparseArrays.CHOLMOD.ldlt(A_symm, check = false)
+                cache.analyzed = true
+            else
+                ldlt!(cache.cholmod, A_symm, check = false)
+            end
 
-        if !issuccess(cache.cholmod)
-            ldlt!(cache.cholmod, A_symm, shift = 1e-4, check = false)
+            fact = cache.cholmod
+            has_right_pivots(diag(fact), fact.p, x, y, cache.shift) && return true
+            cache.shift *= 400
+            cache.shift < 1 || return false
         end
-        return issuccess(cache.cholmod)
+    end
+
+    function larger_shift(A::SparseMatrixCSC, x::UnitRange, y::UnitRange, shift::Float64)
+        A = copy(A)
+        for j in axes(A, 2)
+            k = A.colptr[j] # the diagonal is first, since A is a lower triangle
+            A.nzval[k] = (j in x ? shift : j in y ? -shift : A.nzval[k] * (1 + 10 * eps()))
+        end
+        return A
+    end
+
+    # half of the shift leaves room for rounding errors
+    function has_right_pivots(
+        pivots::Vector{Float64},
+        perm::Vector,
+        x::UnitRange,
+        y::UnitRange,
+        shift::Float64,
+    )
+        return all(zip(pivots, perm)) do (pivot, j)
+            return j in x ? pivot >= shift / 2 : j in y ? pivot <= -shift / 2 : pivot < 0
+        end
     end
 
     function inv_prod(

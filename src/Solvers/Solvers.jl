@@ -26,6 +26,7 @@ import Hypatia.diag_min
 import Hypatia.update_fact
 import Hypatia.inv_prod
 import Hypatia.free_memory
+import Hypatia.reset_shift
 import Hypatia.int_type
 import Hypatia.nonsymm_fact_copy!
 import Hypatia.symm_fact_copy!
@@ -630,6 +631,7 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     setup_point(solver, false)
 
     set_point_sub_rhs(solver.syssolver, solver.model)
+    reset_shift(solver.syssolver)
     return
 end
 
