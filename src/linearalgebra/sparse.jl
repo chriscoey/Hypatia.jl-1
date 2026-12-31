@@ -30,11 +30,13 @@ diag_min(::SparseSymCache{Float64}) = sqrt(eps())
 # sparse cache interface, also implemented by the HSL and Pardiso extensions
 function int_type end
 function update_fact end # returns whether the factorization succeeded
-# only CHOLMOD, which does not pivot, uses the signs of the shifts of the zero diagonals
-update_fact(cache, A, ::Any) = update_fact(cache, A)
 function inv_prod end
 function free_memory end
-reset_shift(::Any) = nothing # called if a new solve reuses the setup
+
+# only CHOLMOD, which does not pivot, uses the rows x and y with shifted diagonals and can increase
+# the shift during a solve. reset_shift is called before each solve
+update_fact(cache::SparseSymCache, A, x, y) = update_fact(cache, A)
+reset_shift(::SparseSymCache) = nothing
 
 @static if USE_GPL_LIBS
     # only works with Float64
@@ -96,8 +98,8 @@ symmetric
     - a larger shift. Eliminating a row whose pivot is as small as the shift causes rounding errors
       of the size eps / shift in other pivots, which can also be as small as the shift. The first
       shift sqrt(eps) is at the limit. The second is about cbrt(eps), where the relative errors of the
-      pivots, eps / shift^2, are as small as the shift, whose effect iterative refinement removes.
-      The shift must be below 1, which is about the size of the data after rescaling.
+      pivots, eps / shift^2, are as small as the shift. Iterative refinement solves the equations
+      without the shift. It must be below 1, which is about the size of the data after rescaling.
     - diagonals of the Hessians larger by a few rounding errors, because rounding can make the
       Hessian at a point near the boundary of a cone indefinite.
     The larger shift is kept for the rest of the solve, because a pivot that consists of rounding
@@ -112,6 +114,7 @@ symmetric
         function CHOLMODSymCache{Float64}()
             cache = new{Float64}()
             cache.analyzed = false
+            cache.shift = diag_min(cache)
             return cache
         end
     end
@@ -121,12 +124,10 @@ symmetric
     function update_fact(
         cache::CHOLMODSymCache{Float64},
         A::SparseMatrixCSC{Float64, SparseArraysInt},
-        diag_signs::Vector{Pair{UnitRange{Int}, Int}},
+        x::UnitRange{Int},
+        y::UnitRange{Int},
     )
-        (x, y) = first.(diag_signs)
-        cache.analyzed || reset_shift(cache)
-
-        while true
+        while cache.shift < 1
             is_larger = (cache.shift > diag_min(cache))
             A_shift = (is_larger ? larger_shift(A, x, y, cache.shift) : A)
             A_symm = Symmetric(A_shift, :L)
@@ -138,10 +139,12 @@ symmetric
             end
 
             fact = cache.cholmod
-            has_right_pivots(diag(fact), fact.p, x, y, cache.shift) && return true
+            if issuccess(fact) && has_right_pivots(diag(fact), fact.p, x, y, cache.shift)
+                return true
+            end
             cache.shift *= 400
-            cache.shift < 1 || return false
         end
+        return false
     end
 
     function larger_shift(A::SparseMatrixCSC, x::UnitRange, y::UnitRange, shift::Float64)

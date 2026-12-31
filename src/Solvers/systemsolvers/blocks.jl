@@ -324,7 +324,9 @@ function set_block!(lhs::SparseMatrixCSC, block::ConeBlock, cone::Cones.Cone)
 end
 
 function factorize_lhs(solver::Sparse, system::BlockSystem)
-    return update_fact(solver.fact_cache, solver.lhs, system.diag_signs)
+    system.is_symmetric || return update_fact(solver.fact_cache, solver.lhs)
+    (x, y) = first.(system.diag_signs)
+    return update_fact(solver.fact_cache, solver.lhs, x, y)
 end
 
 function solve_blocks(solver::Sparse, sol::Vector, rhs::Vector)

@@ -631,7 +631,6 @@ function setup_modified(solver::Solver{T}) where {T <: Real}
     setup_point(solver, false)
 
     set_point_sub_rhs(solver.syssolver, solver.model)
-    reset_shift(solver.syssolver)
     return
 end
 
@@ -700,6 +699,7 @@ function setup_stepping(solver::Solver{T}) where {T <: Real}
     solver.worst_dir_res = 0
     solver.max_ref_steps = 5
     load(solver.stepper, solver)
+    reset_shift(solver.syssolver)
     return
 end
 
@@ -1004,6 +1004,9 @@ include("systemsolvers/common.jl")
 
 # release memory used by sparse system solvers
 free_memory(::SystemSolver) = nothing
+
+# start with the smallest shift of the zero diagonals, if the system solver can increase it
+reset_shift(::SystemSolver) = nothing
 
 solver_name(syssolver::SystemSolver) = string(nameof(typeof(syssolver)))
 
