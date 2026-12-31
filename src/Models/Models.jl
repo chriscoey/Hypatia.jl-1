@@ -24,7 +24,7 @@ Conic model corresponding to Hypatia's primal general conic form.
 
 `c`, `b` and `h` can be any real vectors. `A` and `G` can be matrices, `UniformScaling`s
 such as `-I`, or linear operators such as those from LinearMaps.jl, which must have a `size`
-method. The default system solver converts both to dense matrices.
+method. By default, linear operators are converted to dense matrices.
 
 Sizes that do not match throw a `DimensionMismatch`. NaN or infinite entries make a solve
 stop with the status `NonfiniteData`, except in linear operators that are not converted.
