@@ -1,7 +1,7 @@
 name: Compare versions
 on:
   push:
-    branches: ['scratch/ci-cmp-dual']
+    branches: ['scratch/ci-compare']
 env: {OPENBLAS_NUM_THREADS: 1, JULIA_NUM_THREADS: 1, OPENBLAS_CORETYPE: Haswell}
 permissions: {actions: write, contents: read}
 jobs:

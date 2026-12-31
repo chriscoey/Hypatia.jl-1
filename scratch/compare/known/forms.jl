@@ -68,5 +68,9 @@ function both(name, seed)
     end
 end
 for name in ARGS[3:end], seed in parse(Int, ARGS[1]):parse(Int, ARGS[2])
-    both(name, seed)
+    try
+        both(name, seed)
+    catch e
+        println("NO MODEL ", name, " ", seed, " ", first(sprint(showerror, e), 80))
+    end
 end
