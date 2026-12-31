@@ -114,8 +114,8 @@ function update_feas(cone::EpiPerSepSpectral{<:MatrixCSqr})
         w_chol = cholesky!(Hermitian(w, :U), check = false)
         if isposdef(w_chol)
             svec_to_smat!(w, cone.w_view, cache.rt2)
-            w ./= v
             viw_λ = cache.viw_λ = update_eigen!(viw_X)
+            viw_λ ./= v
             if all(>(0), viw_λ)
                 cache.ϕ = h_val(viw_λ, cone.h)
                 cache.ζ = cone.point[1] - v * cache.ϕ

@@ -69,7 +69,8 @@ ldiv_tri!(U::LinearAlgebra.AbstractTriangular, B::AbstractVecOrMat) = ldiv!(U, B
 
 # helpers for updating symmetric/Hermitian eigendecomposition
 
-update_eigen!(X::Matrix{<:BlasFloat}) = LAPACK.syev!('V', 'U', X)[1]
+# divide and conquer, much faster than the QR iteration of syev for large matrices
+update_eigen!(X::Matrix{<:BlasFloat}) = LAPACK.syevd!('V', 'U', X)[1]
 
 function update_eigen!(X::Matrix{<:RealOrComplex{<:Real}})
     F = eigen(Hermitian(X, :U))
