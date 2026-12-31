@@ -190,8 +190,10 @@ function update_feas(
     VH = Hermitian(cone.V, :U)
     WH = Hermitian(cone.W, :U)
     if isposdef(VH) && isposdef(WH)
-        V_fact = cone.V_fact = eigen(VH)
-        W_fact = cone.W_fact = eigen(WH)
+        # new matrices, since the Hessian factorization of an earlier point keeps its vectors
+        (V_vecs, W_vecs) = (copy(cone.V), copy(cone.W))
+        V_fact = cone.V_fact = Eigen(update_eigen!(V_vecs), V_vecs)
+        W_fact = cone.W_fact = Eigen(update_eigen!(W_vecs), W_vecs)
         if isposdef(V_fact) && isposdef(W_fact)
             for (fact, λ_log, X_log) in zip(
                 (V_fact, W_fact),
