@@ -5,6 +5,7 @@
 #   |largest residual in eps of its terms|s: eps of its entries that move it inside, cone|z: the same
 #   |primal and dual value|if the error is over 2 tolerances: optimal value of this model, the interval proved for it by
 #   the point, and the error that residuals and gap at their tolerances could explain|status of that solve|equations kept by the preprocessing
+#   |eps of the terms that remove the excess of a residual, and of the gap, and the number of terms
 module Chk
 include(joinpath(@__DIR__, "known", "check.jl"))
 end
@@ -80,6 +81,14 @@ function certify(set, id, iters, err)
     seen = (ms.x_feas / tol, ms.y_feas / tol, ms.z_feas / tol, ms.gap_t / t / gtol)
     terms = ((rx, abs.(A') * abs.(y) + abs.(G') * abs.(z) + abs.(c)), (ry, abs.(A) * abs.(x) + abs.(b)), (rz, abs.(s) + abs.(G) * abs.(x) + abs.(h)))
     back = maximum(maximum((iszero(r) ? zero(BF) : abs(r) / a for (r, a) in zip(rt...)); init = zero(BF)) for rt in terms) / e
+    # what is over its tolerance: the change of its terms, in eps, that removes the excess, and the number of these terms.
+    # A sum of n rounded terms can be wrong by about n eps of them
+    lim = (tol * (1 + nrminf(c)), tol * (1 + nrminf(b)), tol * (1 + nrminf(h)))
+    need = maximum(maximum((abs(r) > l ? (abs(r) - l) / a / e : zero(BF) for (r, a) in zip(rt...)); init = zero(BF)) for (rt, l) in zip(terms, lim))
+    (cx, by, hz) = (dot(abs.(c), abs.(x)), dot(abs.(b), abs.(y)), dot(abs.(h), abs.(z)))
+    size = cx + by + hz + dot(terms[1][2], abs.(x)) + dot(terms[2][2], abs.(y)) + dot(terms[3][2], abs.(z))
+    needgap = max(hi - lo - gtol, 0) / size / e
+    nterms = length(c) + length(b) + length(h)
     # s is in K and z in K*, or the opposite if the cone has the barrier of the dual
     kds = ks === nothing ? [(kd(k), HC.use_dual_barrier(k)) for k in m.cones] : [(Chk.KD(k.t, k.c, k.d, k.p), ud) for (k, ud) in zip(ks...)]
     (os, oz) = ((0.0, "-"), (0.0, "-"))
@@ -95,7 +104,7 @@ function certify(set, id, iters, err)
         val = try
             cones = ks === nothing ? HC.Cone{BF}[bigcone(k) for k in m.cones] : HC.Cone{BF}[hypatia(k, ud, BF) for (k, ud) in zip(ks...)]
             (r, st) = (nothing, "")
-            for opts in ((;), (; rescale = false), (; rescale = false, preprocess = false)) # the first one that ends Optimal
+            for opts in ((;), (; rescale = false), (; tol_feas = big"1e-25", tol_rel_opt = big"1e-22", tol_abs_opt = big"1e-22")) # the first one that ends Optimal
                 r = HS.Solver{BF}(; verbose = false, time_limit = 60, tol_feas = big"1e-35", tol_rel_opt = big"1e-30", tol_abs_opt = big"1e-30", opts...)
                 HS.load(r, Hypatia.Models.Model{BF}(c, A, b, G, h, cones)); HS.solve(r); st = string(HS.get_status(r))
                 st == "Optimal" && break
@@ -111,5 +120,5 @@ function certify(set, id, iters, err)
     # equations of the model as given that the preprocessing kept: dual ones (columns) and primal ones (rows of A)
     kept = "$(length(sol.x_keep_idxs)) of $(sol.orig_model.n), $(length(sol.y_keep_idxs)) of $(sol.orig_model.p)"
     println(CERT_OUT, join((set, replace(string(id), "|" => "/"), ENV["NAME"], iters, err === nothing ? "-" : g3(err), join(g3.(exact), ","), join(g3.(seen), ","), g3(back),
-        "$(g3(os[1])),$(os[2])", "$(g3(oz[1])),$(oz[2])", Float64(p), Float64(d), val..., kept), "|"))
+        "$(g3(os[1])),$(os[2])", "$(g3(oz[1])),$(oz[2])", Float64(p), Float64(d), val..., kept, "$(g3(need)),$(g3(needgap)),$nterms"), "|"))
 end
