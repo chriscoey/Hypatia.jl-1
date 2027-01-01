@@ -2411,23 +2411,26 @@ end
 
     # minimize t subject to β h + t d in the cone, where h is on the boundary and β is large:
     # the solution is t = 0, and relative to their size, all points with a small t are very
-    # close to the boundary
+    # close to the boundary. For BigFloat, also with c multiplied by β, so that the gap relative to
+    # the objective does not get smaller for more than ten iterations
     @testset "solution on the boundary, $T" for T in all_reals
         β = T(2)^round(Int, -log2(eps(T)) / 4)
         for (cone, d, h) in (
-            (Cones.EpiNormEucl{T}(3), 1, T[1, 1, 0]),
-            (Cones.EpiNormEucl{T}(3), 1, T[1, 3 // 5, 4 // 5]),
-            (Cones.EpiNormInf{T, T}(3), 1, T[1, 1, 1]),
-            (Cones.HypoGeoMean{T}(3), -1, T[1, 1, 1]),
-        )
+                (Cones.EpiNormEucl{T}(3), 1, T[1, 1, 0]),
+                (Cones.EpiNormEucl{T}(3), 1, T[1, 3 // 5, 4 // 5]),
+                (Cones.EpiNormInf{T, T}(3), 1, T[1, 1, 1]),
+                (Cones.HypoGeoMean{T}(3), -1, T[1, 1, 1]),
+            ),
+            c in (T == BigFloat ? (1, β) : (1,))
+
             G = reshape(T[-d, 0, 0], 3, 1)
             cones = Cone{T}[cone]
-            model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], G, β * h, cones)
+            model = Hypatia.Models.Model{T}(T[c], zeros(T, 0, 1), T[], G, β * h, cones)
             solver = Solvers.Solver{T}(verbose = false)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
-            @test Solvers.get_primal_obj(solver) ≈ 0 atol = 2 * β * solver.tol_rel_opt
+            @test Solvers.get_primal_obj(solver) ≈ 0 atol = 2 * β * c * solver.tol_rel_opt
         end
     end
 
