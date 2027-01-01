@@ -516,8 +516,9 @@ function update_hess_fact(cone::Cone{T}) where {T <: Real}
         cone.hess_fact_mat = zero(cone.hess)
     end
 
-    # do not modify the hessian during recovery
-    cone.hess_fact = posdef_fact_copy!(cone.hess_fact_mat, cone.hess, false)
+    # the Hessian is positive semidefinite, so if it is singular or nearly singular, increase
+    # its diagonal by about the rounding errors of the factorization
+    cone.hess_fact = posdef_fact_copy!(cone.hess_fact_mat, cone.hess, false, true)
 
     cone.hess_fact_updated = true
     return issuccess(cone.hess_fact)

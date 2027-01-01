@@ -1029,6 +1029,22 @@ function linmatrixineq3(T; options...)
     end
 end
 
+function linmatrixineq4(T; options...)
+    # the matrices are equal, so the Hessian of the cone is singular
+    tol = test_tol(T)
+    c = T[-1]
+    A = zeros(T, 0, 1)
+    b = T[]
+    G = T[0; 1;;]
+    h = T[1, 0]
+    cones = Cone{T}[Cones.LinMatrixIneq{T, T}([Matrix{T}(I, 4, 4) for _ in 1:2])]
+
+    r = build_solve_check(c, A, b, G, h, cones, tol; options...)
+    @test r.status == Solvers.Optimal
+    @test r.primal_obj ≈ -1 atol = tol rtol = tol
+    @test r.s ≈ [1, -1] atol = tol rtol = tol
+end
+
 function epinorminf1(T; options...)
     tol = test_tol(T)
     Tirt2 = inv(sqrt(T(2)))

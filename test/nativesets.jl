@@ -84,6 +84,7 @@ inst_cones_many = [
     "linmatrixineq1",
     "linmatrixineq2",
     "linmatrixineq3",
+    "linmatrixineq4",
     "epinorminf1",
     "epinorminf2",
     "epinorminf3",

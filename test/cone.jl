@@ -1440,8 +1440,8 @@ function test_barrier(C::Type{Cones.LinMatrixIneq{T, R}}) where {T, R}
     Cones.setup_data!(cone)
     @test cone.is_independent
     # with linearly dependent matrices, the Hessian is singular but its range is not affected
-    A = R[4 1; 1 0]
-    for As in ([R[1 0; 0 1], A, 2 * I + 4 * A], [R[1 0; 0 1], 2 * I + 4 * A, A])
+    (A, B) = (R[4 1; 1 0], Matrix(Diagonal(R[1, 1, 0, 0])))
+    for As in ([one(A), A, 2 * I + 4 * A], [one(A), 2 * I + 4 * A, A], [one(B), B, B])
         cone = C(As)
         Cones.setup_data!(cone)
         @test !cone.is_independent
@@ -2819,7 +2819,16 @@ function test_barrier(C::Type{Cones.WSOSInterpNonnegative{T, R}}) where {T, R}
     (d, Ps) = rand_interp(2, 1, R)
     barrier(s) = -sum(logdet_pd(Hermitian(P' * Diagonal(s) * P)) for P in Ps)
     test_barrier(C(d, Ps), barrier)
-    return test_hess_prod_slow(C(d, Ps), barrier)
+    test_hess_prod_slow(C(d, Ps), barrier)
+    # polynomials of a degree too low for the number of points, so the Hessian is singular
+    cone = C(4, [ones(R, 4, 1)])
+    Cones.setup_data!(cone)
+    Cones.load_point(cone, ones(T, 4))
+    @test Cones.is_feas(cone)
+    g = Cones.grad(cone)
+    dir = Cones.inv_hess_prod!(zeros(T, 4), g, cone)
+    @test Cones.hess_prod!(zeros(T, 4), dir, cone) ≈ g
+    return
 end
 
 function show_time_alloc(C::Type{Cones.WSOSInterpNonnegative{T, R}}) where {T, R}

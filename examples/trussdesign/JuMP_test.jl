@@ -8,6 +8,7 @@ file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 insts = OrderedDict()
 insts["minimal"] = [
     ((3, 2, :psd),),
+    ((1, 6, :linmatrixineq),),
     ((3, 2, :linmatrixineq),),
     ((3, 2, :cholmod),),
     ((3, 3, :psd),),
