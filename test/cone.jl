@@ -1776,13 +1776,23 @@ function test_oracles(C::Type{Cones.EpiNormInf{T, R}}) where {T, R}
 end
 
 function test_barrier(C::Type{Cones.EpiNormInf{T, R}}) where {T, R}
-    dw = 3
-    function barrier(s)
+    barrier(dw) = function (s)
         u = s[1]
         w = new_vec(s[2:end], dw, R)
         return -sum(log(abs2(u) - abs2(wi)) for wi in w) + (dw - 1) * log(u)
     end
-    return test_barrier(C(1 + Cones.vec_length(R, dw)), barrier)
+    # one entry, one full block of the compensated sums, and one entry more
+    for dw in (1, 32, 33)
+        w = randn(R, dw)
+        w *= T(0.99) / maximum(abs, w)
+        point = vcat(one(T), Cones.vec_copyto!(zeros(T, Cones.vec_length(R, dw)), w))
+        errors = setprecision(BigFloat, max(256, 4 * precision(T))) do
+            return local_norm_errors(C(length(point)), barrier(dw), point)
+        end
+        @test maximum(errors) < 1000 * eps(T)
+    end
+    dw = 3
+    return test_barrier(C(1 + Cones.vec_length(R, dw)), barrier(dw))
 end
 
 show_time_alloc(C::Type{<:Cones.EpiNormInf}) = show_time_alloc(C(9))

@@ -282,16 +282,19 @@ function _add2(s::T, c::T, a::T, r::T = zero(T)) where {T <: Real}
     return _two_sum(s, c + (err + r))
 end
 
-# init + Σ f(x) over xs, compensated, for sums of many large, nearly equal terms: after the
-# first, blocks of 32 terms start from zero, so their rounding errors do not grow with s; n
-# terms leave an error below (n / 40 + 1) eps² max |s| before the last rounding, beside a
-# relative change of init and each f(x) by at most 150 eps², far less than rounding f(x)
+# init + Σ f(x) over xs, compensated, for sums of many large, nearly equal terms, where f(x)
+# is one term or a tuple of m terms: after the first, blocks of 32 values f(x) start from
+# zero, so their rounding errors do not grow with s; n terms leave an error below
+# (n / 40 + 1) eps² max |s| before the last rounding, beside a relative change of init and
+# each term by at most 150 m² eps², far less than rounding the term
 function _add2_sum(f::F, init::T, xs) where {F, T <: Real}
     s = c = c_b = zero(T)
     s_b = init
     @inbounds for (i, x) in enumerate(xs)
-        (s_b, err) = _two_sum(s_b, f(x))
-        c_b += err
+        for a in f(x)
+            (s_b, err) = _two_sum(s_b, a)
+            c_b += err
+        end
         if i % 32 == 0
             (s, c) = _add2(s, c, s_b, c_b)
             s_b = c_b = zero(T)
@@ -390,37 +393,27 @@ end
 # fill the per-entry inverse data from _norm_inv_entry for entries of modulus |s[i]|, and
 # return the Schur denominator 1 + Σ hᵢ, compensated since it sums over many entries
 function _norm_inv_data!(cone::Cone{T}, s::AbstractVector, u::T) where {T <: Real}
-    (schur, e) = (one(T), zero(T))
-    @inbounds for i in eachindex(s)
-        (cone.inv_c[i], cone.inv_a[i], cone.inv_rad[i], h) =
+    return _add2_sum(one(T), eachindex(s)) do i
+        @inbounds (cone.inv_c[i], cone.inv_a[i], cone.inv_rad[i], h) =
             _norm_inv_entry(cone.Ah[i], cone.Bh[i], abs(s[i]), u)
-        (schur, e) = _add2(schur, e, h)
+        return h
     end
-    return schur + e
 end
 
 # p + Σ c ρ for the norm cones' inverse, with (ρ, ρ_lo) = frame(i) the radial part of entry i
 # as a pair; this cancels along the directions in which H is large: each c ρ with c ≥ 1 / 2 is
-# split as ρ - (1 - c) ρ, and those ρ are added to p with their rounding errors kept apart
-# (Ogita, Rump and Oishi's Sum2)
+# split as ρ - (1 - c) ρ, two terms of a compensated sum
 function _norm_first(
     frame::Function,
     p::T,
     inv_c::AbstractVector{T},
     inv_a::AbstractVector{T},
 ) where {T <: Real}
-    s = p
-    c = k = ck = zero(T)
-    @inbounds for i in eachindex(inv_c)
+    return _add2_sum(p, eachindex(inv_c)) do i
         (ρ, ρ_lo) = frame(i)
-        if inv_c[i] >= T(0.5)
-            (s, c) = _add2(s, c, ρ, ρ_lo)
-            (k, ck) = _add2(k, ck, -inv_a[i] * ρ)
-        else
-            (k, ck) = _add2(k, ck, inv_c[i] * ρ)
-        end
+        @inbounds (c, a) = (inv_c[i], inv_a[i])
+        return c >= T(0.5) ? (ρ, ρ_lo - a * ρ) : (c * ρ, zero(T))
     end
-    return first(_add2(s, c, k, ck))
 end
 
 # √(1 / (Aᵢ Aⱼ) + 1 / (Bᵢ Bⱼ)), the spectral norm cones' pair weight, from halves
