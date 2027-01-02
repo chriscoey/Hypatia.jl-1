@@ -1,0 +1,44 @@
+name: Relaxed
+on:
+  push:
+    branches: [scratch/ci-tol4]
+jobs:
+  native:
+    name: native ${{ matrix.version }} ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+        version: ['1', '1.10']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v3
+      - name: Install dependencies
+        run: julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["DynamicPolynomials", "Combinatorics", "GenericLinearAlgebra", "LinearMaps", "SpecialFunctions", "MathOptInterface"]); Pkg.instantiate()'
+      - name: Run
+        run: julia --project=/tmp/env scratch/flaky.jl ${{ matrix.part }} 6 200
+  examples:
+    name: examples ${{ matrix.core }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ['Haswell', 'SkylakeX', 'Sandybridge']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - name: Install dependencies
+        run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: Run
+        env:
+          OPENBLAS_CORETYPE: ${{ matrix.core }}
+        run: julia --project=examples scratch/minimal.jl
