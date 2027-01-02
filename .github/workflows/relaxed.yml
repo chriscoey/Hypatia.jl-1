@@ -19,7 +19,7 @@ jobs:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v3
       - name: Install dependencies
-        run: julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["DynamicPolynomials", "Combinatorics", "GenericLinearAlgebra", "LinearMaps", "SpecialFunctions", "MathOptInterface"]); Pkg.instantiate()'
+        run: julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["CliqueTrees", "DynamicPolynomials", "Combinatorics", "GenericLinearAlgebra", "LinearMaps", "SpecialFunctions", "MathOptInterface"]); Pkg.instantiate()'
       - name: Run
         run: julia --project=/tmp/env scratch/flaky.jl ${{ matrix.part }} 6 200
   examples:
