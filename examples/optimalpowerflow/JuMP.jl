@@ -149,7 +149,7 @@ function test_extra(inst::OptimalPowerFlowJuMP{T}, model::JuMP.Model) where {T}
         "case5_pjm_modified" => 21332.33,
     )
     if haskey(opt_vals, inst.case)
-        @test obj ≈ opt_vals[inst.case] rtol = 1e-5
+        @test recapp(obj, opt_vals[inst.case], 0, 1e-5)
     end
     # costs of solutions of the AC problem from the library's BASELINE.md, to five digits; the
     # relaxation bounds them from below, and is close for these cases

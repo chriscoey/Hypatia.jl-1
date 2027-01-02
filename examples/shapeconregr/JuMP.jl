@@ -223,7 +223,7 @@ function test_extra(inst::ShapeConRegrJuMP{T}, model::JuMP.Model) where {T}
     if (stat == MOI.OPTIMAL) && inst.is_fit_exact
         # check objective value is correct
         tol = eps(T)^0.25
-        @test JuMP.objective_value(model) ≈ 0 atol = tol rtol = tol
+        @test recapp(JuMP.objective_value(model), 0, tol, tol)
     end
 end
 

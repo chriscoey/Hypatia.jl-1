@@ -26,6 +26,16 @@ import Hypatia.Cones
 import Hypatia.Models
 import Hypatia.Solvers
 
+const REC = Any[]
+function recsite()
+    k = findfirst(f -> occursin("examples/", string(f.file)) && !(f.func in (:recsite, :recapp, :recge)), stacktrace())
+    return k === nothing ? "?" : (f = stacktrace()[k]; string(basename(dirname(string(f.file))), "/", basename(string(f.file)), ":", f.line))
+end
+function recapp(a, b, atol, rtol)
+    push!(REC, (recsite(), Float64(norm(a - b) / max(1, norm(a), norm(b))), Float64(max(atol, rtol))))
+    return isapprox(a, b; atol, rtol)
+end
+recge(a, tol) = (push!(REC, (recsite(), Float64(max(0, -a)), Float64(tol))); a >= -tol)
 include("model_utils.jl")
 include("native_utils.jl")
 include("JuMP_utils.jl")

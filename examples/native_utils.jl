@@ -15,10 +15,10 @@ abstract type ExampleInstanceNative{T <: Real} <: ExampleInstance{T} end
 function test_optimal(solve_stats::NamedTuple, T::Type{<:Real})
     @test solve_stats.status == Solvers.Optimal
     tol = sqrt(sqrt(eps(T)))
-    @test max(solve_stats.x_viol, solve_stats.y_viol, solve_stats.z_viol) < tol
-    @test abs(solve_stats.rel_obj_diff) < tol
+    @test recge(-max(solve_stats.x_viol, solve_stats.y_viol, solve_stats.z_viol), tol)
+    @test recge(-abs(solve_stats.rel_obj_diff), tol)
     # less accurate than the objective gap if the solution is large
-    @test abs(solve_stats.compl) < sqrt(tol) * (1 + abs(solve_stats.primal_obj))
+    @test recge(-abs(solve_stats.compl) / (1 + abs(solve_stats.primal_obj)), sqrt(tol))
 end
 
 # fallback: no checks specific to the example

@@ -4,8 +4,6 @@ Copyright (c) 2018-2022 Chris Coey, Lea Kapelevich, and contributors
 This Julia package Hypatia.jl is released under the MIT license; see LICENSE
 file in the root directory or at https://github.com/jump-dev/Hypatia.jl
 =#
-
-relaxed_tols = (default_tol_relax = 1000,)
 insts = OrderedDict()
 insts["minimal"] = [
     ((:naics5811, 3, true, false, true, true, false),),
@@ -51,8 +49,6 @@ insts["fast"] = [
     ((4, 150, :func7, 0, 4, true, true, true, true, true),),
     (
         (4, 150, :func7, 0, 4, false, false, true, true, true),
-        nothing,
-        (default_tol_relax = 10,),
     ),
     ((3, 150, :func8, 0, 6, true, false, true, true, true),),
 ]
@@ -61,7 +57,7 @@ insts["various"] = [
     ((8, 100, :func4, 5, 3, true, false, true, true, false),),
     ((8, 100, :func4, 5, 3, false, true, true, true, false),),
     ((8, 100, :func4, 5, 3, false, false, true, true, false),),
-    ((5, 500, :func4, 5, 6, true, true, true, true, false), nothing, relaxed_tols),
+    ((5, 500, :func4, 5, 6, true, true, true, true, false),),
     ((5, 500, :func4, 5, 6, true, false, true, true, false),),
     ((:naics5811, 3, true, true, true, true, false),),
     ((:naics5811, 3, true, false, true, true, false),),

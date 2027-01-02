@@ -80,8 +80,8 @@ function test_extra(inst::CovarianceEstJuMP{T}, model::JuMP.Model) where {T}
     R = (inst.complex ? Complex{T} : T)
     P_opt = Cones.svec_to_smat!(zeros(R, inst.d, inst.d), P_vec_opt, sqrt(T(2)))
     λ = eigvals(Hermitian(P_opt, :U))
-    @test minimum(λ) >= -tol
+    @test recge(minimum(λ), tol)
     obj_result = get_val(pos_only(λ), inst.ext)
-    @test JuMP.objective_value(model) ≈ obj_result atol = tol rtol = tol
+    @test recapp(JuMP.objective_value(model), obj_result, tol, tol)
     return
 end

@@ -91,6 +91,6 @@ function test_extra(inst::LovaszThetaJuMP{T}, model::JuMP.Model) where {T}
     tol = eps(T)^0.2
     c = cospi(inv(T(inst.n)))
     theta = inst.n * c / (1 + c)
-    @test JuMP.objective_value(model) ≈ theta atol = tol rtol = tol
+    @test recapp(JuMP.objective_value(model), theta, tol, tol)
     return
 end

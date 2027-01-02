@@ -68,8 +68,8 @@ function test_extra(inst::ExperimentDesignJuMP{T}, model::JuMP.Model) where {T}
     V = model.ext[:V]
     x_opt = JuMP.value.(model.ext[:x])
     λ = eigvals(Symmetric(V * Diagonal(x_opt) * V', :U))
-    @test minimum(λ) >= -tol
+    @test recge(minimum(λ), tol)
     obj_result = get_val(pos_only(λ), inst.ext)
-    @test JuMP.objective_value(model) ≈ obj_result atol = tol rtol = tol
+    @test recapp(JuMP.objective_value(model), obj_result, tol, tol)
     return
 end

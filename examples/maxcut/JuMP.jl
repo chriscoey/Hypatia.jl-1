@@ -112,6 +112,6 @@ function test_extra(inst::MaxCutJuMP{T}, model::JuMP.Model) where {T}
         # optimal values of the relaxation, from bounds given by feasible points
         Dict("can_292" => 853.85292)[inst.graph]
     end
-    @test JuMP.objective_value(model) ≈ obj rtol = 1e-5
+    @test recapp(JuMP.objective_value(model), obj, 0, 1e-5)
     return
 end

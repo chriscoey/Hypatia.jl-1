@@ -102,7 +102,7 @@ function test_extra(inst::TrussDesignJuMP{T}, model::JuMP.Model) where {T}
     tol = eps(T)^0.2
     t = JuMP.objective_value(model)
     K = sum(JuMP.value.(model[:x]) .* model.ext[:Ks])
-    @test t ≈ eigmin(Symmetric(Matrix(K))) atol = tol rtol = tol
-    @test t >= 1 - tol
+    @test recapp(t, eigmin(Symmetric(Matrix(K))), tol, tol)
+    @test recge(t - 1, tol)
     return
 end

@@ -65,8 +65,8 @@ function test_extra(inst::ClassicalQuantum{T}, model::JuMP.Model) where {T}
     Entr_opt = zeros(inst.complex ? Complex{T} : T, inst.d, inst.d)
     Cones.svec_to_smat!(Entr_opt, JuMP.value.(model.ext[:entr]), sqrt(T(2)))
     λ = eigvals(Hermitian(Entr_opt, :U))
-    @test minimum(λ) >= -tol
+    @test recge(minimum(λ), tol)
     qe_result = get_val(pos_only(λ), MatNegEntropy())
-    @test epi_opt ≈ qe_result atol = tol rtol = tol
+    @test recapp(epi_opt, qe_result, tol, tol)
     return
 end

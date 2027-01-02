@@ -60,10 +60,10 @@ function test_extra(inst::CentralPolyMatJuMP{T}, model::JuMP.Model) where {T}
     Q_opt = JuMP.value.(model.ext[:Q_var])
     λ = eigvals(Symmetric(Q_opt, :U))
     if is_domain_pos(inst.ext)
-        @test minimum(λ) >= -tol
+        @test recge(minimum(λ), tol)
         λ = pos_only(λ)
     end
     obj_result = get_val(λ, inst.ext)
-    @test JuMP.objective_value(model) ≈ obj_result atol = tol rtol = tol
+    @test recapp(JuMP.objective_value(model), obj_result, tol, tol)
     return
 end

@@ -99,6 +99,6 @@ function test_extra(inst::DOptimalDesignJuMP{T}, model::JuMP.Model) where {T}
     else
         obj_result = exp(logdet_val / inst.q / (inst.geomean_obj ? 2 : 1))
     end
-    @test JuMP.objective_value(model) ≈ obj_result atol = tol rtol = tol
+    @test recapp(JuMP.objective_value(model), obj_result, tol, tol)
     return
 end

@@ -106,9 +106,9 @@ function test_extra(inst::NearestPSDJuMP{T}, model::JuMP.Model) where {T}
     obj = JuMP.objective_value(model)
     λ_max = eigmax(Symmetric(Matrix(model.ext[:A])))
     if inst.use_completable
-        @test obj ≈ λ_max atol = tol rtol = tol
+        @test recapp(obj, λ_max, tol, tol)
     else
-        @test maximum(diag(model.ext[:A])) - tol <= obj <= λ_max + tol
+        @test recge(min(obj - maximum(diag(model.ext[:A])), λ_max - obj), tol)
     end
     return
 end

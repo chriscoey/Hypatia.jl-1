@@ -76,7 +76,7 @@ function test_extra(inst::ConvexityParameterJuMP{T}, model::JuMP.Model) where {T
     if (stat == MOI.OPTIMAL) && !isnan(inst.true_mu)
         # check objective value is correct
         tol = eps(T)^0.25
-        @test JuMP.objective_value(model) ≈ inst.true_mu atol = tol rtol = tol
+        @test recapp(JuMP.objective_value(model), inst.true_mu, tol, tol)
     end
     return
 end

@@ -97,6 +97,6 @@ function test_extra(inst::CovarianceSelectionJuMP{T}, model::JuMP.Model) where {
     obj =
         -n - sum(logdet(S[i:(i + w), i:(i + w)]) for i in 1:(n - w)) +
         sum(logdet(S[i:(i + w - 1), i:(i + w - 1)]) for i in 2:(n - w); init = zero(T))
-    @test JuMP.objective_value(model) ≈ obj atol = tol rtol = tol
+    @test recapp(JuMP.objective_value(model), obj, tol, tol)
     return
 end

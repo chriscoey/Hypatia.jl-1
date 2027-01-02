@@ -160,6 +160,6 @@ function test_extra(inst::MatrixRegressionJuMP{T}, model::JuMP.Model) where {T}
         inst.lam_las * norm(A_opt, 1) +
         inst.lam_glr * sum(norm, eachrow(A_opt)) +
         inst.lam_glc * sum(norm, eachcol(A_opt))
-    @test JuMP.objective_value(model) ≈ obj_result atol = tol rtol = tol
+    @test recapp(JuMP.objective_value(model), obj_result, tol, tol)
     return
 end

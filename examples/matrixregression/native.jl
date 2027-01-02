@@ -298,6 +298,6 @@ function test_extra(
         inst.lam_glr * sum(norm, eachrow(A_opt)) +
         inst.lam_glc * sum(norm, eachcol(A_opt))
     tol = eps(T)^0.25
-    @test solve_stats.primal_obj ≈ obj_result atol = tol rtol = tol
+    @test recapp(solve_stats.primal_obj, obj_result, tol, tol)
     return
 end
