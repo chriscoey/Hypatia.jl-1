@@ -2966,7 +2966,7 @@ function wsosinterpepinormeucl3(T; options...)
 end
 
 function indirect1(T; options...)
-    tol = 1e-3
+    tol = test_tol(T)
     Random.seed!(1)
     (n, p) = (3, 2)
     c = rand(T(0):T(9), n)
@@ -2981,7 +2981,7 @@ function indirect1(T; options...)
 end
 
 function indirect2(T; options...)
-    tol = 1e-3
+    tol = test_tol(T)
     c = T[0, 0, -1, -1]
     A = LinearMaps.LinearMap(T[1 0 0 0; 0 1 0 0])
     b = T[0.5, 1]
@@ -2996,7 +2996,7 @@ function indirect2(T; options...)
 end
 
 function indirect3(T; options...)
-    tol = 1e-3
+    tol = test_tol(T)
     Random.seed!(1)
     c = T[1, 0, 0, 0, 0, 0]
     A_mat = rand(T(-9):T(9), 6, 6)
@@ -3012,7 +3012,7 @@ function indirect3(T; options...)
 end
 
 function indirect4(T; options...)
-    tol = 1e-3
+    tol = test_tol(T)
     c = zeros(T, 3)
     A = LinearMaps.LinearMap(-I, 3)
     b = [one(T), one(T), T(3)]
@@ -3025,7 +3025,7 @@ function indirect4(T; options...)
 end
 
 function indirect5(T; options...)
-    tol = 1e-3
+    tol = test_tol(T)
     c = zeros(T, 3)
     A = LinearMaps.LinearMap(-I, 3)
     b = [one(T), one(T), T(3)]
