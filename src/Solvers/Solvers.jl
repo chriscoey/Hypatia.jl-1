@@ -170,19 +170,14 @@ above the iteration log.
     after modifying `c`, `b` or `h` can keep the scaling of the loaded model, so to
     change them by many orders of magnitude, load the changed model instead. Nothing is
     rescaled if `A` or `G` is a linear operator that is not converted to a matrix.
-  - `init_tol_qr::Real = 1000 * eps(T)`: tolerance for primal and dual equality constraints
-    that depend on others. These are removed before solving, or if they contradict the
-    others, no iterations are needed. In the QR factorizations for this and for the initial
-    point, pivots at most this times the largest norm of an equality count as zero. These
-    norms are those of the rows of `A` for the primal equalities, and of the columns of
-    `[A; G]` for the dual ones, or of `G` if the primal ones are eliminated, in the rescaled
-    model. A larger value also removes primal and dual equalities that are only nearly
-    dependent, which can change the result, even to `Optimal` for an infeasible model. With
-    a much smaller value, dependent equalities are kept, and the solver can fail. Every
-    solution or certificate must still pass the tests for all constraints of the rescaled
-    model, also for the removed ones and those that a `QRCholDenseSystemSolver` eliminates.
-    A `SymIndefIndirectSystemSolver` does not use this. It also looks for contradictions,
-    but keeps all equalities.
+  - `init_tol_qr::Real = 1000 * eps(T)`: primal and dual equality constraints that depend on
+    others are removed before solving. If they contradict the others, usually no iterations
+    are needed. In the QR factorizations for this and for the initial point, pivots at most
+    this times the largest norm of an equality, after rescaling, count as zero. A larger
+    value also removes equalities that are only nearly dependent, which can change the
+    result, even to `Optimal` for an infeasible model. With a much smaller value, dependent
+    equalities are kept, and the solver can fail. A `SymIndefIndirectSystemSolver` does not
+    use this. It also looks for contradictions, but keeps all equalities.
   - `stepper::Stepper{T} = CombinedStepper{T}()`: stepping procedure, either
     `CombinedStepper` or `PredOrCentStepper`.
   - `syssolver::Union{Nothing, SystemSolver{T}} = nothing`: linear system solver for

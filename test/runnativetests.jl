@@ -2938,17 +2938,17 @@ end
             Solvers.load(solver, model)
             return solver
         end
-        function check_solve(solver, is_consistent)
+        function check_solve(solver, status)
             max_prods[] = 100_000
             Solvers.solve(solver)
-            status = Solvers.get_status(solver)
-            if is_consistent
-                @test status == Solvers.Optimal
+            @test Solvers.get_status(solver) == status
+            if status == Solvers.Optimal
                 @test Solvers.get_primal_obj(solver) ≈ 1 rtol = 10 * solver.tol
                 # the next solve does not start from a solution that is not finite
                 fill!(solver.used_syssolver.sol_const.vec, NaN)
             else
-                @test status in (Solvers.PrimalInfeasible, Solvers.DualInfeasible)
+                # the setup finds the contradiction
+                @test Solvers.get_num_iters(solver) == 0
             end
             return
         end
@@ -2960,21 +2960,41 @@ end
             G = Matrix{T}(-I, 6, 6)
             for (A, G) in ((A, G), ProductOperator.((A, G), Ref(max_prods)))
                 solver = get_solver(T.(1:6), A, T[1, 2], G; rescale)
-                for (b, is_consistent) in
-                    ((T[1, 2], true), (T[-2, 1], false), (T[1, 2], true))
+                for (b, status) in (
+                    (T[1, 2], Solvers.Optimal),
+                    (T[-2, 1], Solvers.PrimalInfeasible),
+                    (T[1, 2], Solvers.Optimal),
+                )
                     Solvers.modify_b(solver, b)
-                    check_solve(solver, is_consistent)
+                    check_solve(solver, status)
                 end
             end
         end
 
         # minimize x_1 + 2*x_2 + c_3*x_3 subject to sum(x) = 1, x_1 + x_3 ≥ 0, x_2 ≥ 0, which is
-        # unbounded unless c_3 = 1. The last three do not end for BigFloat, Float64 and Float32 if the
-        # solver goes on although x does not change
+        # unbounded unless c_3 = 1
         G = ProductOperator(T[-1 0 -1; 0 -1 0], max_prods)
-        for c_3 in (1, 3, 9, 17, 52, 144)
+        for c_3 in (1, 3, 9)
             solver = get_solver(T[1, 2, c_3], T[1 1 1], T[1], G; rescale = false)
-            check_solve(solver, c_3 == 1)
+            check_solve(solver, c_3 == 1 ? Solvers.Optimal : Solvers.DualInfeasible)
+        end
+
+        # the linear systems also have no solution unless c_3 = 1. From a large x with A*x = 0 and
+        # G*x = 0, the steps are smaller than the rounding errors of x, but each of them changes y and
+        # makes the residual a little smaller, so the solve must end because x does not change
+        G = ProductOperator(T[-1 0 -1; 0 -0.1 0], max_prods)
+        solver = get_solver(T[1, 2, 1], T[1 1 1], T[1], G; rescale = false)
+        solver.iter_limit = 0
+        max_prods[] = 1000
+        Solvers.solve(solver)
+        (; rhs_sub, sol_sub, block_solver) = solver.used_syssolver
+        fill!(solver.max_res.vec, eps(T))
+        for c_3 in (9, 17, 52)
+            rhs_sub.vec .= [-1, -2, -c_3, 1, 0, 0]
+            sol_sub.vec .= eps(T)^-2 * [1, 0, -1, 0, 0, 0]
+            max_prods[] = 1000
+            ratio = Solvers.solve_iterative(block_solver, solver, sol_sub, rhs_sub, one(T))
+            @test 1 < ratio < Inf
         end
     end
 
