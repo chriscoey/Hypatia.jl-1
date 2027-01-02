@@ -37,6 +37,31 @@ jobs:
             os: ubuntu-latest
             arch: x64
             test_files: 'moi'
+          - version: '1.10'
+            os: ubuntu-latest
+            arch: x64
+            test_files: 'polyutils;native'
+            core: 'SkylakeX'
+          - version: '1.10'
+            os: ubuntu-latest
+            arch: x64
+            test_files: 'polyutils;native'
+            core: 'Haswell'
+          - version: '1.10'
+            os: ubuntu-latest
+            arch: x64
+            test_files: 'polyutils;native'
+            core: 'Zen'
+          - version: '1'
+            os: ubuntu-latest
+            arch: x64
+            test_files: 'polyutils;native'
+            core: 'Haswell'
+          - version: '1'
+            os: ubuntu-latest
+            arch: x64
+            test_files: 'polyutils;native'
+            core: 'Zen'
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -44,6 +69,8 @@ jobs:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
       - uses: julia-actions/cache@v3
+      - if: ${{ matrix.core != '' }}
+        run: echo "OPENBLAS_CORETYPE=${{ matrix.core }}" >> $GITHUB_ENV
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         env:
