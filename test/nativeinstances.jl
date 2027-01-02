@@ -230,7 +230,7 @@ function consistent1(T; options...)
     h = zeros(T, q)
     cones = Cone{T}[Cones.Nonnegative{T}(q)]
 
-    r = build_solve_check(c, A, b, G, h, cones, 10 * test_tol(T); options...)
+    r = build_solve_check(c, A, b, G, h, cones, test_tol(T); options...)
     @test r.status == Solvers.Optimal
 end
 
@@ -408,7 +408,7 @@ function nonnegative1(T; options...)
 end
 
 function nonnegative2(T; options...)
-    tol = 2 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (n, p, q) = (5, 2, 10)
     c = rand(T(0):T(9), n)
@@ -423,7 +423,7 @@ function nonnegative2(T; options...)
 end
 
 function nonnegative3(T; options...)
-    tol = 2 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (n, p, q) = (15, 6, 15)
     c = rand(T(0):T(9), n)
@@ -1048,7 +1048,7 @@ function epinorminf1(T; options...)
 end
 
 function epinorminf2(T; options...)
-    tol = 10 * test_tol(T)
+    tol = test_tol(T)
     l = 3
     L = 2l + 1
     c = collect(T, (-l):l)
@@ -1146,7 +1146,7 @@ function epinorminf6(T; options...)
 end
 
 function epinorminf7(T; options...)
-    tol = eps(T)^0.2
+    tol = test_tol(T)
     c = T[1, -1, 1, 1]
     A = T[1 0 0 0; 0 1 0 0; 0 0 1 0]
     b = T[-0.4, 0.3, -0.3]
@@ -1535,7 +1535,7 @@ function matrixepipersquare1(T; options...)
 end
 
 function matrixepipersquare2(T; options...)
-    tol = 100 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (Xn, Xm) = (2, 3)
     for is_complex in (false, true)
@@ -1570,7 +1570,7 @@ function matrixepipersquare2(T; options...)
 end
 
 function matrixepipersquare3(T; options...)
-    tol = 5 * test_tol(T)
+    tol = test_tol(T)
     Random.seed!(1)
     (Xn, Xm) = (3, 4)
     for is_complex in (false, true)
