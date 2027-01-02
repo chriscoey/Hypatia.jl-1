@@ -1,0 +1,29 @@
+name: Relaxed
+on:
+  push:
+    branches: [scratch/ci-tol7]
+jobs:
+  native:
+    name: ${{ matrix.core }} ${{ matrix.version }} ${{ matrix.threads }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ['Haswell', 'SkylakeX', 'Zen', 'Sandybridge', 'Nehalem']
+        version: ['1', '1.10']
+        threads: [1, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v3
+      - name: Install dependencies
+        run: julia --project=/tmp/env -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["CliqueTrees", "DynamicPolynomials", "Combinatorics", "GenericLinearAlgebra", "LinearMaps", "SpecialFunctions", "MathOptInterface"]); Pkg.instantiate()'
+      - name: Run
+        env:
+          OPENBLAS_CORETYPE: ${{ matrix.core }}
+          OPENBLAS_NUM_THREADS: ${{ matrix.threads }}
+          HYP_ROOT: ${{ github.workspace }}
+        run: julia --project=/tmp/env scratch/native.jl default nopre indirect primal dual
