@@ -144,13 +144,13 @@ LinearMaps._unsafe_mul!(_, ::ProductOperator, ::Number) = error("converted to a 
 
 SparseArrays.sparse(::ProductOperator) = error("converted to a sparse matrix")
 
-# options for the ways in which the setup handles the equalities
-function setup_options(T::Type{<:Real}, syssolver = nothing)
-    return (
-        (; syssolver, reduce = false),
-        (; syssolver, reduce = true),
-        (; syssolver = Solvers.SymIndefIndirectSystemSolver{T}()),
-    )
+# system solvers for the ways in which the setup handles the equalities: it keeps or eliminates
+# them, and the last way also needs no factorizations
+function direct_syssolvers(T::Type{<:Real})
+    return (Solvers.SymIndefDenseSystemSolver{T}(), Solvers.QRCholDenseSystemSolver{T}())
+end
+function all_syssolvers(T::Type{<:Real})
+    return (direct_syssolvers(T)..., Solvers.SymIndefIndirectSystemSolver{T}())
 end
 
 function get_log(solver::Solvers.Solver)
@@ -390,9 +390,9 @@ end
                 @test getfield(model2, k) ≈ getfield(model1, k) rtol = tol
             end
             @test scale2 ≈ scale1 / d rtol = tol
-            for reduce in (false, true), iter_limit in (0, 1, 3)
-                solver1 = solve_scaled(model1; reduce, iter_limit)
-                solver2 = solve_scaled(model2; reduce, iter_limit)
+            for syssolver in direct_syssolvers(T), iter_limit in (0, 1, 3)
+                solver1 = solve_scaled(model1; syssolver, iter_limit)
+                solver2 = solve_scaled(model2; syssolver, iter_limit)
                 @test Solvers.get_num_iters(solver1) == iter_limit
                 @test solver2.point.vec ≈ solver1.point.vec rtol = 10 * tol
             end
@@ -437,8 +437,10 @@ end
         (c, A, b, h) = (T[3, 4], T[0 1], T[2], T[0, 0])
         G = -Matrix{T}(I, 2, 2)
         cones = Cone{T}[Cones.EpiNormEucl{T}(2)]
-        for reduce in (false, true), (c_unit, b_unit) in ((1, 1), (4, 4), (1 // 64, 1 // 4))
-            solver = Solvers.Solver{T}(; verbose = false, reduce)
+        for syssolver in direct_syssolvers(T),
+            (c_unit, b_unit) in ((1, 1), (4, 4), (1 // 64, 1 // 4))
+
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             obj_offset = T(5)
             (c1, b1) = (c_unit * c, b_unit * b)
             r = build_solve_check(c1, A, b1, G, h, cones, tol; obj_offset, solver)
@@ -504,16 +506,11 @@ end
         c = T[10 * eps(T), -4]
         h = T[1]
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
-        for reduce in (false, true), is_sparse in (false, true)
+        for syssolver in direct_syssolvers(T), is_sparse in (false, true)
             is_sparse && !(Hypatia.USE_GPL_LIBS && T == Float64) && continue
             (A, G) = (T[1 0], T[0 1])
             is_sparse && ((A, G) = sparse.((A, G)))
-            solver = Solvers.Solver{T}(;
-                verbose = false,
-                reduce,
-                syssolver = Solvers.QRCholDenseSystemSolver{T}(),
-                use_dense_model = !is_sparse,
-            )
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, Hypatia.Models.Model{T}(c, A, T[1], G, h, cones))
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
@@ -541,7 +538,7 @@ end
             (c, A, b) = (T[0, t], T[1 1; 1 -1], T[t, t])
             is_sparse && (A = sparse(A))
             G = zeros(T, 0, 2)
-            solver = Solvers.Solver{T}(; verbose = false, use_dense_model = !is_sparse)
+            solver = Solvers.Solver{T}(verbose = false)
             Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, T[], no_cones))
             Solvers.solve(solver)
             @test !solver.used_rescaling
@@ -566,10 +563,8 @@ end
             is_sparse && ((A, G) = sparse.((A, G)))
             solver = Solvers.Solver{T}(;
                 verbose = false,
-                reduce = false,
                 iter_limit = 0,
                 syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
-                use_dense_model = !is_sparse,
             )
             Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
             Solvers.solve(solver)
@@ -638,14 +633,12 @@ end
         end
         # the entries have type T after rescaling
         for G in (sparse(fill(-1e40, 1, 1)), fill(-1e40, 1, 1), -1e40 * I),
-            syssolver in
-            (Solvers.QRCholDenseSystemSolver{T}(), Solvers.SymIndefDenseSystemSolver{T}()),
-            use_dense_model in (false, true)
+            syssolver in direct_syssolvers(T)
 
             cones = Cone{T}[Cones.Nonnegative{T}(1)]
             model =
                 Hypatia.Models.Model{T}(T[1e20], zeros(T, 0, 1), T[], G, T[-1e20], cones)
-            solver = Solvers.Solver{T}(; verbose = false, syssolver, use_dense_model)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
@@ -661,11 +654,8 @@ end
             (n, p) = (8, 3)
             A1 = sprandn(T, p, n, 0.5) + sparse(one(T) * I, p, n)
             G1 = sparse(-one(T) * I, n, n)
-            for dep in (0, 2), # number of dependent dual equalities
-                syssolver in
-                (Solvers.SymIndefSparseSystemSolver, Solvers.QRCholDenseSystemSolver),
-                modified in (false, true)
-
+            # with 0 or 2 dependent dual equalities
+            for dep in (0, 2), modified in (false, true)
                 (A, G) = (hcat(A1, A1[:, 1:dep]), hcat(G1, G1[:, 1:dep]))
                 b = A * T.(1:(n + dep))
                 c = A' * ones(T, p) - G' * ones(T, n)
@@ -674,10 +664,8 @@ end
                 solver = Solvers.Solver{T}(;
                     verbose = false,
                     iter_limit = 0,
-                    reduce = false,
                     rescale = false,
-                    use_dense_model = false,
-                    syssolver = syssolver{T}(),
+                    syssolver = Solvers.SymIndefSparseSystemSolver{T}(),
                 )
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
@@ -694,30 +682,22 @@ end
 
     @testset "setup defaults and repeated setup" begin
         T = Float64
-        # the defaults depend on the current system solver, and given values are kept
+        # the elimination of the equality and the type of the data follow the current system solver
         (c, A, b, G, h) = (T[0, 1], sparse(T[1 0]), T[1], sparse(T[0 -1]), T[0])
         model = Hypatia.Models.Model{T}(c, A, b, G, h, Cone{T}[Cones.Nonnegative{T}(1)])
         solver = Solvers.Solver{T}(verbose = false)
-        symindef = Solvers.SymIndefDenseSystemSolver{T}()
-        for (option, value, reduced, is_dense) in (
-            (:syssolver, solver.syssolver, true, true),
-            (:syssolver, symindef, false, false),
-            (:use_dense_model, true, false, true),
-            (:syssolver, Solvers.QRCholDenseSystemSolver{T}(), true, true),
-            (:reduce, false, false, true),
-            (:use_dense_model, false, false, false),
-            (:use_dense_model, nothing, false, true),
-            (:reduce, nothing, true, true),
-        )
-            setproperty!(solver, option, value)
+        (symindef, qrchol) = direct_syssolvers(T)
+        for (syssolver, is_qrchol) in
+            ((nothing, true), (symindef, false), (qrchol, true), (symindef, false))
+            solver.syssolver = syssolver
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
-            @test solver.config.reduce == iszero(solver.model.p) == reduced
-            @test isnothing(solver.reduction) == !reduced
-            @test solver.config.use_dense_model == (solver.model.G isa Matrix) == is_dense
+            @test iszero(solver.model.p) == is_qrchol
+            @test isnothing(solver.reduction) == !is_qrchol
+            @test (solver.model.G isa Matrix) == is_qrchol
+            @test (solver.full_model.G isa Matrix) == is_qrchol
         end
-        @test isnothing(solver.reduce) && isnothing(solver.use_dense_model)
 
         # a solve that reuses the setup starts from the same state as the first solve
         cones = Cone{T}[Cones.EpiNormEucl{T}(3)]
@@ -807,7 +787,8 @@ end
         T = Float64
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         model = Hypatia.Models.Model{T}(T[0, 1], T[1 0], T[1], T[0 -1], T[0], cones)
-        solver = Solvers.Solver{T}(verbose = false, reduce = true)
+        syssolver = Solvers.QRCholDenseSystemSolver{T}()
+        solver = Solvers.Solver{T}(; verbose = false, syssolver)
         Solvers.load(solver, model)
         Solvers.solve(solver)
         @test Solvers.get_status(solver) == Solvers.Optimal
@@ -839,8 +820,8 @@ end
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         (A, b, c) = (T[2401 0], T[2401], T[2.0 ^ 28, 0])
         model = Hypatia.Models.Model{T}(c, A, b, zeros(T, 1, 2), T[1], cones)
-        for reduce in (false, true)
-            solver = Solvers.Solver{T}(; verbose = false, reduce = reduce)
+        for syssolver in direct_syssolvers(T)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
@@ -858,7 +839,7 @@ end
                 (1, Solvers.Optimal, Solvers.Optimal),
                 (2, Solvers.PrimalInfeasible, Solvers.DualInfeasible),
             ),
-            reduce in (false, true)
+            syssolver in direct_syssolvers(T)
 
             b = T[1, 2, 1, b_last]
             for (c, A, b, status) in (
@@ -867,7 +848,7 @@ end
             )
                 G = zeros(T, 1, length(c))
                 model = Hypatia.Models.Model{T}(c, A, b, G, T[1], cones)
-                solver = Solvers.Solver{T}(; verbose = false, reduce = reduce)
+                solver = Solvers.Solver{T}(; verbose = false, syssolver)
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
                 @test Solvers.get_status(solver) == status
@@ -877,15 +858,15 @@ end
 
     @testset "numbers of independent equalities, $T" for T in all_reals
         # the last primal or dual equality is the sum of two others, up to a distance relative to
-        # their size. Small and large entries are not rescaled. In the dual case with `reduce`, one
-        # variable is left, and if `distance` is zero, its coefficients are rounding errors relative
-        # to G
+        # their size. Small and large entries are not rescaled. In the dual case, one variable is left
+        # if the equalities are eliminated, and if `distance` is zero, its coefficients are rounding
+        # errors relative to G
         M = T[cospi(T(i^2 * j) / 7 + T(i * j) / 5) for i in 1:12, j in 1:5]
         for scale in (eps(T), inv(eps(T))),
             distance in (zero(T), 10^5 * eps(T)),
             is_dual in (false, true),
             type in (Matrix, sparse),
-            reduce in (false, true)
+            syssolver in direct_syssolvers(T)
 
             (A, G) = (M[1:4, :], M[5:12, :])
             if is_dual
@@ -897,13 +878,12 @@ end
             (c, b) = (-A' * ones(T, 4) - G' * ones(T, 8), A * ones(T, 5))
             cones = Cone{T}[Cones.Nonnegative{T}(8)]
             model = Hypatia.Models.Model{T}(c, A, b, G, ones(T, 8), cones)
-            syssolver = Solvers.QRCholDenseSystemSolver{T}()
-            options = (; syssolver, reduce, rescale = false, use_dense_model = false)
-            solver = Solvers.Solver{T}(; default_options..., options..., iter_limit = 0)
+            options = (; syssolver, rescale = false, iter_limit = 0)
+            solver = Solvers.Solver{T}(; default_options..., options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             (num_y, num_x) = length.((solver.y_keep_idxs, solver.x_keep_idxs))
-            reduce && (num_x += num_y) # the variables that were eliminated
+            isnothing(solver.reduction) || (num_x += num_y) # the variables that were eliminated
             num_dependent = Int(iszero(distance))
             @test num_y == (is_dual ? 4 : 4 - num_dependent)
             @test num_x == (is_dual ? 5 - num_dependent : 5)
@@ -913,7 +893,8 @@ end
         (A, G) = (T[inv(eps(T)) 0 0], T[0 1 0; 0 0 1])
         cones = Cone{T}[Cones.Nonnegative{T}(2)]
         model = Hypatia.Models.Model{T}(zeros(T, 3), A, T[0], G, ones(T, 2), cones)
-        options = (; reduce = true, rescale = false, iter_limit = 0)
+        syssolver = Solvers.QRCholDenseSystemSolver{T}()
+        options = (; syssolver, rescale = false, iter_limit = 0)
         solver = Solvers.Solver{T}(; default_options..., options...)
         Solvers.load(solver, model)
         Solvers.solve(solver)
@@ -1084,11 +1065,6 @@ end
                 (; preprocess = false, syssolver),
                 "system solvers require `preprocess = true`",
             ),
-            ((; preprocess = false, reduce = true), "`reduce = true` requires"),
-            (
-                (; reduce = true, syssolver = Solvers.SymIndefIndirectSystemSolver{T}()),
-                "`reduce = true` factorizes `A`",
-            ),
             ((; near_factor = 0.5), "`near_factor` is 0.5"),
             ((; tol_feas = -1), "`tol_feas` is -1.0"),
             ((; init_tol_qr = NaN), "`init_tol_qr` is NaN"),
@@ -1173,12 +1149,9 @@ end
             return
         end
 
-        sparse_options = (;
-            use_dense_model = false,
-            reduce = false,
-            syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
-        )
-        for options in ((;), (; rescale = false), sparse_options),
+        # this system solver keeps sparse data
+        symindef = (; syssolver = Solvers.SymIndefDenseSystemSolver{T}())
+        for options in ((;), (; rescale = false), symindef),
             x in T[NaN, Inf, -Inf],
             new_data in (
                 (; c = T[1, x]),
@@ -1261,11 +1234,10 @@ end
     @testset "equalities without variables" begin
         T = Float64
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
-        for A in (zeros(T, 2, 0), spzeros(T, 2, 0)), reduce in (false, true)
+        for A in (zeros(T, 2, 0), spzeros(T, 2, 0)), syssolver in direct_syssolvers(T)
             model =
                 Hypatia.Models.Model{T}(T[], A, zeros(T, 2), zeros(T, 1, 0), T[1], cones)
-            use_dense_model = A isa Matrix
-            solver = Solvers.Solver{T}(; verbose = false, reduce, use_dense_model)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
@@ -1545,7 +1517,7 @@ end
                 )
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
-                @test solver.config.syssolver isa Solvers.SymIndefSparseSystemSolver{T}
+                @test solver.used_syssolver isa Solvers.SymIndefSparseSystemSolver{T}
                 @test Solvers.get_status(solver) == Solvers.Optimal
             end
         end
@@ -1613,18 +1585,16 @@ end
             @test Solvers.get_primal_obj(solver) ≈ opt_val - shift atol = 1e-6
         end
 
-        # options that need matrices, which an operator is converted to by use_dense_model
-        for (A, G, options) in (
-            (T[1 1], G_op, (; syssolver = Solvers.SymIndefDenseSystemSolver{T}())),
-            (T[1 1], G_op, (; use_dense_model = false)),
-        )
-            solver = Solvers.Solver{T}(; verbose = false, options...)
-            Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
-            @test_throws "requires `use_dense_model = true`" Solvers.solve(solver)
-            # the option can be corrected without loading the model again
-            solver.use_dense_model = true
+        # all other system solvers convert an operator to a dense matrix
+        symindefs = Any[Solvers.SymIndefDenseSystemSolver{T}()]
+        Hypatia.USE_GPL_LIBS && push!(symindefs, Solvers.SymIndefSparseSystemSolver{T}())
+        for symindef in symindefs
+            solver = Solvers.Solver{T}(; verbose = false, syssolver = symindef)
+            Solvers.load(solver, Hypatia.Models.Model{T}(c, A_op, T[1], G_op, h, cones))
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
+            @test Solvers.get_primal_obj(solver) ≈ 1 atol = 1e-6
+            @test solver.full_model.A isa Matrix && solver.full_model.G isa Matrix
         end
 
         # dependent equalities with an operator G
@@ -1669,11 +1639,11 @@ end
         infeasible = (T[256, 0], T[1 0; 0 M; 0 M], T[16, 0, 1])
         for ((c, A, b), status) in
             ((unbounded, Solvers.DualInfeasible), (infeasible, Solvers.PrimalInfeasible)),
-            options in setup_options(T)
+            syssolver in all_syssolvers(T)
 
             G = zeros(T, 1, length(c))
             model = Hypatia.Models.Model{T}(c, A, b, G, T[1], cones)
-            solver = Solvers.Solver{T}(; verbose = false, options...)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status
@@ -1707,16 +1677,11 @@ end
                     Solvers.PrimalInfeasible,
                 ),
             ),
-            options in setup_options(T)
+            syssolver in all_syssolvers(T)
 
             cones = Cone{T}[Cones.Nonnegative{T}(length(h))]
             model = Hypatia.Models.Model{T}(c, A, b, G, h, cones)
-            solver = Solvers.Solver{T}(;
-                verbose = false,
-                rescale = false,
-                use_dense_model = false,
-                options...,
-            )
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status
@@ -1779,17 +1744,12 @@ end
                 ),
             ),
             is_sparse in (false, true),
-            options in setup_options(T, Solvers.QRCholDenseSystemSolver{T}()),
+            syssolver in all_syssolvers(T),
             rescale in (false, true)
 
             is_sparse && ((A, G) = sparse.((A, G)))
             cones = Cone{T}[Cones.Nonnegative{T}(length(h))]
-            solver = Solvers.Solver{T}(;
-                verbose = false,
-                rescale,
-                use_dense_model = !is_sparse,
-                options...,
-            )
+            solver = Solvers.Solver{T}(; verbose = false, rescale, syssolver)
             Solvers.load(solver, Hypatia.Models.Model{T}(c, A, b, G, h, cones))
             Solvers.solve(solver)
             status = Solvers.get_status(solver)
@@ -1807,7 +1767,8 @@ end
         (c, A, b) = (T[0, 1, 0], T[1 1 0; 1 1+1e-9 0; 0 0 1e-13], T[1, 2, 1e-4])
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         model = Hypatia.Models.Model{T}(c, A, b, T[0 0 1], T[1], cones)
-        options = (; verbose = false, rescale = false, reduce = true, iter_limit = 3)
+        syssolver = Solvers.QRCholDenseSystemSolver{T}()
+        options = (; verbose = false, rescale = false, iter_limit = 3, syssolver)
         solver = Solvers.Solver{T}(; options...)
         Solvers.load(solver, model)
         Solvers.solve(solver)
@@ -1822,13 +1783,13 @@ end
         M = ones(T, 2, 1)
         for violation in T[1, 1e-4, 1e-9],
             is_primal in (true, false),
-            options in setup_options(T)
+            syssolver in all_syssolvers(T)
 
             v = [1, 1 + violation]
             (c, A, b) = (is_primal ? (zeros(T, 1), M, v) : (v, Matrix(M'), zeros(T, 1)))
             G = zeros(T, 1, length(c))
             model = Hypatia.Models.Model{T}(c, A, b, G, T[1], cones)
-            solver = Solvers.Solver{T}(; verbose = false, rescale = false, options...)
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             if violation < solver.tol_feas
@@ -1950,12 +1911,8 @@ end
     @testset "dependent dual equalities, types of G" begin
         # minimize x₂ subject to x₂ ≥ 0, where x₁ is free with zero cost
         T = Float64
-        for G in (T[0 -1], sparse(T[0 -1]), T[0, -1]')
-            solver = Solvers.Solver{T}(;
-                verbose = false,
-                rescale = false,
-                use_dense_model = false,
-            )
+        for G in (T[0 -1], sparse(T[0 -1]), T[0, -1]'), syssolver in direct_syssolvers(T)
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
             cones = Cone{T}[Cones.Nonnegative{T}(1)]
             model = Hypatia.Models.Model{T}(T[0, 1], zeros(T, 0, 2), T[], G, T[0], cones)
             Solvers.load(solver, model)
@@ -1985,7 +1942,7 @@ end
         for perturb! in (scale_x!, make_nonfinite!)
             syssolver =
                 InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), perturb!)
-            solver = Solvers.Solver{T}(; verbose = false, reduce = false, syssolver)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, model())
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
@@ -2027,7 +1984,7 @@ end
             syssolver =
                 InaccurateSystemSolver{T}(Solvers.SymIndefDenseSystemSolver{T}(), perturb!)
             options = (; default_options..., opts..., syssolver, rescale = false)
-            solver = Solvers.Solver{T}(; options..., reduce = false)
+            solver = Solvers.Solver{T}(; options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             return solver
@@ -2384,8 +2341,8 @@ end
 
         # the first model with a third variable, which has cost 1 and is equal to 1024
         args = (T[1, 0, 1], T[0 0 1], T[1024], [G zeros(T, 6)], 16 * h, psd)
-        for reduce in (true, false)
-            solver = get_solver(args...; reduce)
+        for syssolver in direct_syssolvers(T)
+            solver = get_solver(args...; syssolver)
             @test Solvers.get_status(solver) == Solvers.DualIllPosed
             test_illposed(solver, 100 * solver.tol_illposed)
 
@@ -2678,19 +2635,19 @@ end
 
     @testset "progress if residuals are zero or proportional to tau, $T" for T in all_reals
         # x₁ = -1, x ≥ 0 is infeasible, and so is x₁ + x₂ = -2, x ≥ 0, for which the initial point is
-        # a certificate except for tau if reduce = true. Minimizing -x₂ with x₁ = 1, x₂ ≥ 0 is
-        # unbounded
+        # a certificate except for tau if the equality is eliminated. Minimizing -x₂ with x₁ = 1,
+        # x₂ ≥ 0 is unbounded
         for (c, A, b, G, status) in (
                 (T[0, 0], T[1 0], T[-1], T[-1 0; 0 -1], Solvers.PrimalInfeasible),
                 (T[1, 0], T[1 1], T[-2], T[-1 0; 0 -1], Solvers.PrimalInfeasible),
                 (T[0, -1], T[1 0], T[1], T[0 -1], Solvers.DualInfeasible),
             ),
-            reduce in (false, true)
+            syssolver in direct_syssolvers(T)
 
             q = size(G, 1)
             cones = Cone{T}[Cones.Nonnegative{T}(q)]
             model = Hypatia.Models.Model{T}(c, A, b, G, zeros(T, q), cones)
-            solver = Solvers.Solver{T}(; verbose = false, reduce)
+            solver = Solvers.Solver{T}(; verbose = false, syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == status
@@ -2712,22 +2669,17 @@ end
         @test Solvers.get_primal_obj(solver) ≈ 1
     end
 
-    @testset "QRChol without rescaling, types of A and G" begin
+    @testset "types of A and G, without rescaling" begin
         # minimize x₂ subject to x₂ ≥ 0, and x₁ = 1 unless A is empty
         T = Float64
         As = [T[1 0], sparse(T[1 0]), sparse(Int32[1], Int32[1], T[1], 1, 2)]
         Gs = [T[0 -1], sparse(T[0 -1]), T[0, -1]', -one(T) * I]
-        for A in vcat(As, [zeros(T, 0, 2)]), G in Gs, reduce in (false, true)
+        for A in vcat(As, [zeros(T, 0, 2)]), G in Gs, syssolver in direct_syssolvers(T)
             q = (G isa UniformScaling ? 2 : 1)
             iszero(size(A, 1)) && q == 1 && continue
             b = ones(T, size(A, 1))
             cones = Cone{T}[Cones.Nonnegative{T}(q)]
-            solver = Solvers.Solver{T}(;
-                verbose = false,
-                reduce = reduce,
-                rescale = false,
-                use_dense_model = false,
-            )
+            solver = Solvers.Solver{T}(; verbose = false, rescale = false, syssolver)
             model = Hypatia.Models.Model{T}(T[0, 1], A, b, G, zeros(T, q), cones)
             Solvers.load(solver, model)
             Solvers.solve(solver)
@@ -2781,7 +2733,6 @@ end
                 default_options...,
                 rescale = false,
                 preprocess = false,
-                reduce = false,
                 syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
                 default_tol_relax,
             )
@@ -2804,7 +2755,6 @@ end
             verbose = false,
             iter_limit = 30,
             preprocess = false,
-            reduce = false,
             rescale = false,
             syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
         )
@@ -2846,7 +2796,7 @@ end
         # solve for rhs_sub from sol_sub, and return the largest ratio of a residual to its limit
         # that the solver reports, which is the true one
         function get_ratio(solver, max_res; tau = one(T))
-            (; rhs_sub, sol_sub, block_solver) = solver.config.syssolver
+            (; rhs_sub, sol_sub, block_solver) = solver.used_syssolver
             fill!(solver.max_res.vec, max_res)
             max_prods[] = 1000
             ratio = Solvers.solve_iterative(block_solver, solver, sol_sub, rhs_sub, tau)
@@ -2885,7 +2835,7 @@ end
                 is_dual = Cones.use_dual_barrier(cone_k)
                 W[idxs_k, idxs_k] = (is_dual ? Cones.inv_hess : Cones.hess)(cone_k)
             end
-            (; rhs_sub, sol_sub) = solver.config.syssolver
+            (; rhs_sub, sol_sub) = solver.used_syssolver
             (; x, z) = sol_sub
 
             function solve_rhs(max_res, rhs_x, rhs_y)
@@ -2918,7 +2868,7 @@ end
             for val in (NaN, Inf)
                 rhs_sub.x[1] = val
                 fill!(sol_sub.vec, 0)
-                (; block_solver) = solver.config.syssolver
+                (; block_solver) = solver.used_syssolver
                 ratio =
                     Solvers.solve_iterative(block_solver, solver, sol_sub, rhs_sub, one(T))
                 @test isinf(ratio) && all(isnan, sol_sub.vec)
@@ -2932,7 +2882,7 @@ end
         get_prod(x) = (G * x) / ((num_prods[] += 1) == wrong_prod[] ? 1024 : 1)
         G_op = LinearMaps.LinearMap{T}(get_prod, y -> G' * y, 12, 6)
         solver = get_solver(zeros(T, 0, 6), T[], G_op, ones(T, 12), cones)
-        (; rhs_sub, sol_sub) = solver.config.syssolver
+        (; rhs_sub, sol_sub) = solver.used_syssolver
         rhs_sub.x .= rhs_x
         rhs_sub.z .= rhs_z
         ratios = map((0, 2)) do wrong
@@ -2950,7 +2900,7 @@ end
         cones = Cone{T}[Cones.Nonnegative{T}(1)]
         for (p, sol_y, rhs_z) in ((1, 4 / eps(T), 0), (0, 0, 2 / eps(T)))
             solver = get_solver(ones(T, p, 1), ones(T, p), ones(T, 1, 1), T[2], cones)
-            (; rhs_sub, sol_sub) = solver.config.syssolver
+            (; rhs_sub, sol_sub) = solver.used_syssolver
             fill!(rhs_sub.vec, 0)
             rhs_sub.x .= 1
             rhs_sub.z .= rhs_z
@@ -2966,14 +2916,14 @@ end
         # no variables
         for p in (0, 1)
             solver = get_solver(zeros(T, p, 0), zeros(T, p), zeros(T, 1, 0), T[1], cones)
-            (; rhs_sub, sol_sub) = solver.config.syssolver
+            (; rhs_sub, sol_sub) = solver.used_syssolver
             fill!(rhs_sub.vec, 1)
             fill!(sol_sub.vec, 0)
             @test get_ratio(solver, one(T)) == 2 * p
             @test sol_sub.z == [-1]
             # z is not finite, which the residuals do not show
             rhs_sub.z .= Inf
-            (; block_solver) = solver.config.syssolver
+            (; block_solver) = solver.used_syssolver
             ratio = Solvers.solve_iterative(block_solver, solver, sol_sub, rhs_sub, one(T))
             @test isinf(ratio) && all(isnan, sol_sub.vec)
         end
@@ -3030,7 +2980,7 @@ end
                 @test T == Float32 || status != Solvers.NearOptimal
             end
             # the next solve does not start from a solution that is not finite
-            fill!(solver.config.syssolver.sol_const.vec, NaN)
+            fill!(solver.used_syssolver.sol_const.vec, NaN)
             return
         end
 
@@ -3072,7 +3022,7 @@ end
             (syssolver, real_types) in syssolvers,
             T in real_types
 
-            options = (; default_options..., syssolver = syssolver{T}(), reduce = false)
+            options = (; default_options..., syssolver = syssolver{T}())
             name = Solvers.solver_name(options.syssolver)
             test_instance_solver(inst_name, T, options, name)
         end
@@ -3082,11 +3032,7 @@ end
             T = Float64
             cones = Cone{T}[Cones.Nonnegative{T}(1)]
             model = Hypatia.Models.Model{T}(T[1], zeros(T, 0, 1), T[], T[-1]', T[-1], cones)
-            solver = Solvers.Solver{T}(
-                verbose = false,
-                syssolver = syssolver{T}(),
-                reduce = false,
-            )
+            solver = Solvers.Solver{T}(verbose = false, syssolver = syssolver{T}())
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
@@ -3171,12 +3117,15 @@ end
                 @test Solvers.apply_lhs(solver.stepper, solver).vec ≈ rhs.vec
                 # the largest residuals for the iterative solver
                 fill!(solver.max_res.vec, 1e-10)
-                test_solvers = [
+                test_solvers = Tuple{Solvers.SystemSolver{T}, T}[
                     (Solvers.SymIndefDenseSystemSolver{T}(), 1e-8),
-                    (Solvers.QRCholDenseSystemSolver{T}(use_dual_form = false), 1e-8),
-                    (Solvers.QRCholDenseSystemSolver{T}(use_dual_form = true), 1e-8),
                     (Solvers.SymIndefIndirectSystemSolver{T}(), 1e-8),
                 ]
+                # this one needs a model without equalities
+                for use_dual_form in (false, true)
+                    syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form)
+                    iszero(p) && push!(test_solvers, (syssolver, 1e-8))
+                end
                 Hypatia.USE_GPL_LIBS &&
                     push!(test_solvers, (Solvers.SymIndefSparseSystemSolver{T}(), 1e-4))
                 for (syssolver, tol) in test_solvers
@@ -3220,7 +3169,7 @@ end
             solver = Solvers.Solver{T}(; options...)
             Solvers.load(solver, model)
             Solvers.solve(solver)
-            # the numbers of variables of the two forms, after the reduction
+            # the numbers of variables of the two forms, after the elimination of the equalities
             dim_primal = rank(Matrix([A; G])) - rank(Matrix(A))
             dim_dual = q - dim_primal
             is_dual = dim_primal > 0 && something(use_dual_form, dim_dual < dim_primal)
@@ -3285,8 +3234,7 @@ end
             use_dual_form in (false, true),
             rescale in (false, true)
 
-            opts = (; rescale, use_dense_model = false)
-            test_direction(type(add(A)), type(add(G)), cones, use_dual_form; opts...)
+            test_direction(type(add(A)), type(add(G)), cones, use_dual_form; rescale)
         end
 
         # the dual form at a point where the Hessian has large or small entries
@@ -3336,22 +3284,20 @@ end
     end
 
     @testset "form of QRChol for a model with equalities, $T" for T in all_reals
-        # without the reduction, the setup does not have the QR factorization of G, which the dual form
-        # needs, even if all equalities are removed because they are dependent
-        for G in (T[-1;;], T[-1 0; 0 -1; -1 -1]), num_eq in (0, 1), reduce in (false, true)
+        # the dual form is also used if all equalities are removed because they are dependent
+        for G in (T[-1;;], T[-1 0; 0 -1; -1 -1]), num_eq in (0, 1)
             (q, n) = size(G)
             h = [zeros(T, q - 1); -one(T)]
             cones = Cone{T}[Cones.Nonnegative{T}(q)]
             (A, b) = (zeros(T, num_eq, n), zeros(T, num_eq))
             model = Hypatia.Models.Model{T}(ones(T, n), A, b, G, h, cones)
             syssolver = Solvers.QRCholDenseSystemSolver{T}()
-            solver = Solvers.Solver{T}(; default_options..., syssolver, reduce)
+            solver = Solvers.Solver{T}(; default_options..., syssolver)
             Solvers.load(solver, model)
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ 1 atol = sqrt(sqrt(eps(T)))
-            is_dual = reduce || iszero(num_eq)
-            @test size(syssolver.lhs_sub, 1) == (is_dual ? q - n : n)
+            @test size(syssolver.lhs_sub, 1) == q - n
         end
     end
 
@@ -3427,7 +3373,7 @@ end
             Solvers.solve(solver)
             @test Solvers.get_status(solver) == Solvers.Optimal
             @test Solvers.get_primal_obj(solver) ≈ obj rtol = sqrt(sqrt(eps(T)))
-            return solver.config.syssolver
+            return solver.used_syssolver
         end
         function used_syssolver(model::Hypatia.Models.Model; options...)
             solver = Solvers.Solver{T}(; default_options..., options...)
@@ -3446,24 +3392,12 @@ end
                 syssolver = used_syssolver(get_model(A2, G2); rescale)
                 @test syssolver isa (has_sparse ? Sparse : Dense)
             end
-            # each option is used, also if the system solver has to be another one for it
+            # a given system solver is used, and without preprocessing the dense one is another
             model = get_model(A, G)
             syssolver = Dense()
             @test used_syssolver(model; syssolver) === syssolver
-            for (options, S) in (
-                ((; reduce = true), Dense),
-                ((; use_dense_model = true), Dense),
-                ((; reduce = false), has_sparse ? Sparse : Dense),
-                # without equalities, G stays sparse and the matrix of the dual form is empty
-                (
-                    (; use_dense_model = false),
-                    has_sparse && size(A, 1) == 1 ? Sparse : Dense,
-                ),
-                ((; preprocess = false), has_sparse ? Sparse : SymIndefDense),
-                ((; preprocess = false, use_dense_model = true), SymIndefDense),
-            )
-                @test used_syssolver(model; options...) isa S
-            end
+            @test used_syssolver(model; preprocess = false) isa
+                  (has_sparse ? Sparse : SymIndefDense)
         end
 
         # a modified model keeps the system solver, but another model can need another one
@@ -3477,7 +3411,7 @@ end
         Solvers.load(solver, get_model(spzeros(T, 0, n), G_full))
         Solvers.solve(solver)
         @test Solvers.get_status(solver) == Solvers.Optimal
-        @test solver.config.syssolver isa Dense
+        @test solver.used_syssolver isa Dense
         @test isnothing(solver.syssolver)
 
         # entries that are zero as numbers of type T do not count
@@ -3502,7 +3436,7 @@ end
                 solver = Solvers.Solver{T}(; default_options..., iter_limit = 0, options...)
                 Solvers.load(solver, model)
                 Solvers.solve(solver)
-                return solver.config.syssolver
+                return solver.used_syssolver
             end
             (Dense, Sparse) =
                 (Solvers.QRCholDenseSystemSolver{T}, Solvers.SymIndefSparseSystemSolver{T})
@@ -3545,8 +3479,6 @@ end
                     ((;), Dense),
                     # the matrix has side p + 2n
                     ((; preprocess = false), Sparse),
-                    # with equalities, the matrix has side n - p, and otherwise q - n = 0
-                    ((; reduce = false), p == 1 ? Sparse : Dense),
                 )
 
                 model = Hypatia.Models.Model{T}(
@@ -3740,12 +3672,9 @@ end
             (syssolver, real_types) in syssolvers,
             T in real_types,
             rescale in (false, true),
-            preprocess in (false, true),
-            reduce in (false, true)
+            preprocess in (false, true)
 
-            reduce && syssolver == Solvers.SymIndefIndirectSystemSolver && continue
             if !preprocess
-                reduce && continue
                 syssolver == Solvers.QRCholDenseSystemSolver && continue
                 # dependent equalities are checked for consistency only if preprocessing
                 inst_name in ("modify4", "modify5") && continue
@@ -3755,7 +3684,6 @@ end
                 syssolver = syssolver{T}(),
                 rescale = rescale,
                 preprocess = preprocess,
-                reduce = reduce,
             )
             test_instance_solver(inst_name, T, options)
         end

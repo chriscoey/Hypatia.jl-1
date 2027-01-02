@@ -55,7 +55,7 @@ hyp_solver = (
         tol_rel_opt = tol_loose,
         tol_feas = tol_loose,
         tol_infeas = tol_tight,
-        use_dense_model = true,
+        syssolver = Hypatia.Solvers.QRCholDenseSystemSolver{Float64}(),
     ),
 )
 
