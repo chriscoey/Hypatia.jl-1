@@ -3342,11 +3342,13 @@ end
             fact = Hypatia.posdef_fact_copy!(zero(mat), mat, true, retry)
             @test (fact isa Cholesky) == retry
         end
-        # not positive semidefinite
-        mat = Symmetric(T[1 2; 2 1], :U)
+        # indefinite
+        mat = Symmetric(T[1 2 3; 2 1 1; 3 1 -2], :U)
         fact = Hypatia.posdef_fact_copy!(zero(mat), mat, true, true)
-        @test !(fact isa Cholesky)
-        @test fact \ T[3, 3] ≈ ones(T, 2)
+        @test fact isa (T <: LinearAlgebra.BlasReal ? BunchKaufman : LU)
+        @test fact \ T[6, 4, 2] ≈ ones(T, 3)
+        inv_mat = Hypatia.inv_fact!(zeros(T, 3, 3), fact)
+        @test Symmetric(inv_mat, :U) * mat ≈ I # the lower triangle can be wrong
     end
 
     @testset "QRChol with modified data, $T" for T in all_reals
