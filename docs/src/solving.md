@@ -77,10 +77,14 @@ The solver only tests whether `NearOptimal` or another near status holds if it s
 
 The status `PrimalInfeasible` means that `z` and `y` prove two statements:
 
-- The rescaled model has no solution `x` for which the sum of the absolute values is less than `eps(T)^(-3/4)`, which is `5.5e11` for `Float64`. So it may have larger solutions, and then the status is still `PrimalInfeasible`.
+- The rescaled model has no solution `x` for which the sum of the absolute values is less than about `eps(T)^(-3/4)`, which is `5.5e11` for `Float64`. So it may have larger solutions, and then the status is still `PrimalInfeasible`.
 - A close model is infeasible. Each entry of `A` and `G` changes by at most `tol` times the smaller of the largest absolute values in its row and in its column of `[A; G]`. A row or column of zeros does not count, so only the other one limits its entries, and if both are zero, the largest absolute value in `A` and `G` does.
 
 `DualInfeasible` means that `x` and `s` prove the same for the dual solutions `y` and `z`, so the close model itself is infeasible or unbounded.
+Both statements hold if each entry of `A`, `G`, `b` and `h`, or of `A`, `G` and `c` for `DualInfeasible`, also changes by rounding errors. These are at most `k * eps(T) / 2` times the entry, where `k` is the largest number of nonzeros in a column of `[A; G]` or in `[b; h]`, or for `DualInfeasible` in a row of `[A; G]` or in `c`.
+Of the objective value of the proof, `-b'y - h'z` or `-c'x`, only the part counts that exceeds the possible rounding errors, since otherwise constraints that only just have a solution can be called infeasible because of the last digits.
+Then the first statement also holds without a change of the data, unless terms in the constraints are larger than the constants and nearly cancel. Such a model can still be called infeasible although it has a smaller solution.
+The rounding errors are taken as `eps(T)` times the number of rows of `[A; G]`, or of columns for `DualInfeasible`, times the sum of the absolute values of the terms. For a million rows, this is `2.2e-10` times the sum for `Float64`, but 12% of it for `Float32`, so large models can need `Float64` for a proof of infeasibility.
 The size does not depend on `tol`.
 It is chosen because for larger solutions, the rounding errors of the constraints can exceed even what `NearOptimal` allows with the default `tol`.
 For the near statuses `NearPrimalInfeasible` and `NearDualInfeasible`, the size is only `eps(T)^(-1/2)`, or `6.7e7` for `Float64`.
