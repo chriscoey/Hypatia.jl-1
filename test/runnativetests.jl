@@ -2621,10 +2621,9 @@ end
     @testset "default options tests" begin
         println("starting default options tests")
         inst_defaults = vcat(inst_preproc, inst_infeas, inst_cones_many)
-        # these instances do not reliably reach the default tolerances
-        inst_relaxed = ["doublynonnegativetri1", "hyporootdettri3"]
         for inst_name in inst_defaults
-            default_tol_relax = (inst_name in inst_relaxed ? 100 : nothing)
+            # hyporootdettri3 has no strictly feasible point
+            default_tol_relax = (inst_name == "hyporootdettri3" ? 100 : nothing)
             options = (; default_options..., default_tol_relax)
             test_instance_solver(inst_name, Float64, options)
         end
@@ -2638,7 +2637,6 @@ end
                 default_options...,
                 rescale = false,
                 preprocess = false,
-                default_tol_relax = 10, # less accurate with these options
                 reduce = false,
                 syssolver = Solvers.SymIndefDenseSystemSolver{T}(),
             )
@@ -2680,10 +2678,6 @@ end
                 preprocess = false,
                 reduce = false,
                 syssolver = Solvers.SymIndefIndirectSystemSolver{T}(),
-                tol_feas = 1e-4,
-                tol_rel_opt = 1e-4,
-                tol_abs_opt = 1e-4,
-                tol_infeas = 1e-6,
             )
             test_instance_solver(inst_name, T, options)
         end
@@ -2831,7 +2825,7 @@ end
             use_dual_form in (false, true)
 
             syssolver = Solvers.QRCholDenseSystemSolver{T}(; use_dual_form)
-            options = (; default_options..., default_tol_relax = 10, syssolver)
+            options = (; default_options..., syssolver)
             test_instance_solver(inst_name, T, options, "use_dual_form = $use_dual_form")
         end
     end
