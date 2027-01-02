@@ -799,9 +799,10 @@ function claim_ratios(
     (tol, cert_tol) =
         (near ? (sqrt(solver.tol), near_proof_tol(T)) : (solver.tol, proof_tol(T)))
 
-    # tolerances can be 0.0 or -0.0. A value relative to a size of 0 or Inf proves nothing
+    # tolerances can be 0.0 or -0.0. A value proves nothing relative to at most min_size or to Inf
     ratio(val, tol) = (iszero(val) ? val : val / abs(tol))
-    rel_ratio(val, size, tol) = (0 < size < Inf ? ratio(val / size, tol) : T(NaN))
+    rel_ratio(val, size, min_size = 0) =
+        (min_size < size < Inf ? ratio(val / size, cert_tol) : T(NaN))
 
     # both objectives are within gap_t / tau of the optimal value of the nearby model; this is
     # tested without dividing by tau, which could overflow, and only for finite values
@@ -809,20 +810,19 @@ function claim_ratios(
     feas = ratio(max(m.x_feas, m.y_feas, m.z_feas), tol)
     gap = (is_finite ? ratio(m.gap_t, max_gap_t(solver, m, tau, tol)) : T(NaN))
 
-    # a certificate of primal or dual infeasibility has small residuals relative to its objective
-    # value, which must be larger than rounding errors. While tau is larger than 0.01, which is a
-    # choice, the point can still become a solution. A near status relaxes both tests by the same
-    # factor
-    infeas_tau = ratio(tau, T(0.01) * (cert_tol / proof_tol(T)))
-    dual_val = (dual_obj_t > eps(T) ? dual_obj_t : zero(T))
-    primal_val = (primal_obj_t < -eps(T) ? -primal_obj_t : zero(T))
-    primal_infeas = max(infeas_tau, rel_ratio(m.x_norm_res_t, dual_val, cert_tol))
-    dual_infeas = max(infeas_tau, rel_ratio(yz_res, primal_val, cert_tol))
+    # the objective value of a certificate of infeasibility must exceed its rounding errors and those
+    # of the residuals times a solution, or a model that only just has a solution is called
+    # infeasible. Without cancellation in the constraints, both are at most half of this limit
+    yz_terms = sum(abs, model.b .* point.y) + sum(abs, model.h .* point.z)
+    min_dual = eps(T) * (model.p + model.q) * yz_terms
+    min_primal = eps(T) * model.n * sum(abs, model.c .* point.x)
+    primal_infeas = rel_ratio(m.x_norm_res_t, dual_obj_t, min_dual)
+    dual_infeas = rel_ratio(yz_res, -primal_obj_t, min_primal)
 
     primal_illposed = dual_illposed = T(NaN)
     if !isnothing(sizes)
-        # tau and kappa must both be small, since otherwise the point can still become a solution
-        # or a certificate of infeasibility
+        # these claims do not exclude a solution. So for a point of size 1, a solution x / tau, or
+        # a certificate z / kap with objective value 1, must have at least the size 1 / cert_tol
         max_tau_kap = ratio(max(tau, kap), cert_tol)
         (x_sizes, z_sizes) = (sizes[1], @view(sizes[2][(model.p + 1):end]))
         (abs_x, abs_z) = (abs.(point.x), abs.(point.z))
@@ -835,8 +835,8 @@ function claim_ratios(
         # residual divided by the sum of these sizes * |z|. A zero row of G does not change
         primal_illposed = max(
             max_tau_kap,
-            rel_ratio(m.x_norm_res_t, dot(z_sizes, abs_z), cert_tol),
-            rel_ratio(abs(dual_obj_t), dot(max.(z_sizes, abs.(model.h)), abs_z), cert_tol),
+            rel_ratio(m.x_norm_res_t, dot(z_sizes, abs_z)),
+            rel_ratio(abs(dual_obj_t), dot(max.(z_sizes, abs.(model.h)), abs_z)),
         )
 
         # if Ax = 0, -Gx = s and c'x = 0, every dual feasible z has s'z = 0. These become exact
@@ -845,12 +845,8 @@ function claim_ratios(
         # the computed -Gx close to s
         dual_illposed = max(
             max_tau_kap,
-            rel_ratio(yz_res, min(dot(x_sizes, abs_x), norm(point.s, Inf)), cert_tol),
-            rel_ratio(
-                abs(primal_obj_t),
-                dot(max.(x_sizes, abs.(model.c)), abs_x),
-                cert_tol,
-            ),
+            rel_ratio(yz_res, min(dot(x_sizes, abs_x), norm(point.s, Inf))),
+            rel_ratio(abs(primal_obj_t), dot(max.(x_sizes, abs.(model.c)), abs_x)),
         )
     end
 

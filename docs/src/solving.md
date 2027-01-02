@@ -81,6 +81,9 @@ The status `PrimalInfeasible` means that `z` and `y` prove two statements:
 - A close model is infeasible. Each entry of `A` and `G` changes by at most `tol` times the smaller of the largest absolute values in its row and in its column of `[A; G]`. A row or column of zeros does not count, so only the other one limits its entries, and if both are zero, the largest absolute value in `A` and `G` does.
 
 `DualInfeasible` means that `x` and `s` prove the same for the dual solutions `y` and `z`, so the close model itself is infeasible or unbounded.
+Both statements are exact if each entry of `A`, `G`, `b` and `h`, or of `A`, `G` and `c` for `DualInfeasible`, also changes by rounding errors. These are at most `k * eps(T) / 2` times the entry, where `k` is the largest number of nonzeros in a column of `[A; G]` or in `[b; h]`, or for `DualInfeasible` in a row of `[A; G]` or in `c`.
+The objective value of the proof, `-b'y - h'z` or `-c'x`, must be larger than its rounding errors, since otherwise constraints that only just have a solution can be called infeasible because of the last digits.
+If the terms of a constraint are much larger than its constant and nearly cancel, a model can still be called infeasible although it has a solution.
 The size does not depend on `tol`.
 It is chosen because for larger solutions, the rounding errors of the constraints can exceed even what `NearOptimal` allows with the default `tol`.
 For the near statuses `NearPrimalInfeasible` and `NearDualInfeasible`, the size is only `eps(T)^(-1/2)`, or `6.7e7` for `Float64`.

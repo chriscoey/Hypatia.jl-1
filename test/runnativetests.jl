@@ -2201,15 +2201,33 @@ end
             ),
             # only equalities: 2 x = 1, 3 x = 0
             (infeasible, [1], [2; 3;;], [1, 0], no_eq_1..., [], (; preprocess = false)),
-            # the initial z = 1 is a certificate of infeasibility if tau is not compared: x = -3 is
-            # feasible, but the objective value of z is positive from rounding, and x = 1 is
-            # feasible within the tolerance
+            # constraints that only just have a solution, up to the last digits. For the initial z = 1
+            # or a multiple of it, the objective value can be positive from rounding, and G'z is 0
+            # or tiny: x = -3; 6 x = 2.04; x₁ ≥ 2.9, x₂ ≥ 0.4 and x₁ + x₂ ≤ 3.3; x ≥ 1 and x < 1
             (
                 solvable,
                 [0],
                 no_eq_1...,
                 [1; eps(T) / 2; -1;;],
                 -3 * [1, eps(T) / 2, -1],
+                [nn(3)],
+                (; rescale = false),
+            ),
+            (
+                solvable,
+                [0],
+                no_eq_1...,
+                [6; -6;;],
+                [T(204) / 100, -T(204) / 100],
+                [nn(2)],
+                (; rescale = false, syssolver = Solvers.QRCholDenseSystemSolver{T}()),
+            ),
+            (
+                solvable,
+                [0, 0],
+                no_eq...,
+                [-Id; 1 1],
+                T[-29, -4, 33] / 10,
                 [nn(3)],
                 (; rescale = false),
             ),
@@ -2508,24 +2526,21 @@ end
         @test get_statuses(data, (1, 0, 0, 1), tau, kap) == dual
 
         # the same for infeasibility and the size of the residuals relative to the objective value,
-        # or to the sizes of the entries with a large objective value, and for the limits of tau
+        # or to the sizes of the entries with a large objective value, for any tau
         ill_posed = primal
         primal = (Solvers.PrimalInfeasible, Solvers.NearPrimalInfeasible)
         dual = (Solvers.DualInfeasible, Solvers.NearDualInfeasible)
-        near_tau = T(0.01) * eps(T)^(-T(0.25))
         for sol_tol in (sqrt(eps(T)), T(1e-4), T(1e-12)),
             val in (1, 64),
-            (res_obj, res_sizes, tau) in (
-                (0.9 * tol, 0, 0.009), # relative to the objective value
-                (2 * tol, 0, 0.009),
-                (0.9 * near_tol, 0, 0.009),
-                (2 * near_tol, 0, 0.009),
-                (0, 0.9 * sol_tol, 0.009), # relative to the sizes of the entries
-                (0, 2 * sol_tol, 0.009),
-                (0, 0, 0.02),
-                (0, 0, 0.9 * near_tau),
-                (0, 0, 2 * near_tau),
-            )
+            (res_obj, res_sizes) in (
+                (0.9 * tol, 0), # relative to the objective value
+                (2 * tol, 0),
+                (0.9 * near_tol, 0),
+                (2 * near_tol, 0),
+                (0, 0.9 * sol_tol), # relative to the sizes of the entries
+                (0, 2 * sol_tol),
+            ),
+            tau in (eps(T), 1 / eps(T))
 
             sol_tol > eps(T) || continue
             # the residual of the certificate and its objective value
@@ -2534,9 +2549,7 @@ end
             function expected(both, size_sum)
                 is_exact = (get_res(size_sum) < size_sum * sol_tol)
                 res = get_res(size_sum) / obj
-                is_near = (is_exact && res < near_tol && tau < near_tau)
-                is_full = (is_exact && res < tol && tau < 0.01)
-                return ifelse.((is_full, is_near), both, nothing)
+                return ifelse.(is_exact .&& res .< (tol, near_tol), both, nothing)
             end
             # the last two rows of G are zero, and only the first of them is in the certificate. The
             # terms of the sum for the first column are 1 + res for A, and 1, 1 and
@@ -2557,6 +2570,31 @@ end
                 statuses = get_statuses(data, point, tau, 1; tol = sol_tol)
                 @test statuses == expected(dual, size_sum)
             end
+        end
+
+        # the objective value is just below or above eps(T) times the number of its terms times the
+        # sum of their absolute values, here 64, for any size of the point
+        for val in (1, 64, 1 // 64),
+            (is_primal, num) in ((true, 4), (false, 3)),
+            sgn in (-1, 1)
+
+            v = [-32 - eps(T) * (64 * num + 32 * sgn), 32, 0]
+            (data, point, both) = if is_primal
+                ((ones(3), ones(1, 3), [0], G, v), (0, val, val, 0), primal)
+            else
+                ((v, [1 -1 0], [1], G, zeros(3)), dual_point(1, val), dual)
+            end
+            expected = (sgn == 1 ? both : (nothing, nothing))
+            @test get_statuses(data, point, 1, 1) == expected
+        end
+        # x₁ ≥ l₁, x₂ ≥ l₂ and x₁ + x₂ ≤ l₁ + l₂ only just have a solution, so no z proves that there
+        # is none. If the entries of z are equal, G'z is 0 and the objective value is only rounding
+        # errors
+        for i in 1:20
+            l = T[7919 * i, 104729 * i] / 10
+            data = (zeros(2), zeros(0, 2), zeros(0), [-1 0; 0 -1; 1 1], [-l; sum(l)])
+            statuses = get_statuses(data, (0, zeros(0), T(i) / 3, 0), 1, 1)
+            @test statuses == (nothing, nothing)
         end
 
         # a column with one small entry, so its residual is not small relative to it. The claim that
@@ -2635,8 +2673,8 @@ end
 
     @testset "progress if residuals are zero or proportional to tau, $T" for T in all_reals
         # x₁ = -1, x ≥ 0 is infeasible, and so is x₁ + x₂ = -2, x ≥ 0, for which the initial point is
-        # a certificate except for tau if the equality is eliminated. Minimizing -x₂ with x₁ = 1,
-        # x₂ ≥ 0 is unbounded
+        # a certificate if the equality is eliminated. Minimizing -x₂ with x₁ = 1, x₂ ≥ 0 is
+        # unbounded
         for (c, A, b, G, status) in (
                 (T[0, 0], T[1 0], T[-1], T[-1 0; 0 -1], Solvers.PrimalInfeasible),
                 (T[1, 0], T[1 1], T[-2], T[-1 0; 0 -1], Solvers.PrimalInfeasible),
