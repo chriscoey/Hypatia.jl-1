@@ -14,7 +14,7 @@ big_cone(c::C.EpiNormEucl) = C.EpiNormEucl{B}(C.dimension(c))
 big_cone(c::C.EpiNormInf{T, R}) where {T, R} = C.EpiNormInf{B, R <: Complex ? Complex{B} : B}(C.dimension(c); use_dual = C.use_dual_barrier(c))
 big_cone(c::C.EpiNormSpectral{T, R}) where {T, R} = C.EpiNormSpectral{B, R <: Complex ? Complex{B} : B}(c.d1, c.d2; use_dual = C.use_dual_barrier(c))
 big_cone(c::C.PosSemidefTri{T, R}) where {T, R} = C.PosSemidefTri{B, R <: Complex ? Complex{B} : B}(C.dimension(c))
-instances = Dict(
+instances = Dict{String, Any}(
     "reg1" => ("native", "matrixregression", (false, 15, 10, 20, 0, 0.1, 0.1, 0, 0)),
     "reg2" => ("native", "matrixregression", (false, 100, 8, 12, 0, 0, 0, 0, 0)),
     "reg3" => ("native", "matrixregression", (false, 100, 8, 12, 0.1, 0.1, 0.1, 0.2, 0.2)),
