@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [master]
+    branches: [scratch/ci-check-numerics]
   pull_request:
     types: [opened, synchronize, reopened]
 # needed to allow julia-actions/cache to delete old caches that it has created
@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   test:
-    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }} - ${{ matrix.test_files }}
+    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }} - ${{ matrix.test_files }} ${{ matrix.rep }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -37,6 +37,16 @@ jobs:
             os: ubuntu-latest
             arch: x64
             test_files: 'moi'
+          - version: '1.10'
+            os: ubuntu-latest
+            arch: x64
+            test_files: 'polyutils;native'
+            rep: '2'
+          - version: '1.10'
+            os: ubuntu-latest
+            arch: x64
+            test_files: 'polyutils;native'
+            rep: '3'
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -44,6 +54,10 @@ jobs:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
       - uses: julia-actions/cache@v3
+      - name: Kernel
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; echo "avx512f flags $(grep -m1 flags /proc/cpuinfo | grep -o avx512f | wc -l)"
+          julia -e 'using LinearAlgebra; println("# kernel ", unsafe_string(ccall((:openblas_get_corename64_, "libopenblas64_"), Ptr{UInt8}, ())), " ", VERSION, " ", Sys.CPU_NAME)'
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         env:
