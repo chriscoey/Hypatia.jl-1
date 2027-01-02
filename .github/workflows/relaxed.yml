@@ -1,0 +1,29 @@
+name: Relaxed
+on:
+  push:
+    branches: [scratch/ci-tol8]
+jobs:
+  sets:
+    name: part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - name: Download CBLIB instances
+        run: |
+          mkdir -p $HOME/cblib/cblib.zib.de/download/all && cd $HOME/cblib/cblib.zib.de/download/all
+          for i in expdesign_D_8_4 port_12_9_3_a_1 tls4 ck_n25_m10_o1_1 rsyn0805h 2x3_3bars HMCR-n20-m400 classical_20_0 achtziger_stolpe06-6.1flowc LogExpCR-n100-m400; do
+            curl -sSfO --retry 5 https://cblib.zib.de/download/all/$i.cbf.gz
+          done
+      - name: Install dependencies
+        run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: Run
+        run: julia --project=examples scratch/sets.jl ${{ matrix.part }} 18 minimal,fast,various
