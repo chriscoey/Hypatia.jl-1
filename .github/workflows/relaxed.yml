@@ -1,0 +1,27 @@
+name: Relaxed
+on:
+  push:
+    branches: [scratch/ci-tol11]
+jobs:
+  big:
+    name: ${{ matrix.inst }} ${{ matrix.seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {inst: region, seed: 1, digits: 14, prec: 256}
+          - {inst: func4, seed: 1, digits: 10, prec: 128}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - name: Install dependencies
+        run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add("DoubleFloats"); Pkg.instantiate()'
+      - name: Run
+        env:
+          PREC: ${{ matrix.prec }}
+        run: julia --project=examples scratch/round-dd.jl ${{ matrix.inst }} ${{ matrix.digits }} ${{ matrix.seed }}
