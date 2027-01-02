@@ -1,0 +1,26 @@
+name: Relaxed
+on:
+  push:
+    branches: [scratch/ci-tol6]
+jobs:
+  perturb:
+    name: ${{ matrix.core }} ${{ matrix.cases }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ['Haswell', 'SkylakeX']
+        cases: ['doublynonnegativetri1 hyporootdettri3 wsosinterpepinormone1', 'ellipsoid-jump-ft ellipsoid-native-ft ellipsoid-native-tt envelope contraction2', 'contraction region', 'reg1 reg2 reg3 reg4', 'func4']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - name: Install dependencies
+        run: julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.add(["LinearMaps", "GenericLinearAlgebra"]); Pkg.instantiate()'
+      - name: Run
+        env:
+          OPENBLAS_CORETYPE: ${{ matrix.core }}
+        run: julia --project=examples scratch/perturb.jl 200 ${{ matrix.cases }}
