@@ -1,0 +1,31 @@
+name: Relaxed
+on:
+  push:
+    branches: [scratch/ci-tol2]
+jobs:
+  versions:
+    name: ${{ matrix.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        sha: ['de7333680e', '7de3ac8be4', '75cc4c1125', 'd69ff2691d', 'ee9c016eda', '56c0cb66f8', '256593f524', '24deab382c', 'f07ef03931', 'd935b496e9', 'df94423925', '82a90267ec', '040cd87654', '764238d7b9', '4c3eb3312c', '18dd68cc89', '8d28287863', '5593688615', 'aa80925922']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+      - name: Install dependencies
+        run: |
+          cp -r scratch /tmp/scratch && git checkout -q -f ${{ matrix.sha }}
+          julia --project=examples -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.instantiate()'
+      - name: Run
+        env:
+          OPENBLAS_NUM_THREADS: 1
+          OPENBLAS_CORETYPE: Haswell
+          NAME: ${{ matrix.sha }}
+        run: julia --project=examples /tmp/scratch/bisect.jl
